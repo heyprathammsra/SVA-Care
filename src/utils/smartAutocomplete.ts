@@ -2,7 +2,6 @@ import {
   DEFAULT_CLINICAL_VISIT_PRESETS,
   type NurseDatabase,
 } from './nurseLogic';
-import { stripRichFormatting } from './richText.ts';
 
 export type AutocompleteDomain =
   | 'medicine'
@@ -142,7 +141,7 @@ const BASELINE_DEFAULTS: Array<{
 
 function cleanCandidateText(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  const collapsed = stripRichFormatting(raw).replace(/\s+/g, ' ').trim();
+  const collapsed = raw.replace(/\s+/g, ' ').trim();
   if (
     collapsed.length < MIN_SUGGESTION_LENGTH ||
     collapsed.length > MAX_SUGGESTION_LENGTH
@@ -407,8 +406,7 @@ export function querySmartSuggestions(
   }
 ): AutocompleteQueryResult {
   const maxResults = options?.maxResults ?? 6;
-  const plainRaw = stripRichFormatting(rawQuery);
-  const trimmedStart = plainRaw.replace(/^\s+/, '');
+  const trimmedStart = rawQuery.replace(/^\s+/, '');
   const queryLower = trimmedStart.toLowerCase();
 
   if (queryLower.length === 0) {
@@ -531,13 +529,13 @@ export function querySmartSuggestions(
   const firstPrefix = topItems.find((s) => s.isPrefix);
   if (
     firstPrefix &&
-    plainRaw.length > 0 &&
-    plainRaw === trimmedStart &&
-    firstPrefix.text.slice(0, plainRaw.length).toLowerCase() === plainRaw.toLowerCase() &&
-    firstPrefix.text.length > plainRaw.length
+    rawQuery.length > 0 &&
+    rawQuery === trimmedStart &&
+    firstPrefix.text.slice(0, rawQuery.length).toLowerCase() === rawQuery.toLowerCase() &&
+    firstPrefix.text.length > rawQuery.length
   ) {
     ghostCompletion = firstPrefix.text;
-    ghostSuffix = firstPrefix.text.slice(plainRaw.length);
+    ghostSuffix = firstPrefix.text.slice(rawQuery.length);
   }
 
   return {

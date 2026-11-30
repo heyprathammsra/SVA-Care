@@ -19,13 +19,6 @@ import {
   type SuggestionEntry,
   type RankedSuggestion,
 } from '../utils/smartAutocomplete';
-import {
-  getCaretPlainTextOffset,
-  renderRichRunsToElement,
-  serializeRichElementToCanonical,
-  setCaretPlainTextOffset,
-  stripRichFormatting,
-} from '../utils/richText';
 
 interface SmartAutocompleteContextValue {
   index: SuggestionEntry[];
@@ -97,7 +90,6 @@ export interface SmartAutocompleteInputProps
   wrapperClassName?: string;
   maxResults?: number;
   disableGhost?: boolean;
-  enableRichFormatting?: boolean;
 }
 
 export const SmartAutocompleteInput = React.forwardRef<
@@ -112,7 +104,6 @@ export const SmartAutocompleteInput = React.forwardRef<
     wrapperClassName = '',
     maxResults = 6,
     disableGhost = false,
-    enableRichFormatting = false,
     className = '',
     onFocus,
     onBlur,
@@ -121,7 +112,6 @@ export const SmartAutocompleteInput = React.forwardRef<
     disabled,
     readOnly,
     id,
-    placeholder,
     ...rest
   },
   forwardedRef
@@ -135,21 +125,10 @@ export const SmartAutocompleteInput = React.forwardRef<
   const [mirrorStyle, setMirrorStyle] = useState<MirrorStyle | null>(null);
 
   const innerInputRef = useRef<HTMLInputElement | null>(null);
-  const innerEditableRef = useRef<HTMLDivElement | null>(null);
-  const lastRichValueRef = useRef<string | null>(null);
   const ghostLayerRef = useRef<HTMLDivElement | null>(null);
   const dropdownRef = useRef<HTMLDivElement | null>(null);
   const generatedId = useId();
   const listboxId = `${id || generatedId}-autocomplete-list`;
-
-  const plainValue = useMemo(
-    () => (enableRichFormatting ? stripRichFormatting(value) : value),
-    [enableRichFormatting, value]
-  );
-
-  const getActiveControl = useCallback((): HTMLElement | null => {
-    return enableRichFormatting ? innerEditableRef.current : innerInputRef.current;
-  }, [enableRichFormatting]);
 
   const setRefs = useCallback(
     (node: HTMLInputElement | null) => {
@@ -163,57 +142,36 @@ export const SmartAutocompleteInput = React.forwardRef<
     [forwardedRef]
   );
 
-  const setRichRefs = useCallback(
-    (node: HTMLDivElement | null) => {
-      innerEditableRef.current = node;
-      if (typeof forwardedRef === 'function') {
-        forwardedRef(node as unknown as HTMLInputElement | null);
-      } else if (forwardedRef) {
-        forwardedRef.current = node as unknown as HTMLInputElement | null;
-      }
-    },
-    [forwardedRef]
-  );
-
-  const isDismissed = dismissedForValue !== null && dismissedForValue === plainValue;
+  const isDismissed = dismissedForValue !== null && dismissedForValue === value;
 
   const queryResult = useMemo(() => {
-    if (!isFocused || disabled || readOnly || !plainValue) {
+    if (!isFocused || disabled || readOnly || !value) {
       return { suggestions: [], ghostCompletion: null, ghostSuffix: '' };
     }
-    return querySmartSuggestions(index, plainValue, domain, {
+    return querySmartSuggestions(index, value, domain, {
       maxResults,
       localSuggestions,
     });
-  }, [index, plainValue, domain, maxResults, localSuggestions, isFocused, disabled, readOnly]);
+  }, [index, value, domain, maxResults, localSuggestions, isFocused, disabled, readOnly]);
 
   const suggestions = queryResult.suggestions;
-  const isDropdownOpen =
-    isFocused && !isDismissed && !disabled && !readOnly && suggestions.length > 0;
+  const isDropdownOpen = isFocused && !isDismissed && !disabled && !readOnly && suggestions.length > 0;
 
   // Determine active ghost completion (either the arrow-highlighted prefix suggestion or top prefix suggestion)
   const activeGhost = useMemo<{ completion: string; suffix: string } | null>(() => {
-    if (
-      disableGhost ||
-      !isFocused ||
-      isDismissed ||
-      disabled ||
-      readOnly ||
-      !plainValue ||
-      !caretAtEnd
-    ) {
+    if (disableGhost || !isFocused || isDismissed || disabled || readOnly || !value || !caretAtEnd) {
       return null;
     }
     if (highlightedIndex >= 0 && highlightedIndex < suggestions.length) {
       const candidate = suggestions[highlightedIndex];
       if (
         candidate.isPrefix &&
-        candidate.text.slice(0, plainValue.length).toLowerCase() === plainValue.toLowerCase() &&
-        candidate.text.length > plainValue.length
+        candidate.text.slice(0, value.length).toLowerCase() === value.toLowerCase() &&
+        candidate.text.length > value.length
       ) {
         return {
           completion: candidate.text,
-          suffix: candidate.text.slice(plainValue.length),
+          suffix: candidate.text.slice(value.length),
         };
       }
     }
@@ -230,7 +188,7 @@ export const SmartAutocompleteInput = React.forwardRef<
     isDismissed,
     disabled,
     readOnly,
-    plainValue,
+    value,
     caretAtEnd,
     highlightedIndex,
     suggestions,
@@ -239,22 +197,6 @@ export const SmartAutocompleteInput = React.forwardRef<
   ]);
 
   const syncScrollAndCaret = useCallback(() => {
-    if (enableRichFormatting) {
-      const el = innerEditableRef.current;
-      if (!el) return;
-      if (ghostLayerRef.current) {
-        ghostLayerRef.current.scrollLeft = el.scrollLeft;
-      }
-      const offsets = getCaretPlainTextOffset(el);
-      const len = (el.textContent || '').replace(/\u00a0/g, ' ').length;
-      if (offsets) {
-        setCaretAtEnd(offsets.start === len && offsets.end === len);
-      } else {
-        setCaretAtEnd(true);
-      }
-      return;
-    }
-
     const input = innerInputRef.current;
     if (!input) return;
     if (ghostLayerRef.current) {
@@ -263,12 +205,12 @@ export const SmartAutocompleteInput = React.forwardRef<
     const selStart = input.selectionStart ?? value.length;
     const selEnd = input.selectionEnd ?? value.length;
     setCaretAtEnd(selStart === value.length && selEnd === value.length);
-  }, [enableRichFormatting, value.length]);
+  }, [value.length]);
 
   const measureMirrorStyle = useCallback(() => {
-    const control = getActiveControl();
-    if (!control || typeof window === 'undefined') return;
-    const cs = window.getComputedStyle(control);
+    const input = innerInputRef.current;
+    if (!input || typeof window === 'undefined') return;
+    const cs = window.getComputedStyle(input);
     const padLeft = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.borderLeftWidth) || 0);
     const padTop = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.borderTopWidth) || 0);
     const padBottom = (parseFloat(cs.paddingBottom) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
@@ -282,12 +224,12 @@ export const SmartAutocompleteInput = React.forwardRef<
       paddingTop: `${padTop}px`,
       paddingBottom: `${padBottom}px`,
     });
-  }, [getActiveControl]);
+  }, []);
 
   const updateDropdownPosition = useCallback(() => {
-    const control = getActiveControl();
-    if (!control) return;
-    const rect = control.getBoundingClientRect();
+    const input = innerInputRef.current;
+    if (!input) return;
+    const rect = input.getBoundingClientRect();
     const vw = window.innerWidth;
     const vh = window.innerHeight;
 
@@ -318,49 +260,7 @@ export const SmartAutocompleteInput = React.forwardRef<
         maxHeight: Math.max(120, Math.min(268, spaceAbove)),
       });
     }
-  }, [getActiveControl]);
-
-  // Hydrate contentEditable DOM safely whenever value changes externally
-  useLayoutEffect(() => {
-    if (!enableRichFormatting) return;
-    const el = innerEditableRef.current;
-    if (!el) return;
-    const domCanonical = serializeRichElementToCanonical(el);
-    if (domCanonical !== value || lastRichValueRef.current === null) {
-      const isActive = typeof document !== 'undefined' && document.activeElement === el;
-      const prevOffsets = isActive ? getCaretPlainTextOffset(el) : null;
-      renderRichRunsToElement(el, value);
-      lastRichValueRef.current = value;
-      if (isActive && prevOffsets) {
-        const plainLen = stripRichFormatting(value).length;
-        setCaretPlainTextOffset(
-          el,
-          Math.min(prevOffsets.start, plainLen),
-          Math.min(prevOffsets.end, plainLen)
-        );
-      }
-    }
-  }, [enableRichFormatting, value]);
-
-  // Support clicking associated <label htmlFor={id}> to focus rich contentEditable control
-  useEffect(() => {
-    if (!enableRichFormatting || !id || typeof document === 'undefined') return;
-    const handleDocClick = (e: MouseEvent) => {
-      const target = e.target as HTMLElement | null;
-      const labelEl = target?.closest('label') as HTMLLabelElement | null;
-      if (labelEl && labelEl.htmlFor === id) {
-        const el = innerEditableRef.current;
-        if (el && !disabled && !readOnly) {
-          e.preventDefault();
-          el.focus();
-          const len = (el.textContent || '').length;
-          setCaretPlainTextOffset(el, len, len);
-        }
-      }
-    };
-    document.addEventListener('click', handleDocClick);
-    return () => document.removeEventListener('click', handleDocClick);
-  }, [enableRichFormatting, id, disabled, readOnly]);
+  }, []);
 
   useLayoutEffect(() => {
     if (isFocused) {
@@ -380,11 +280,11 @@ export const SmartAutocompleteInput = React.forwardRef<
       return;
     }
     updateDropdownPosition();
-  }, [isDropdownOpen, plainValue, suggestions.length, updateDropdownPosition]);
+  }, [isDropdownOpen, value, suggestions.length, updateDropdownPosition]);
 
   useEffect(() => {
     setHighlightedIndex(-1);
-  }, [plainValue]);
+  }, [value]);
 
   useEffect(() => {
     if (!isDropdownOpen) return;
@@ -405,23 +305,9 @@ export const SmartAutocompleteInput = React.forwardRef<
   const acceptSuggestion = useCallback(
     (nextText: string) => {
       onValueChange(nextText);
-      setDismissedForValue(stripRichFormatting(nextText));
+      setDismissedForValue(nextText);
       setHighlightedIndex(-1);
       requestAnimationFrame(() => {
-        if (enableRichFormatting) {
-          const el = innerEditableRef.current;
-          if (el) {
-            renderRichRunsToElement(el, nextText);
-            lastRichValueRef.current = nextText;
-            el.focus();
-            const plainLen = stripRichFormatting(nextText).length;
-            setCaretPlainTextOffset(el, plainLen, plainLen);
-            if (ghostLayerRef.current) {
-              ghostLayerRef.current.scrollLeft = el.scrollLeft;
-            }
-          }
-          return;
-        }
         const input = innerInputRef.current;
         if (input) {
           input.focus();
@@ -436,7 +322,7 @@ export const SmartAutocompleteInput = React.forwardRef<
         }
       });
     },
-    [enableRichFormatting, onValueChange]
+    [onValueChange]
   );
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -444,7 +330,7 @@ export const SmartAutocompleteInput = React.forwardRef<
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        setDismissedForValue(plainValue);
+        setDismissedForValue(value);
         setHighlightedIndex(-1);
         onKeyDown?.(e);
         return;
@@ -483,12 +369,7 @@ export const SmartAutocompleteInput = React.forwardRef<
         return;
       }
 
-      if (
-        e.key === 'Enter' &&
-        isDropdownOpen &&
-        highlightedIndex >= 0 &&
-        highlightedIndex < suggestions.length
-      ) {
+      if (e.key === 'Enter' && isDropdownOpen && highlightedIndex >= 0 && highlightedIndex < suggestions.length) {
         e.preventDefault();
         acceptSuggestion(suggestions[highlightedIndex].text);
         return;
@@ -496,95 +377,6 @@ export const SmartAutocompleteInput = React.forwardRef<
     }
 
     onKeyDown?.(e);
-  };
-
-  const handleRichKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if ((e.ctrlKey || e.metaKey) && !e.altKey) {
-      const k = e.key.toLowerCase();
-      if (k === 'b' || k === 'i' || k === 'u') {
-        if (disabled || readOnly) return;
-        e.preventDefault();
-        e.stopPropagation();
-        const cmd = k === 'b' ? 'bold' : k === 'i' ? 'italic' : 'underline';
-        try {
-          document.execCommand(cmd, false);
-        } catch {
-          // Ignore unsupported browser commands
-        }
-        const el = innerEditableRef.current;
-        if (el) {
-          const nextCanonical = serializeRichElementToCanonical(el);
-          lastRichValueRef.current = nextCanonical;
-          if (nextCanonical !== value) {
-            setDismissedForValue(null);
-            onValueChange(nextCanonical);
-          }
-          requestAnimationFrame(syncScrollAndCaret);
-        }
-        return;
-      }
-    }
-
-    if (isDropdownOpen || activeGhost) {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        setDismissedForValue(plainValue);
-        setHighlightedIndex(-1);
-        return;
-      }
-
-      if (e.key === 'Tab' && !e.shiftKey && activeGhost) {
-        e.preventDefault();
-        acceptSuggestion(activeGhost.completion);
-        return;
-      }
-
-      if (e.key === 'ArrowRight' && activeGhost && caretAtEnd) {
-        const el = innerEditableRef.current;
-        const offsets = el ? getCaretPlainTextOffset(el) : null;
-        const len = (el?.textContent || '').replace(/\u00a0/g, ' ').length;
-        if (!offsets || (offsets.start === len && offsets.end === len)) {
-          e.preventDefault();
-          acceptSuggestion(activeGhost.completion);
-          return;
-        }
-      }
-
-      if (e.key === 'ArrowDown' && isDropdownOpen) {
-        e.preventDefault();
-        setHighlightedIndex((prev) => (prev + 1) % suggestions.length);
-        return;
-      }
-
-      if (e.key === 'ArrowUp' && isDropdownOpen) {
-        e.preventDefault();
-        setHighlightedIndex((prev) =>
-          prev <= 0 ? suggestions.length - 1 : prev - 1
-        );
-        return;
-      }
-
-      if (
-        e.key === 'Enter' &&
-        !e.ctrlKey &&
-        !e.metaKey &&
-        isDropdownOpen &&
-        highlightedIndex >= 0 &&
-        highlightedIndex < suggestions.length
-      ) {
-        e.preventDefault();
-        acceptSuggestion(suggestions[highlightedIndex].text);
-        return;
-      }
-    }
-
-    if (e.key === 'Enter') {
-      // Single-line input: prevent newline insertion; still let Ctrl/Cmd+Enter bubble to form submit
-      e.preventDefault();
-    }
-
-    onKeyDown?.(e as unknown as React.KeyboardEvent<HTMLInputElement>);
   };
 
   const hasFillButton = Boolean(activeGhost);
@@ -658,170 +450,6 @@ export const SmartAutocompleteInput = React.forwardRef<
         )
       : null;
 
-  if (enableRichFormatting) {
-    const shellClassName = className
-      .replace(/\bfocus:/g, 'focus-within:')
-      .trim();
-
-    return (
-      <div className={`relative w-full ${wrapperClassName}`}>
-        <div
-          onMouseDown={(e) => {
-            const el = innerEditableRef.current;
-            if (!el || disabled || readOnly) return;
-            if (e.target === e.currentTarget) {
-              e.preventDefault();
-              el.focus();
-              const len = (el.textContent || '').length;
-              setCaretPlainTextOffset(el, len, len);
-            }
-          }}
-          className={`${shellClassName} flex items-center relative cursor-text`}
-          style={
-            hasFillButton
-              ? { ...rest.style, paddingRight: '3.65rem' }
-              : rest.style
-          }
-        >
-          <div className="relative flex-1 min-w-0 flex items-center">
-            {!plainValue && placeholder && (
-              <span
-                aria-hidden="true"
-                className="pointer-events-none select-none absolute inset-0 flex items-center text-zinc-400 font-normal tracking-[-0.006em] truncate"
-              >
-                {placeholder}
-              </span>
-            )}
-
-            <div
-              ref={setRichRefs}
-              id={id}
-              contentEditable={!disabled && !readOnly}
-              suppressContentEditableWarning
-              spellCheck={rest.spellCheck ?? true}
-              role="combobox"
-              aria-autocomplete="both"
-              aria-expanded={isDropdownOpen}
-              aria-controls={isDropdownOpen ? listboxId : undefined}
-              aria-label={rest['aria-label'] || placeholder || undefined}
-              aria-disabled={disabled || undefined}
-              aria-readonly={readOnly || undefined}
-              tabIndex={disabled ? -1 : (rest.tabIndex ?? 0)}
-              data-rich-editable="true"
-              onInput={(e) => {
-                const el = e.currentTarget;
-                const next = serializeRichElementToCanonical(el);
-                lastRichValueRef.current = next;
-                setDismissedForValue(null);
-                onValueChange(next);
-                requestAnimationFrame(syncScrollAndCaret);
-              }}
-              onPaste={(e) => {
-                if (disabled || readOnly) return;
-                e.preventDefault();
-                const text = (e.clipboardData?.getData('text/plain') || '').replace(/\r?\n/g, ' ');
-                if (!text) return;
-                try {
-                  if (document.execCommand('insertText', false, text)) {
-                    const el = e.currentTarget;
-                    const next = serializeRichElementToCanonical(el);
-                    lastRichValueRef.current = next;
-                    setDismissedForValue(null);
-                    onValueChange(next);
-                    requestAnimationFrame(syncScrollAndCaret);
-                    return;
-                  }
-                } catch {
-                  // Fallback below
-                }
-                const sel = window.getSelection();
-                if (sel && sel.rangeCount > 0) {
-                  const range = sel.getRangeAt(0);
-                  range.deleteContents();
-                  const textNode = document.createTextNode(text);
-                  range.insertNode(textNode);
-                  range.setStartAfter(textNode);
-                  range.collapse(true);
-                  sel.removeAllRanges();
-                  sel.addRange(range);
-                  const el = e.currentTarget;
-                  const next = serializeRichElementToCanonical(el);
-                  lastRichValueRef.current = next;
-                  setDismissedForValue(null);
-                  onValueChange(next);
-                  requestAnimationFrame(syncScrollAndCaret);
-                }
-              }}
-              onFocus={(e) => {
-                setIsFocused(true);
-                setDismissedForValue(null);
-                measureMirrorStyle();
-                syncScrollAndCaret();
-                onFocus?.(e as unknown as React.FocusEvent<HTMLInputElement>);
-              }}
-              onBlur={(e) => {
-                setIsFocused(false);
-                setHighlightedIndex(-1);
-                onBlur?.(e as unknown as React.FocusEvent<HTMLInputElement>);
-              }}
-              onKeyDown={handleRichKeyDown}
-              onKeyUp={() => syncScrollAndCaret()}
-              onClick={() => syncScrollAndCaret()}
-              onSelect={() => syncScrollAndCaret()}
-              onScroll={(e) => {
-                syncScrollAndCaret();
-                onScroll?.(e as unknown as React.UIEvent<HTMLInputElement>);
-              }}
-              className="relative z-[1] w-full bg-transparent outline-none whitespace-pre overflow-x-auto no-scrollbar leading-snug [&_b]:font-bold [&_strong]:font-bold [&_i]:italic [&_em]:italic [&_u]:underline [&_u]:underline-offset-2"
-            />
-
-            {/* Inline faded ghost completion overlay aligned inside the same inner box */}
-            {activeGhost && mirrorStyle && (
-              <div
-                ref={ghostLayerRef}
-                aria-hidden="true"
-                data-testid="smart-autocomplete-ghost"
-                style={{
-                  fontFamily: mirrorStyle.fontFamily,
-                  fontSize: mirrorStyle.fontSize,
-                  fontWeight: mirrorStyle.fontWeight,
-                  fontStyle: mirrorStyle.fontStyle,
-                  letterSpacing: mirrorStyle.letterSpacing,
-                }}
-                className="pointer-events-none select-none absolute inset-0 z-[2] overflow-hidden whitespace-pre flex items-center"
-              >
-                <span className="invisible whitespace-pre">{plainValue}</span>
-                <span className="text-zinc-400/80 whitespace-pre">{activeGhost.suffix}</span>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Compact one-tap Fill button inside input right edge */}
-        {activeGhost && (
-          <button
-            type="button"
-            tabIndex={-1}
-            data-testid="smart-autocomplete-fill-btn"
-            aria-label={`Auto-write ${activeGhost.completion}`}
-            title={`Fill "${activeGhost.completion}" (Tab)`}
-            onMouseDown={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              acceptSuggestion(activeGhost.completion);
-            }}
-            className="absolute right-1.5 top-1/2 -translate-y-1/2 z-[3] h-6 px-1.5 rounded-md bg-zinc-900 hover:bg-zinc-800 active:scale-[0.97] text-white text-[10px] font-semibold tracking-tight inline-flex items-center gap-0.5 shadow-2xs transition-all duration-150 cursor-pointer select-none"
-          >
-            <CornerDownLeft className="w-2.5 h-2.5 stroke-[2.5] shrink-0" />
-            <span>Fill</span>
-          </button>
-        )}
-
-        {dropdownPortal}
-      </div>
-    );
-  }
-
   return (
     <div className={`relative w-full ${wrapperClassName}`}>
       <input
@@ -830,7 +458,6 @@ export const SmartAutocompleteInput = React.forwardRef<
         id={id}
         type="text"
         value={value}
-        placeholder={placeholder}
         disabled={disabled}
         readOnly={readOnly}
         autoComplete="off"

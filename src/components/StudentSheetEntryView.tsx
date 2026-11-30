@@ -73,7 +73,6 @@ interface StudentSheetEntryViewProps {
     measurementDate: string
   ) => Promise<BulkStudentSheetResult>;
   onOpenStudentProfile: (studentId: string) => void;
-  onDirtyChange?: (isDirty: boolean) => void;
   onBack: () => void;
 }
 
@@ -382,7 +381,6 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
   initialSection,
   onSaveBulkSheet,
   onOpenStudentProfile,
-  onDirtyChange,
   onBack,
 }) => {
   const sections = useMemo(
@@ -551,16 +549,6 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
       firstErrorText,
     };
   }, [drafts, baselinesById]);
-
-  useEffect(() => {
-    onDirtyChange?.(dirtySummary.dirtyCount > 0);
-  }, [dirtySummary.dirtyCount, onDirtyChange]);
-
-  useEffect(() => {
-    return () => {
-      onDirtyChange?.(false);
-    };
-  }, [onDirtyChange]);
 
   const classStudentCounts = useMemo(() => {
     const counts = new Map<string, number>();

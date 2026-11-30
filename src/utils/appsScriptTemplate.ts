@@ -1,45 +1,10 @@
 import type { NurseDatabase } from './nurseLogic';
-import { stripRichFormatting } from './richText';
-
-export const APPS_SCRIPT_VERSION = '3.8.0';
-export const APPS_SCRIPT_UPDATED_DATE = '2026-11-29';
 
 export const GOOGLE_APPS_SCRIPT_CODE = String.raw`/**
  * SARASWATI VIDYA ACADEMY — SCHOOL INFIRMARY BACKEND (Code.gs)
- * Version: 3.8.0
- * Last Updated: November 29, 2026 (2026-11-29)
+ * Version: 3.5.0
+ * Last Updated: November 28, 2026 (2026-11-28)
  * Google Sheets Database + Google Drive Documents + Google Apps Script Backend
- *
- * Update Log (2026-11-29 — v3.8.0):
- * - Added automatic column schema checks (ensureSheetColumns) for Medicines, Items, and
- *   Stock Transactions in doGet and doPost so existing Google Spreadsheets automatically
- *   receive form_strength (pack size e.g. 60ml, 100ml, 15g), current_stock, min_stock_alert,
- *   and stock ledger columns without manual header editing.
- * - Added 3-decimal fractional stock cell normalization in protectSheetTextCell for
- *   medicine_qty, item_qty, current_stock, min_stock_alert, change_qty, and balance_after
- *   so unit-aware fractional deductions for syrups, lotions, creams, ointments, and drops
- *   (e.g. 0.083 bottles, 0.033 tubes, 0.05 bottles) are saved cleanly in Google Sheets
- *   without floating-point noise.
- * - Synchronized header documentation comments for Medicines, Items, and Stock Transactions
- *   with exact SHEET_SCHEMAS column definitions.
- *
- * Update Log (2026-11-29 — v3.7.0):
- * - Expanded Google Drive clinical attachment archiving & retrieval (uploadOpdImage,
- *   uploadMedicalReportImage, uploadBillImage, and getDriveImage) to support PDF (.pdf)
- *   and Microsoft Word (.doc, .docx) documents alongside JPG, PNG, and WebP images.
- * - Validated allowed clinical file MIME types cleanly in saveDriveImageFile & readDriveImageAsBase64
- *   and included file_name metadata on getDriveImage responses.
- *
- * Update Log (2026-11-29 — v3.6.0):
- * - Hardened OPD slip & Student Medical Report Google Drive image uploads (uploadOpdImage,
- *   uploadMedicalReportImage, uploadBillImage): runs without waiting on Spreadsheet LockService
- *   or full-sheet schema scans so multi-page uploads never time out, wraps Drive link-sharing in
- *   try/catch for restricted Google Workspace domains, and supports JPG/PNG/WebP cleanly.
- * - Added getDriveImage POST action so the authenticated infirmary server can fetch archived
- *   Drive images even when school Workspace policy disables public link sharing.
- * - Added automatic column schema checks (ensureSheetColumns) for OPD, Medical Reports, and
- *   Bills tabs alongside Students, Measurements, and Visits so drive_file_id & image_url columns
- *   are always present on existing spreadsheets.
  *
  * Update Log (2026-11-28 — v3.5.0):
  * - Added hb_g_dl, temperature, and skin_problem columns to the Measurements tab and schema
@@ -74,13 +39,13 @@ export const GOOGLE_APPS_SCRIPT_CODE = String.raw`/**
  * 5. Users (Staff login accounts — Admin only):
  *    username, password, role, display_name, badge_title, active_status
  * 6. Medicines (Infirmary Medicines Inventory):
- *    medicine_id, name, category, form_strength, unit, batch_number, expiry_date,
- *    current_stock, min_stock_alert, notes, updated_at
+ *    medicine_id, name, category, unit, stock_qty, min_stock_threshold, expiry_date,
+ *    batch_number, notes, updated_at
  * 7. Items (Infirmary Supplies & Equipment Inventory):
- *    item_id, name, category, unit, current_stock, min_stock_alert, notes, updated_at
+ *    item_id, name, category, unit, stock_qty, min_stock_threshold, location, notes, updated_at
  * 8. Stock Transactions (Inventory Audit Trail):
- *    txn_id, target_type, target_id, target_name, change_qty, balance_after, reason,
- *    reference_id, notes, recorded_by, created_at
+ *    txn_id, entity_type, entity_id, entity_name, delta, balance_after, reason,
+ *    ref_id, recorded_by, created_at
  * 9. Bills (Infirmary Bills & Receipts — links to Google Drive photos):
  *    bill_id, bill_number, vendor_name, bill_date, category, total_amount,
  *    drive_file_id, image_url, notes, recorded_by, created_at
@@ -240,17 +205,8 @@ function doGet(e) {
     ensureMeasurementColumnsInSheet();
     ensureStudentIdsInSheet();
     ensureVisitColumnsInSheet();
-    // v3.6.0–v3.8.0 (2026-11-29): Ensure inventory & attachment columns exist on existing sheets
-    ensureSheetColumns('Medicines');
-    ensureSheetColumns('Items');
-    ensureSheetColumns('Stock Transactions');
-    ensureSheetColumns('Bills');
-    ensureSheetColumns('OPD');
-    ensureSheetColumns('Medical Reports');
     const data = {
       status: 'ok',
-      version: '3.8.0',
-      updated_date: '2026-11-29',
       students: readSheetObjects('Students'),
       visits: readSheetObjects('Visits'),
       measurements: readSheetObjects('Measurements'),
@@ -334,13 +290,13 @@ function upsertSettingKey(key, value, updatedAt) {
 }
 
 /**
- * Automatically ensures any sheet tab header contains all columns defined in SHEET_SCHEMAS
- * without disturbing existing rows or column order.
- * Version 3.6.0 (2026-11-29)
+ * Automatically ensures the Students sheet header contains any newer columns
+ * (such as gr_number added for the Student Records Sheet) without disturbing existing rows.
+ * Updated: 2026-11-27
  */
-function ensureSheetColumns(tabName) {
+function ensureStudentColumnsInSheet() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sheet = ss.getSheetByName(tabName);
+  const sheet = ss.getSheetByName('Students');
   if (!sheet || sheet.getLastRow() < 1) return;
 
   const lastCol = Math.max(1, sheet.getLastColumn());
@@ -348,7 +304,7 @@ function ensureSheetColumns(tabName) {
   const headersLower = headerRow.map(function(h) {
     return String(h || '').trim().toLowerCase().replace(/[\s._-]+/g, '_');
   });
-  const requiredCols = SHEET_SCHEMAS[tabName] || [];
+  const requiredCols = SHEET_SCHEMAS['Students'] || [];
   const missingCols = requiredCols.filter(function(col) {
     return headersLower.indexOf(col) === -1;
   });
@@ -360,21 +316,29 @@ function ensureSheetColumns(tabName) {
 }
 
 /**
- * Automatically ensures the Students sheet header contains any newer columns
- * (such as gr_number added for the Student Records Sheet) without disturbing existing rows.
- * Updated: 2026-11-29 (v3.6.0)
- */
-function ensureStudentColumnsInSheet() {
-  ensureSheetColumns('Students');
-}
-
-/**
  * Automatically ensures the Measurements sheet header contains newer Health Sheet columns
  * (hb_g_dl, temperature, skin_problem) without disturbing existing rows.
- * Updated: 2026-11-29 (v3.6.0)
+ * Updated: 2026-11-28
  */
 function ensureMeasurementColumnsInSheet() {
-  ensureSheetColumns('Measurements');
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName('Measurements');
+  if (!sheet || sheet.getLastRow() < 1) return;
+
+  const lastCol = Math.max(1, sheet.getLastColumn());
+  const headerRow = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
+  const headersLower = headerRow.map(function(h) {
+    return String(h || '').trim().toLowerCase().replace(/[\s._-]+/g, '_');
+  });
+  const requiredCols = SHEET_SCHEMAS['Measurements'] || [];
+  const missingCols = requiredCols.filter(function(col) {
+    return headersLower.indexOf(col) === -1;
+  });
+  if (missingCols.length > 0) {
+    const startCol = lastCol + 1;
+    sheet.getRange(1, startCol, 1, missingCols.length).setValues([missingCols]);
+    sheet.getRange(1, startCol, 1, missingCols.length).setFontWeight('bold');
+  }
 }
 
 /**
@@ -612,125 +576,6 @@ function getOrCreateMedicalReportsFolder() {
 }
 
 /**
- * Saves a base64 / data-URL clinical attachment (Image, PDF, or Word doc) into the target Google Drive folder.
- * Version 3.7.0 (2026-11-29):
- * - Supports JPG, PNG, WebP, PDF (.pdf), and Microsoft Word (.doc, .docx).
- * - Wraps public link sharing in try/catch so restricted Google Workspace domains
- *   still archive the file cleanly and return drive_file_id + image_url.
- */
-function saveDriveImageFile(folder, payload, defaultPrefix) {
-  let mimeType = String(payload.mimeType || '').trim().toLowerCase();
-  let base64Body = String(payload.base64Data || '').trim();
-  if (!base64Body && payload.image_data_url) {
-    const rawDataUrl = String(payload.image_data_url || '').trim();
-    const match = rawDataUrl.match(/^data:([^;]+);base64,(.+)$/i);
-    if (match) {
-      mimeType = match[1].trim().toLowerCase();
-      base64Body = match[2];
-    } else {
-      base64Body = rawDataUrl;
-    }
-  }
-  if (!base64Body) {
-    return jsonError('Missing base64Data or image_data_url for attachment upload.');
-  }
-
-  const rawFilename = String(payload.filename || '').trim();
-  if (!mimeType || mimeType === 'application/octet-stream') {
-    const lowerName = rawFilename.toLowerCase();
-    if (lowerName.endsWith('.pdf')) mimeType = 'application/pdf';
-    else if (lowerName.endsWith('.docx')) mimeType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-    else if (lowerName.endsWith('.doc')) mimeType = 'application/msword';
-    else if (lowerName.endsWith('.png')) mimeType = 'image/png';
-    else if (lowerName.endsWith('.webp')) mimeType = 'image/webp';
-    else mimeType = 'image/jpeg';
-  }
-
-  const allowedMimes = {
-    'image/jpeg': { ext: 'jpg', mime: 'image/jpeg' },
-    'image/jpg': { ext: 'jpg', mime: 'image/jpeg' },
-    'image/png': { ext: 'png', mime: 'image/png' },
-    'image/webp': { ext: 'webp', mime: 'image/webp' },
-    'application/pdf': { ext: 'pdf', mime: 'application/pdf' },
-    'application/msword': { ext: 'doc', mime: 'application/msword' },
-    'application/vnd.openxmlformats-officedocument.wordprocessingml.document': {
-      ext: 'docx',
-      mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-    }
-  };
-  const spec = allowedMimes[mimeType];
-  if (!spec) {
-    return jsonError('Unsupported clinical attachment MIME type: ' + mimeType);
-  }
-  const ext = spec.ext;
-  const normalizedMime = spec.mime;
-  const fallbackName = defaultPrefix + '_' + new Date().getTime() + '.' + ext;
-  let safeName = (rawFilename || fallbackName).replace(/[^a-zA-Z0-9._-]/g, '_');
-  if (!safeName.toLowerCase().endsWith('.' + ext)) {
-    safeName = safeName.replace(/\.[^.]+$/, '') + '.' + ext;
-  }
-
-  const bytes = Utilities.base64Decode(base64Body);
-  if (!bytes || bytes.length === 0) {
-    return jsonError('Decoded attachment payload was empty.');
-  }
-  const blob = Utilities.newBlob(bytes, normalizedMime, safeName);
-  const file = folder.createFile(blob);
-  let sharedPublicly = false;
-  try {
-    file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
-    sharedPublicly = true;
-  } catch (shareErr) {
-    // Google Workspace for Education domains may restrict ANYONE_WITH_LINK sharing.
-    // The file is still archived safely in Drive and served via getDriveImage.
-    sharedPublicly = false;
-  }
-  const fileId = file.getId();
-  const viewUrl = 'https://drive.google.com/uc?export=view&id=' + fileId;
-  return jsonSuccess({
-    drive_file_id: fileId,
-    image_url: viewUrl,
-    web_view_url: file.getUrl(),
-    file_name: safeName,
-    mime_type: normalizedMime,
-    shared_publicly: sharedPublicly
-  });
-}
-
-/**
- * Reads an archived Google Drive clinical attachment (Image, PDF, or Word doc) by file_id as base64
- * for the authenticated infirmary server proxy (enables reliable viewing even on restricted Workspace domains).
- * Version 3.7.0 (2026-11-29)
- */
-function readDriveImageAsBase64(fileId) {
-  const cleanId = String(fileId || '').trim();
-  if (!/^[a-zA-Z0-9_-]{10,120}$/.test(cleanId)) {
-    return jsonError('Invalid Google Drive file_id.');
-  }
-  const file = DriveApp.getFileById(cleanId);
-  const blob = file.getBlob();
-  const mimeType = String(blob.getContentType() || 'image/jpeg').split(';')[0].trim().toLowerCase();
-  const isAllowed =
-    mimeType.indexOf('image/') === 0 ||
-    mimeType === 'application/pdf' ||
-    mimeType === 'application/msword' ||
-    mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-  if (!isAllowed) {
-    return jsonError('Requested Drive file is not an allowed clinical image, PDF, or Word document.');
-  }
-  const bytes = blob.getBytes();
-  if (!bytes || bytes.length === 0 || bytes.length > 8 * 1024 * 1024) {
-    return jsonError('Attachment file is empty or exceeds the 8MB limit.');
-  }
-  return jsonSuccess({
-    file_id: cleanId,
-    file_name: file.getName(),
-    mimeType: mimeType,
-    base64Data: Utilities.base64Encode(bytes)
-  });
-}
-
-/**
  * Upserts a single record by primary ID column on any sheet tab.
  */
 function upsertRowById(tabName, idField, recordObj) {
@@ -827,56 +672,9 @@ function deleteRowsByField(tabName, fieldName, targetVal) {
 
 /**
  * POST endpoint: handles clinical, inventory, bills, settings, Drive upload, and backup sync actions.
- * Version 3.6.0 (2026-11-29):
- * - Handles Google Drive image reads/uploads without contending on the Spreadsheet write lock
- *   or scanning all 18 Sheet tabs, making multi-page OPD & Medical Report uploads fast and reliable.
- * - Uses LockService to safely handle simultaneous Spreadsheet row mutations.
+ * Uses LockService to safely handle simultaneous submissions without overwriting rows.
  */
 function doPost(e) {
-  let payload;
-  try {
-    payload = JSON.parse((e && e.postData && e.postData.contents) || '{}');
-  } catch (parseErr) {
-    return jsonError('Invalid JSON request payload.');
-  }
-  const action = payload.action;
-
-  // v3.6.0 (2026-11-29): Pure Google Drive image actions run without Spreadsheet LockService contention
-  if (action === 'getDriveImage') {
-    try {
-      return readDriveImageAsBase64(payload.file_id || payload.drive_file_id);
-    } catch (driveReadErr) {
-      return jsonError(driveReadErr.message || 'Unable to read image from Google Drive.');
-    }
-  }
-
-  if (action === 'uploadBillImage') {
-    try {
-      const folder = getOrCreateDocumentsFolder();
-      return saveDriveImageFile(folder, payload, 'bill');
-    } catch (billImgErr) {
-      return jsonError(billImgErr.message || 'Failed to archive bill image in Google Drive.');
-    }
-  }
-
-  if (action === 'uploadOpdImage') {
-    try {
-      const folder = getOrCreateDocumentsFolder();
-      return saveDriveImageFile(folder, payload, 'opd_slip');
-    } catch (opdImgErr) {
-      return jsonError(opdImgErr.message || 'Failed to archive OPD slip image in Google Drive.');
-    }
-  }
-
-  if (action === 'uploadMedicalReportImage') {
-    try {
-      const folder = getOrCreateMedicalReportsFolder();
-      return saveDriveImageFile(folder, payload, 'medical_report');
-    } catch (rptImgErr) {
-      return jsonError(rptImgErr.message || 'Failed to archive medical report image in Google Drive.');
-    }
-  }
-
   const lock = LockService.getScriptLock();
   try {
     lock.waitLock(15000);
@@ -884,12 +682,9 @@ function doPost(e) {
     ensureStudentColumnsInSheet();
     ensureMeasurementColumnsInSheet();
     ensureVisitColumnsInSheet();
-    ensureSheetColumns('Medicines');
-    ensureSheetColumns('Items');
-    ensureSheetColumns('Stock Transactions');
-    ensureSheetColumns('Bills');
-    ensureSheetColumns('OPD');
-    ensureSheetColumns('Medical Reports');
+
+    const payload = JSON.parse(e.postData.contents || '{}');
+    const action = payload.action;
 
     if (action === 'createVisit') {
       const v = payload.visit;
@@ -1185,7 +980,39 @@ function doPost(e) {
       return jsonSuccess({ txn_id: txn.txn_id });
     }
 
-    // uploadBillImage is handled lock-free above in doPost (v3.6.0, 2026-11-29).
+    if (action === 'uploadBillImage') {
+      let mimeType = String(payload.mimeType || 'image/jpeg').trim();
+      let base64Body = String(payload.base64Data || '').trim();
+      if (!base64Body && payload.image_data_url) {
+        const rawDataUrl = String(payload.image_data_url || '').trim();
+        const match = rawDataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+        if (match) {
+          mimeType = match[1];
+          base64Body = match[2];
+        } else {
+          base64Body = rawDataUrl;
+        }
+      }
+      if (!base64Body) {
+        return jsonError('Missing base64Data or image_data_url for upload.');
+      }
+      const ext = mimeType.indexOf('png') !== -1 ? 'png' : 'jpg';
+      const safeName = String(payload.filename || ('bill_' + new Date().getTime() + '.' + ext))
+        .replace(/[^a-zA-Z0-9._-]/g, '_');
+
+      const bytes = Utilities.base64Decode(base64Body);
+      const blob = Utilities.newBlob(bytes, mimeType, safeName);
+      const folder = getOrCreateDocumentsFolder();
+      const file = folder.createFile(blob);
+      file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+      const fileId = file.getId();
+      const viewUrl = 'https://drive.google.com/uc?export=view&id=' + fileId;
+      return jsonSuccess({
+        drive_file_id: fileId,
+        image_url: viewUrl,
+        web_view_url: file.getUrl()
+      });
+    }
 
     if (action === 'upsertBill') {
       const bill = payload.bill;
@@ -1231,7 +1058,39 @@ function doPost(e) {
       return jsonSuccess({ case_id: payload.case_id, deleted: deleted });
     }
 
-    // uploadOpdImage is handled lock-free above in doPost (v3.6.0, 2026-11-29).
+    if (action === 'uploadOpdImage') {
+      let mimeType = String(payload.mimeType || 'image/jpeg').trim();
+      let base64Body = String(payload.base64Data || '').trim();
+      if (!base64Body && payload.image_data_url) {
+        const rawDataUrl = String(payload.image_data_url || '').trim();
+        const match = rawDataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+        if (match) {
+          mimeType = match[1];
+          base64Body = match[2];
+        } else {
+          base64Body = rawDataUrl;
+        }
+      }
+      if (!base64Body) {
+        return jsonError('Missing base64Data or image_data_url for OPD slip upload.');
+      }
+      const ext = mimeType.indexOf('png') !== -1 ? 'png' : 'jpg';
+      const safeName = String(payload.filename || ('opd_slip_' + new Date().getTime() + '.' + ext))
+        .replace(/[^a-zA-Z0-9._-]/g, '_');
+
+      const bytes = Utilities.base64Decode(base64Body);
+      const blob = Utilities.newBlob(bytes, mimeType, safeName);
+      const folder = getOrCreateDocumentsFolder();
+      const file = folder.createFile(blob);
+      file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+      const fileId = file.getId();
+      const viewUrl = 'https://drive.google.com/uc?export=view&id=' + fileId;
+      return jsonSuccess({
+        drive_file_id: fileId,
+        image_url: viewUrl,
+        web_view_url: file.getUrl()
+      });
+    }
 
     if (action === 'upsertOpd') {
       const opd = payload.opd;
@@ -1305,7 +1164,39 @@ function doPost(e) {
       return jsonSuccess({ menstrual_id: payload.menstrual_id, deleted: deleted });
     }
 
-    // uploadMedicalReportImage is handled lock-free above in doPost (v3.6.0, 2026-11-29).
+    if (action === 'uploadMedicalReportImage') {
+      let mimeType = String(payload.mimeType || 'image/jpeg').trim();
+      let base64Body = String(payload.base64Data || '').trim();
+      if (!base64Body && payload.image_data_url) {
+        const rawDataUrl = String(payload.image_data_url || '').trim();
+        const match = rawDataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+        if (match) {
+          mimeType = match[1];
+          base64Body = match[2];
+        } else {
+          base64Body = rawDataUrl;
+        }
+      }
+      if (!base64Body) {
+        return jsonError('Missing base64Data or image_data_url for medical report upload.');
+      }
+      const ext = mimeType.indexOf('png') !== -1 ? 'png' : 'jpg';
+      const safeName = String(payload.filename || ('medical_report_' + new Date().getTime() + '.' + ext))
+        .replace(/[^a-zA-Z0-9._-]/g, '_');
+
+      const bytes = Utilities.base64Decode(base64Body);
+      const blob = Utilities.newBlob(bytes, mimeType, safeName);
+      const folder = getOrCreateMedicalReportsFolder();
+      const file = folder.createFile(blob);
+      file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+      const fileId = file.getId();
+      const viewUrl = 'https://drive.google.com/uc?export=view&id=' + fileId;
+      return jsonSuccess({
+        drive_file_id: fileId,
+        image_url: viewUrl,
+        web_view_url: file.getUrl()
+      });
+    }
 
     if (action === 'upsertMedicalReport') {
       const report = payload.medicalReport;
@@ -1463,27 +1354,6 @@ function doPost(e) {
 
 function protectSheetTextCell(key, val) {
   if (val === undefined || val === null) return '';
-  const fractionalStockKeys = {
-    medicine_qty: true,
-    item_qty: true,
-    current_stock: true,
-    min_stock_alert: true,
-    change_qty: true,
-    balance_after: true
-  };
-  if (fractionalStockKeys[key]) {
-    if (typeof val === 'number' && isFinite(val)) {
-      return Number(val.toFixed(3));
-    }
-    if (typeof val === 'string') {
-      const numTrimmed = val.trim();
-      if (!numTrimmed) return '';
-      const parsedNum = Number(numTrimmed);
-      if (isFinite(parsedNum)) {
-        return Number(parsedNum.toFixed(3));
-      }
-    }
-  }
   if (typeof val !== 'string') return val;
   const trimmed = val.trim();
   if (!trimmed || trimmed.charAt(0) === "'") return val;
@@ -1735,9 +1605,6 @@ export function exportSheetTabToCsv(
       'dosage_unit',
       'route',
       'administration_time',
-      'medicine_qty',
-      'item_name',
-      'item_qty',
       'notes',
       'recorded_by',
       'created_at',
@@ -1752,7 +1619,7 @@ export function exportSheetTabToCsv(
           ? 'None (No medicine given)'
           : v.medicine_status === 'not_recorded'
             ? 'Not recorded'
-            : stripRichFormatting(v.medicine_name);
+            : v.medicine_name;
       return [
         v.visit_id,
         v.student_id,
@@ -1760,18 +1627,15 @@ export function exportSheetTabToCsv(
         studentClass,
         studentRoll,
         v.visit_datetime,
-        stripRichFormatting(v.reason),
-        stripRichFormatting(v.observations),
-        stripRichFormatting(v.action_taken),
+        v.reason,
+        v.observations,
+        v.action_taken,
         sheetMedicineName,
         v.dosage,
         v.dosage_unit,
         v.route,
         v.administration_time,
-        v.medicine_qty ?? '',
-        v.item_name ?? '',
-        v.item_qty ?? '',
-        stripRichFormatting(v.notes),
+        v.notes,
         v.recorded_by,
         v.created_at,
       ]

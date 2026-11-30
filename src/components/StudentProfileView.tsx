@@ -40,7 +40,6 @@ import {
   type MedicalReportActionResult,
 } from './StudentMedicalReportsSection';
 import { SmartAutocompleteInput } from './SmartAutocomplete';
-import { FormattedClinicalText } from './FormattedClinicalText';
 
 interface StudentProfileViewProps {
   students: StudentRecord[];
@@ -766,16 +765,13 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
                           </span>
                         </div>
                         <p className="text-sm font-semibold text-zinc-900 group-hover:text-teal-700 transition-colors leading-snug">
-                          <FormattedClinicalText text={visit.reason} />
+                          {visit.reason}
                         </p>
                         <p className="text-xs text-zinc-600 leading-relaxed">
-                          <FormattedClinicalText text={visit.action_taken} />
+                          {visit.action_taken}
                         </p>
                         <p className="text-xs text-zinc-500">
-                          Medicine:{' '}
-                          <span className="text-zinc-700 font-medium">
-                            <FormattedClinicalText text={formatMedicineDisplay(visit)} />
-                          </span>
+                          Medicine: <span className="text-zinc-700 font-medium">{formatMedicineDisplay(visit)}</span>
                         </p>
                       </div>
 
@@ -1090,38 +1086,24 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
             <dl className="divide-y divide-zinc-100 text-xs">
               <div className="pb-3">
                 <dt className="text-xs font-medium text-zinc-500">Reason for Visit</dt>
-                <dd className="font-semibold text-sm text-zinc-900 mt-1">
-                  <FormattedClinicalText text={inspectedVisit.reason} />
-                </dd>
+                <dd className="font-semibold text-sm text-zinc-900 mt-1">{inspectedVisit.reason}</dd>
               </div>
               <div className="py-3">
                 <dt className="text-xs font-medium text-zinc-500">Observations</dt>
-                <dd className="text-zinc-800 mt-1 leading-relaxed">
-                  {inspectedVisit.observations ? (
-                    <FormattedClinicalText text={inspectedVisit.observations} />
-                  ) : (
-                    'None recorded'
-                  )}
-                </dd>
+                <dd className="text-zinc-800 mt-1 leading-relaxed">{inspectedVisit.observations || 'None recorded'}</dd>
               </div>
               <div className="py-3">
                 <dt className="text-xs font-medium text-zinc-500">Action Taken</dt>
-                <dd className="text-zinc-800 mt-1 leading-relaxed">
-                  <FormattedClinicalText text={inspectedVisit.action_taken} />
-                </dd>
+                <dd className="text-zinc-800 mt-1 leading-relaxed">{inspectedVisit.action_taken}</dd>
               </div>
               <div className="py-3">
                 <dt className="text-xs font-medium text-zinc-500">Medicine</dt>
-                <dd className="font-medium text-zinc-900 mt-1">
-                  <FormattedClinicalText text={formatMedicineDisplay(inspectedVisit)} />
-                </dd>
+                <dd className="font-medium text-zinc-900 mt-1">{formatMedicineDisplay(inspectedVisit)}</dd>
               </div>
               {inspectedVisit.notes && (
                 <div className="pt-3">
                   <dt className="text-xs font-medium text-zinc-500">Notes</dt>
-                  <dd className="text-zinc-800 mt-1 leading-relaxed">
-                    <FormattedClinicalText text={inspectedVisit.notes} />
-                  </dd>
+                  <dd className="text-zinc-800 mt-1 leading-relaxed">{inspectedVisit.notes}</dd>
                 </div>
               )}
             </dl>

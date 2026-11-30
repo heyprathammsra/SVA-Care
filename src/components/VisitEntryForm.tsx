@@ -55,14 +55,6 @@ import {
 import { CustomSelect } from './CustomSelect';
 import { QuickVisitPresetsBar } from './QuickVisitPresetsBar';
 import { SmartAutocompleteInput } from './SmartAutocomplete';
-import { FormattedClinicalText } from './FormattedClinicalText';
-import { stripRichFormatting } from '../utils/richText';
-import { computeStudentBmiSummary, computeVisitFormProgress } from '../utils/uiHelpers';
-import {
-  computeSmartStockDeduction,
-  inferDosageUnitFromInventory,
-  roundStockQty,
-} from '../utils/medicineStockMath';
 
 interface VisitEntryFormProps {
   students: StudentRecord[];
@@ -84,7 +76,6 @@ interface VisitEntryFormProps {
   onQuickCreateStudent: (fullName: string, section: string, rollNumber: string) => StudentRecord;
   onOpenStudentProfile: (studentId: string) => void;
   onPrintSingleVisit: (student: StudentRecord, visit: VisitRecord) => void;
-  onDirtyChange?: (isDirty: boolean) => void;
   onCancel?: () => void;
 }
 
@@ -113,6 +104,13 @@ const QUICK_ACTIONS = [
   'Skin inspection done',
   'Eye inspection done',
   'Ear inspection done',
+];
+
+const QUICK_QTY_PRESETS = [
+  { label: '¼', qty: '0.25', dose: '1/4' },
+  { label: '½', qty: '0.5', dose: '1/2' },
+  { label: '1', qty: '1', dose: '1' },
+  { label: '2', qty: '2', dose: '2' },
 ];
 
 const QUICK_OUTCOMES = [
@@ -153,6 +151,31 @@ function getRecommendedActionsForReason(reasonText: string): Set<string> {
     matched.add('Ear inspection done');
   }
   return matched;
+}
+
+function isCountableMedicineUnit(unitStr: string | undefined | null): boolean {
+  return /\b(?:tab|tabs|tablet|tablets|cap|caps|capsule|capsules|pill|pills|sachet|sachets|strip|strips|pcs|piece|pieces)\b/i.test(
+    String(unitStr || '')
+  );
+}
+
+function inferDosageUnitFromInventory(
+  unitStr: string | undefined | null,
+  nameOrForm?: string | undefined | null
+): string | null {
+  const combined = `${String(unitStr || '')} ${String(nameOrForm || '')}`.trim().toLowerCase();
+  if (!combined) return null;
+  const u = String(unitStr || '').trim().toLowerCase();
+  if (/sachet|pouch|packet/.test(u) || /sachet|pouch|packet/.test(combined)) return 'sachet';
+  if (/tab|cap|pill/.test(u)) return 'tablet';
+  if (/drop/.test(u) || /\bdrops?\b/.test(combined)) return 'drops';
+  if (/oint|cream|gel|tube|apply|topical|lotion/.test(u) || /oint|cream|gel|lotion|povidone/.test(combined)) {
+    if (!/antacid|digene|oral/.test(combined)) return 'application';
+  }
+  if (/ml|syrup|susp|liquid|bottle/.test(u)) return 'ml';
+  if (/mg/.test(u)) return 'mg';
+  if (/\b(?:gram|grams|gm|gms|g)\b/.test(u)) return 'g';
+  return null;
 }
 
 function inferRouteFromInventory(med: Pick<MedicineInventoryRecord, 'name' | 'form_strength' | 'unit' | 'category'>): string {
@@ -199,7 +222,6 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
   onQuickCreateStudent,
   onOpenStudentProfile,
   onPrintSingleVisit,
-  onDirtyChange,
   onCancel,
 }) => {
   const [studentSearch, setStudentSearch] = useState('');
@@ -249,38 +271,6 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
     visit: VisitRecord;
   } | null>(null);
 
-  const isFormDirty = Boolean(
-    !savedVisit &&
-      selectedStudentId &&
-      (stripRichFormatting(reason).trim() ||
-        stripRichFormatting(observations).trim() ||
-        stripRichFormatting(actionTaken).trim() ||
-        stripRichFormatting(medicineName).trim() ||
-        stripRichFormatting(notes).trim())
-  );
-
-  const formProgress = useMemo(
-    () =>
-      computeVisitFormProgress({
-        hasStudent: Boolean(selectedStudentId),
-        hasReason: Boolean(stripRichFormatting(reason).trim()),
-        hasAction: Boolean(stripRichFormatting(actionTaken).trim()),
-        medicineStatus,
-        hasMedicineName: Boolean(stripRichFormatting(medicineName).trim()),
-      }),
-    [selectedStudentId, reason, actionTaken, medicineStatus, medicineName]
-  );
-
-  useEffect(() => {
-    onDirtyChange?.(isFormDirty);
-  }, [isFormDirty, onDirtyChange]);
-
-  useEffect(() => {
-    return () => {
-      onDirtyChange?.(false);
-    };
-  }, [onDirtyChange]);
-
   const autoShiftPeriod = useMemo(
     () => classifyVisitShift(visitDatetime, settings),
     [visitDatetime, settings]
@@ -292,15 +282,6 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
     () => (selectedMedicineId ? medicines.find((m) => m.medicine_id === selectedMedicineId) || null : null),
     [medicines, selectedMedicineId]
   );
-
-  const smartStockMeta = useMemo(() => {
-    if (!selectedMedicineRecord) return null;
-    return computeSmartStockDeduction({
-      medicine: selectedMedicineRecord,
-      dosage,
-      dosageUnit,
-    });
-  }, [selectedMedicineRecord, dosage, dosageUnit]);
 
   const selectedItemRecord = useMemo(
     () => (selectedItemId ? items.find((it) => it.item_id === selectedItemId) || null : null),
@@ -404,7 +385,7 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
         items.push({
           student: stu,
           badge: extractDatePart(v.visit_datetime),
-          detail: `Last visit: ${stripRichFormatting(v.reason)}`,
+          detail: `Last visit: ${v.reason}`,
           isAlert: false,
         });
       }
@@ -634,21 +615,15 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
           </div>
           <div className="flex justify-between gap-4">
             <dt className="text-zinc-400 shrink-0">Reason</dt>
-            <dd className="text-zinc-950 font-medium text-right">
-              <FormattedClinicalText text={savedVisit.reason} />
-            </dd>
+            <dd className="text-zinc-950 font-medium text-right">{savedVisit.reason}</dd>
           </div>
           <div className="flex justify-between gap-4">
             <dt className="text-zinc-400 shrink-0">Care Provided</dt>
-            <dd className="text-zinc-800 text-right">
-              <FormattedClinicalText text={savedVisit.action_taken} />
-            </dd>
+            <dd className="text-zinc-800 text-right">{savedVisit.action_taken}</dd>
           </div>
           <div className="flex justify-between gap-4">
             <dt className="text-zinc-400 shrink-0">Medicine</dt>
-            <dd className="text-zinc-800 text-right">
-              <FormattedClinicalText text={formatMedicineDisplay(savedVisit)} />
-            </dd>
+            <dd className="text-zinc-800 text-right">{formatMedicineDisplay(savedVisit)}</dd>
           </div>
           {savedVisit.item_name && (
             <div className="flex justify-between gap-4">
@@ -695,7 +670,7 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
   }
 
   return (
-    <div className="max-w-6xl mx-auto space-y-3.5 sm:space-y-6">
+    <div className="max-w-5xl mx-auto space-y-3.5 sm:space-y-6">
       {/* Desktop Header */}
       <div className="hidden sm:flex items-center justify-between gap-3">
         <h1 className="text-xl sm:text-2xl font-semibold text-zinc-950 font-display tracking-tight">
@@ -729,9 +704,7 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                 Visit saved for {formatStudentName(lastQuickSaved.student.full_name) || lastQuickSaved.student.full_name}
               </span>
               <span aria-hidden="true" className="mx-1.5 text-emerald-400">·</span>
-              <span className="text-emerald-900/90">
-                <FormattedClinicalText text={lastQuickSaved.visit.reason} />
-              </span>
+              <span className="text-emerald-900/90">{lastQuickSaved.visit.reason}</span>
               <span aria-hidden="true" className="mx-1.5 text-emerald-400">·</span>
               <span className="text-emerald-800 font-medium">Ready for next student</span>
             </div>
@@ -773,88 +746,9 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
         {/* LEFT COLUMN (7 COLS): STREAMLINED CLINICAL ENTRY FORM */}
         <form
           onSubmit={handleSubmit}
-          onKeyDown={(e) => {
-            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !isSubmitting) {
-              e.preventDefault();
-              void submitVisitForm(false);
-            }
-          }}
           noValidate
           className="lg:col-span-7 bg-white border border-zinc-200/80 rounded-2xl p-4 sm:p-7 space-y-5 pb-24 sm:pb-7"
         >
-          {/* ENTERPRISE 3-STEP CLINICAL READINESS STRIP */}
-          <div
-            data-testid="visit-readiness-strip"
-            className="flex flex-wrap items-center justify-between gap-2 pb-3.5 border-b border-zinc-100 text-xs"
-          >
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-              <span
-                className={`inline-flex items-center gap-1.5 font-medium ${
-                  formProgress.studentDone ? 'text-teal-700' : 'text-zinc-500'
-                }`}
-              >
-                <span
-                  className={`w-4 h-4 rounded-full text-[10px] font-semibold tabular-nums flex items-center justify-center ${
-                    formProgress.studentDone
-                      ? 'bg-teal-600 text-white'
-                      : 'bg-zinc-100 text-zinc-500'
-                  }`}
-                >
-                  {formProgress.studentDone ? <Check className="w-2.5 h-2.5 stroke-[3]" /> : '1'}
-                </span>
-                <span>Student</span>
-              </span>
-              <span aria-hidden="true" className="text-zinc-200">/</span>
-              <span
-                className={`inline-flex items-center gap-1.5 font-medium ${
-                  formProgress.clinicalDone ? 'text-teal-700' : 'text-zinc-500'
-                }`}
-              >
-                <span
-                  className={`w-4 h-4 rounded-full text-[10px] font-semibold tabular-nums flex items-center justify-center ${
-                    formProgress.clinicalDone
-                      ? 'bg-teal-600 text-white'
-                      : 'bg-zinc-100 text-zinc-500'
-                  }`}
-                >
-                  {formProgress.clinicalDone ? <Check className="w-2.5 h-2.5 stroke-[3]" /> : '2'}
-                </span>
-                <span>Reason &amp; Care</span>
-              </span>
-              <span aria-hidden="true" className="text-zinc-200">/</span>
-              <span
-                className={`inline-flex items-center gap-1.5 font-medium ${
-                  formProgress.readyToSave ? 'text-teal-700' : 'text-zinc-500'
-                }`}
-              >
-                <span
-                  className={`w-4 h-4 rounded-full text-[10px] font-semibold tabular-nums flex items-center justify-center ${
-                    formProgress.readyToSave
-                      ? 'bg-teal-600 text-white'
-                      : 'bg-zinc-100 text-zinc-500'
-                  }`}
-                >
-                  {formProgress.readyToSave ? <Check className="w-2.5 h-2.5 stroke-[3]" /> : '3'}
-                </span>
-                <span>{medicineStatus === 'given' ? 'Medicine' : 'Ready'}</span>
-              </span>
-            </div>
-
-            <span
-              className={`tabular-nums font-medium ${
-                formProgress.readyToSave ? 'text-teal-700' : 'text-zinc-400'
-              }`}
-            >
-              {formProgress.readyToSave
-                ? 'Ready to save'
-                : !formProgress.studentDone
-                  ? 'Select student'
-                  : !formProgress.clinicalDone
-                    ? 'Enter reason & care'
-                    : 'Enter medicine name'}
-            </span>
-          </div>
-
           {/* STEP 1: STUDENT SELECTOR OR SELECTED STUDENT HEADER */}
           <div>
             {selectedStudent ? (
@@ -1129,7 +1023,6 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
               <SmartAutocompleteInput
                 id="visit-reason"
                 domain="reason"
-                enableRichFormatting
                 localSuggestions={QUICK_REASONS}
                 value={reason}
                 onValueChange={(val) => {
@@ -1144,7 +1037,7 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                 {QUICK_REASONS.map((preset) => {
                   const isIncluded = reason
                     .split(',')
-                    .map((p) => stripRichFormatting(p).trim().toLowerCase())
+                    .map((p) => p.trim().toLowerCase())
                     .includes(preset.toLowerCase());
                   return (
                     <button
@@ -1179,7 +1072,6 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
               <SmartAutocompleteInput
                 id="visit-action"
                 domain="action"
-                enableRichFormatting
                 localSuggestions={QUICK_ACTIONS}
                 value={actionTaken}
                 onValueChange={(val) => {
@@ -1193,7 +1085,7 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                 <p className="text-xs text-red-600 mt-1">{errors.action_taken}</p>
               )}
               {(() => {
-                const recommendedSet = getRecommendedActionsForReason(stripRichFormatting(reason));
+                const recommendedSet = getRecommendedActionsForReason(reason);
                 const orderedActions = [...QUICK_ACTIONS].sort((a, b) => {
                   const aRec = recommendedSet.has(a) ? 0 : 1;
                   const bRec = recommendedSet.has(b) ? 0 : 1;
@@ -1207,7 +1099,7 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                     {orderedActions.map((preset) => {
                       const isIncluded = actionTaken
                         .split(',')
-                        .map((p) => stripRichFormatting(p).trim().toLowerCase())
+                        .map((p) => p.trim().toLowerCase())
                         .includes(preset.toLowerCase());
                       const isRecommended = recommendedSet.has(preset);
                       return (
@@ -1257,7 +1149,7 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                 {QUICK_OUTCOMES.map((outcome) => {
                   const isIncluded = notes
                     .split('·')
-                    .map((p) => stripRichFormatting(p).trim().toLowerCase())
+                    .map((p) => p.trim().toLowerCase())
                     .includes(outcome.toLowerCase());
                   return (
                     <button
@@ -1271,18 +1163,12 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                           .filter(Boolean);
                         if (isIncluded) {
                           setNotes(
-                            parts
-                              .filter(
-                                (p) => stripRichFormatting(p).trim().toLowerCase() !== outcome.toLowerCase()
-                              )
-                              .join(' · ')
+                            parts.filter((p) => p.toLowerCase() !== outcome.toLowerCase()).join(' · ')
                           );
                         } else {
                           // Replace other exclusive outcome chips if switching disposition
                           const exclusiveSet = new Set(QUICK_OUTCOMES.map((o) => o.toLowerCase()));
-                          const remaining = parts.filter(
-                            (p) => !exclusiveSet.has(stripRichFormatting(p).trim().toLowerCase())
-                          );
+                          const remaining = parts.filter((p) => !exclusiveSet.has(p.toLowerCase()));
                           setNotes([...remaining, outcome].join(' · '));
                         }
                       }}
@@ -1359,7 +1245,7 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                 {MEDICINE_PRESETS.map((med) => {
                   const isSelected =
                     medicineStatus === 'given' &&
-                    stripRichFormatting(medicineName).trim().toLowerCase() === med.name.toLowerCase();
+                    medicineName.trim().toLowerCase() === med.name.toLowerCase();
                   return (
                     <button
                       key={med.label}
@@ -1475,22 +1361,26 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                                   found.unit,
                                   `${found.name} ${found.form_strength || ''}`
                                 );
-                                const nextUnit = inferredUnit || dosageUnit;
                                 if (inferredUnit) {
                                   setDosageUnit(inferredUnit);
                                 }
                                 setRoute(inferRouteFromInventory(found));
-                                const smart = computeSmartStockDeduction({
-                                  medicine: found,
-                                  dosage,
-                                  dosageUnit: nextUnit,
-                                });
-                                setMedicineQty(smart.qtyString);
-                                if (!dosage.trim()) {
-                                  setDosage(smart.recommendedDosage);
-                                  if (!inferredUnit) {
-                                    setDosageUnit(smart.recommendedDosageUnit);
-                                  }
+                                const parsedDose = parseFractionalQuantity(dosage);
+                                if (
+                                  isCountableMedicineUnit(found.unit) &&
+                                  parsedDose !== null &&
+                                  parsedDose > 0 &&
+                                  parsedDose <= 100
+                                ) {
+                                  setMedicineQty(String(parsedDose));
+                                } else if (
+                                  !dosage.trim() &&
+                                  (isCountableMedicineUnit(found.unit) ||
+                                    inferredUnit === 'tablet' ||
+                                    inferredUnit === 'sachet' ||
+                                    inferredUnit === 'application')
+                                ) {
+                                  setDosage(medicineQty || '1');
                                 }
                                 if (!adminTime && visitDatetime.length >= 16) {
                                   setAdminTime(visitDatetime.slice(11, 16));
@@ -1548,14 +1438,6 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                             }
                             return null;
                           })()}
-                          {smartStockMeta?.explanation && (
-                            <p
-                              data-testid="smart-stock-explanation"
-                              className="mt-1.5 text-xs text-teal-900/90 leading-snug"
-                            >
-                              {smartStockMeta.explanation}
-                            </p>
-                          )}
                         </div>
                         <div className="col-span-4 sm:col-span-2">
                           <label htmlFor="medicine-deduct-qty" className="sr-only">
@@ -1568,53 +1450,51 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                             disabled={!selectedMedicineId}
                             value={selectedMedicineId ? medicineQty : ''}
                             onChange={(e) => setMedicineQty(e.target.value)}
-                            placeholder={selectedMedicineId ? 'Qty (0.05 or 1)' : 'Qty (off)'}
+                            placeholder={selectedMedicineId ? 'Qty (0.5 or 1)' : 'Qty (off)'}
                             aria-label="Quantity to deduct from stock"
                             className="w-full h-9 px-2.5 text-xs tabular-nums bg-white border border-zinc-200/90 rounded-xl focus:outline-none focus:border-zinc-900 disabled:bg-white/60 disabled:border-amber-200/80 disabled:text-zinc-400 disabled:cursor-not-allowed"
                           />
-                          {selectedMedicineRecord && smartStockMeta && (() => {
+                          {selectedMedicineRecord && (() => {
                             const parsedDeduct = parseFractionalQuantity(medicineQty) ?? 0;
                             const stockAfter = Math.max(
                               0,
-                              roundStockQty(selectedMedicineRecord.current_stock - parsedDeduct)
+                              Number((selectedMedicineRecord.current_stock - parsedDeduct).toFixed(2))
                             );
                             return (
                               <div className="mt-1.5 space-y-1">
-                                <div className="flex flex-wrap items-center gap-1">
-                                  {smartStockMeta.quickChips.map((q) => {
+                                <div className="flex items-center gap-1">
+                                  {QUICK_QTY_PRESETS.map((q) => {
                                     const isActive = parsedDeduct === Number(q.qty);
                                     return (
                                       <button
-                                        key={q.label}
+                                        key={q.qty}
                                         type="button"
                                         onClick={() => {
                                           setMedicineQty(q.qty);
-                                          if (q.dose !== undefined) {
+                                          if (
+                                            dosageUnit === 'tablet' ||
+                                            isCountableMedicineUnit(selectedMedicineRecord.unit)
+                                          ) {
                                             setDosage(q.dose);
-                                          }
-                                          if (q.unit !== undefined) {
-                                            setDosageUnit(q.unit);
+                                            setDosageUnit('tablet');
                                           }
                                         }}
-                                        className={`px-1.5 py-0.5 text-[11px] tabular-nums rounded-md border transition-colors cursor-pointer whitespace-nowrap ${
+                                        className={`flex-1 py-0.5 text-xs tabular-nums rounded-md border transition-colors cursor-pointer ${
                                           isActive
                                             ? 'bg-zinc-900 border-zinc-900 text-white font-semibold'
                                             : 'bg-white border-zinc-200/90 text-zinc-600 hover:bg-zinc-100'
                                         }`}
-                                        title={q.title}
+                                        title={`Deduct ${q.qty} ${selectedMedicineRecord.unit}`}
                                       >
                                         {q.label}
                                       </button>
                                     );
                                   })}
                                 </div>
-                                <p
-                                  data-testid="stock-after-preview"
-                                  className="text-xs tabular-nums font-medium text-teal-800 truncate"
-                                >
+                                <p className="text-xs tabular-nums font-medium text-teal-800 truncate">
                                   {parsedDeduct > 0
                                     ? `Stock: ${selectedMedicineRecord.current_stock} → ${stockAfter} ${selectedMedicineRecord.unit}`
-                                    : `No deduction · ${selectedMedicineRecord.current_stock} ${selectedMedicineRecord.unit}`}
+                                    : `In stock: ${selectedMedicineRecord.current_stock} ${selectedMedicineRecord.unit}`}
                                 </p>
                               </div>
                             );
@@ -1638,7 +1518,6 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                       <SmartAutocompleteInput
                         id="medicine-name"
                         domain="medicine"
-                        enableRichFormatting
                         value={medicineName}
                         onValueChange={(val) => {
                           setMedicineName(val);
@@ -1664,13 +1543,15 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                         onChange={(e) => {
                           const val = e.target.value;
                           setDosage(val);
-                          if (selectedMedicineRecord) {
-                            const smart = computeSmartStockDeduction({
-                              medicine: selectedMedicineRecord,
-                              dosage: val,
-                              dosageUnit,
-                            });
-                            setMedicineQty(smart.qtyString);
+                          if (
+                            selectedMedicineRecord &&
+                            (dosageUnit === 'tablet' ||
+                              isCountableMedicineUnit(selectedMedicineRecord.unit))
+                          ) {
+                            const parsed = parseFractionalQuantity(val);
+                            if (parsed !== null && parsed > 0 && parsed <= 100) {
+                              setMedicineQty(String(parsed));
+                            }
                           }
                         }}
                         placeholder="1/2 or 5"
@@ -1688,13 +1569,11 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                         value={dosageUnit}
                         onChange={(unitVal) => {
                           setDosageUnit(unitVal);
-                          if (selectedMedicineRecord) {
-                            const smart = computeSmartStockDeduction({
-                              medicine: selectedMedicineRecord,
-                              dosage,
-                              dosageUnit: unitVal,
-                            });
-                            setMedicineQty(smart.qtyString);
+                          if (selectedMedicineRecord && unitVal === 'tablet') {
+                            const parsed = parseFractionalQuantity(dosage);
+                            if (parsed !== null && parsed > 0 && parsed <= 100) {
+                              setMedicineQty(String(parsed));
+                            }
                           }
                         }}
                         options={[
@@ -1810,19 +1689,15 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                   </span>
                   <span aria-hidden="true" className="text-zinc-300">·</span>
                   <span className="text-zinc-600 truncate max-w-[180px]">
-                    {stripRichFormatting(recordedBy).trim() || activeNurseName || DEFAULT_STAFF_NAME}
+                    {recordedBy || activeNurseName || DEFAULT_STAFF_NAME}
                   </span>
-                  {(stripRichFormatting(observations).trim() || stripRichFormatting(notes).trim()) && !showMoreDetails && (
+                  {(observations.trim() || notes.trim()) && !showMoreDetails && (
                     <>
                       <span aria-hidden="true" className="text-zinc-300">·</span>
                       <span className="text-teal-700 font-medium truncate max-w-[200px]">
                         {[
-                          stripRichFormatting(observations).trim()
-                            ? `Obs: ${stripRichFormatting(observations).trim()}`
-                            : '',
-                          stripRichFormatting(notes).trim()
-                            ? `Note: ${stripRichFormatting(notes).trim()}`
-                            : '',
+                          observations.trim() ? `Obs: ${observations.trim()}` : '',
+                          notes.trim() ? `Note: ${notes.trim()}` : '',
                         ]
                           .filter(Boolean)
                           .join(' · ')}
@@ -1856,7 +1731,6 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                     <SmartAutocompleteInput
                       id="visit-observations"
                       domain="observation"
-                      enableRichFormatting
                       value={observations}
                       onValueChange={setObservations}
                       placeholder="Temperature, pulse, or physical findings..."
@@ -1927,7 +1801,6 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                     <SmartAutocompleteInput
                       id="visit-notes"
                       domain="notes"
-                      enableRichFormatting
                       value={notes}
                       onValueChange={setNotes}
                       placeholder="Optional note..."
@@ -1942,7 +1815,6 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                     <SmartAutocompleteInput
                       id="visit-recorded-by"
                       domain="staff"
-                      enableRichFormatting
                       value={recordedBy}
                       onValueChange={setRecordedBy}
                       placeholder="Nurse or staff name..."
@@ -1975,14 +1847,9 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
             <button
               type="submit"
               disabled={isSubmitting}
-              className="h-11 px-5 text-xs font-semibold text-white bg-zinc-900 rounded-xl hover:bg-zinc-800 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-2"
+              className="h-11 px-6 text-xs font-semibold text-white bg-zinc-900 rounded-xl hover:bg-zinc-800 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <span>{isSubmitting ? 'Saving...' : 'Save Visit'}</span>
-              {!isSubmitting && (
-                <kbd className="px-1.5 py-0.5 text-[10px] font-mono font-medium text-zinc-300 bg-zinc-800 border border-zinc-700 rounded-md">
-                  Ctrl ↵
-                </kbd>
-              )}
+              {isSubmitting ? 'Saving...' : 'Save Visit'}
             </button>
           </div>
 
@@ -2014,8 +1881,8 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
           </div>
         </form>
 
-        {/* RIGHT COLUMN (5 COLS): STICKY STUDENT HEALTH CONTEXT SIDEBAR */}
-        <aside className="lg:col-span-5 lg:sticky lg:top-20 lg:self-start space-y-5">
+        {/* RIGHT COLUMN (5 COLS): STUDENT HEALTH CONTEXT SIDEBAR */}
+        <aside className="lg:col-span-5 space-y-5">
           {selectedStudent ? (
             <div className="bg-white border border-zinc-200/80 rounded-2xl p-5 sm:p-6 space-y-5">
               <div className="flex items-center justify-between gap-2 pb-3.5 border-b border-zinc-100">
@@ -2063,39 +1930,21 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                 )}
               </div>
 
-              {/* 2. Latest Height, Weight & BMI */}
+              {/* 2. Latest Height & Weight */}
               <div className="space-y-1.5 pt-3.5 border-t border-zinc-100">
                 <div className="text-xs font-semibold text-zinc-950">
-                  Height, Weight &amp; BMI
+                  Height &amp; Weight
                 </div>
-                {selectedStudentLatestMeas ? (() => {
-                  const bmi = computeStudentBmiSummary(
-                    selectedStudentLatestMeas.height_cm,
-                    selectedStudentLatestMeas.weight_kg
-                  );
-                  return (
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between text-xs tabular-nums">
-                        <span className="font-semibold text-zinc-950">
-                          {selectedStudentLatestMeas.height_cm} cm · {selectedStudentLatestMeas.weight_kg} kg
-                          {bmi ? ` · BMI ${bmi.bmi}` : ''}
-                        </span>
-                        <span className="text-xs text-zinc-400">
-                          {selectedStudentLatestMeas.measurement_date}
-                        </span>
-                      </div>
-                      {bmi && (
-                        <div
-                          className={`text-xs ${
-                            bmi.tone === 'teal' ? 'text-teal-700' : 'text-amber-700'
-                          }`}
-                        >
-                          {bmi.note}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })() : (
+                {selectedStudentLatestMeas ? (
+                  <div className="flex items-center justify-between text-xs tabular-nums">
+                    <span className="font-semibold text-zinc-950">
+                      {selectedStudentLatestMeas.height_cm} cm · {selectedStudentLatestMeas.weight_kg} kg
+                    </span>
+                    <span className="text-xs text-zinc-400">
+                      Recorded {selectedStudentLatestMeas.measurement_date}
+                    </span>
+                  </div>
+                ) : (
                   <p className="text-xs text-zinc-500">
                     Height and weight not recorded yet.
                   </p>
@@ -2133,12 +1982,8 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                             <span>Repeat</span>
                           </button>
                         </div>
-                        <p className="font-medium text-zinc-950">
-                          <FormattedClinicalText text={v.reason} />
-                        </p>
-                        <p className="text-zinc-500">
-                          <FormattedClinicalText text={formatMedicineDisplay(v)} />
-                        </p>
+                        <p className="font-medium text-zinc-950">{v.reason}</p>
+                        <p className="text-zinc-500">{formatMedicineDisplay(v)}</p>
                       </div>
                     ))}
                   </div>

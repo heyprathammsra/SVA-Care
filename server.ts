@@ -88,10 +88,6 @@ import {
   type DoctorVisitSession,
   type DoctorVisitCase,
   getOpdImages,
-  getAttachmentMimeType,
-  getAttachmentExtension,
-  isValidClinicalAttachmentDataUrl,
-  CLINICAL_ATTACHMENT_DATA_URL_REGEX,
   type OpdRecord,
   type OpdImageAttachment,
   type OpdStatus,
@@ -1386,267 +1382,10 @@ function isTimestampNewer(localTs?: string, remoteTs?: string): boolean {
   return Boolean(localTs && !remoteTs);
 }
 
-function getAttachmentExtFromMime(mimeType: string): 'pdf' | 'doc' | 'docx' | 'png' | 'webp' | 'jpg' {
-  const lower = mimeType.toLowerCase();
-  if (lower === 'application/pdf' || lower.includes('pdf')) return 'pdf';
-  if (
-    lower === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
-    lower.includes('wordprocessingml')
-  ) {
-    return 'docx';
-  }
-  if (lower === 'application/msword' || lower.includes('msword')) return 'doc';
-  if (lower.includes('png')) return 'png';
-  if (lower.includes('webp')) return 'webp';
-  return 'jpg';
-}
-
-const ALLOWED_CLINICAL_UPLOAD_MIMES = new Set([
-  'image/jpeg',
-  'image/jpg',
-  'image/png',
-  'image/webp',
-  'application/pdf',
-  'application/msword',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-]);
-
-async function uploadImageDataUrlToDrive(params: {
-  action: 'uploadBillImage' | 'uploadOpdImage' | 'uploadMedicalReportImage';
-  idField: 'bill_id' | 'opd_id' | 'report_id';
-  recordId: string;
-  filenameBase: string;
-  imageDataUrl: string;
-  originalFileName?: string;
-}): Promise<{ drive_file_id?: string; image_url?: string } | null> {
-  if (!serverState.appsScriptUrl.trim()) return null;
-  const commaIdx = params.imageDataUrl.indexOf(',');
-  if (commaIdx === -1) return null;
-  const header = params.imageDataUrl.slice(0, commaIdx);
-  const mimeMatch = header.match(/data:([^;]+);base64/i);
-  const rawMime = mimeMatch ? mimeMatch[1].trim().toLowerCase() : 'image/jpeg';
-  if (!ALLOWED_CLINICAL_UPLOAD_MIMES.has(rawMime)) return null;
-  const mimeType = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
-  const base64Data = params.imageDataUrl.slice(commaIdx + 1).trim();
-  if (!base64Data) return null;
-  const ext = getAttachmentExtFromMime(mimeType);
-  const stemSlug = params.originalFileName
-    ? params.originalFileName
-        .replace(/\.[^.]+$/, '')
-        .replace(/[^a-zA-Z0-9._-]+/g, '_')
-        .replace(/^_+|_+$/g, '')
-        .slice(0, 32)
-    : '';
-  const filename = stemSlug
-    ? `${params.filenameBase}_${stemSlug}.${ext}`
-    : `${params.filenameBase}.${ext}`;
-
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const driveUpload = await forwardToAppsScriptWithData(
-      {
-        action: params.action,
-        [params.idField]: params.recordId,
-        filename,
-        mimeType,
-        base64Data,
-      },
-      30000
-    );
-    if (driveUpload.ok && driveUpload.data) {
-      const rawFileId =
-        typeof driveUpload.data.drive_file_id === 'string'
-          ? driveUpload.data.drive_file_id.trim()
-          : '';
-      const drive_file_id = /^[a-zA-Z0-9_-]{10,120}$/.test(rawFileId)
-        ? rawFileId.slice(0, 128)
-        : undefined;
-      const rawUrl =
-        typeof driveUpload.data.image_url === 'string'
-          ? driveUpload.data.image_url.trim()
-          : '';
-      const image_url =
-        rawUrl && /^https:\/\/[^\s]+$/i.test(rawUrl)
-          ? rawUrl.slice(0, 400)
-          : drive_file_id
-            ? `https://drive.google.com/uc?export=view&id=${encodeURIComponent(drive_file_id)}`
-            : undefined;
-      if (drive_file_id || image_url) {
-        return { drive_file_id, image_url };
-      }
-    }
-    if (driveUpload.errorKind === 'permission' || driveUpload.errorKind === 'unsupported') {
-      break;
-    }
-    if (attempt === 0) {
-      await new Promise((resolve) => setTimeout(resolve, 800));
-    }
-  }
-  return null;
-}
-
-let pendingDriveUploadInFlight = false;
-
-/**
- * Retries archiving any local OPD, Student Medical Report, or Bill files (images, PDFs, Word docs)
- * that were saved locally (image_data_url) while Google Drive was temporarily unreachable.
- */
-async function retryPendingAttachmentDriveUploads(maxUploads: number = 6): Promise<number> {
-  if (pendingDriveUploadInFlight) return 0;
-  if (!serverState.appsScriptUrl.trim() || isSheetsWriteBlocked()) return 0;
-  pendingDriveUploadInFlight = true;
-  let uploadedCount = 0;
-  let stateChanged = false;
-  try {
-    // 1. Pending OPD slip / report attachments
-    const nextOpd = [...(serverState.db.opdRecords || [])];
-    for (let idx = 0; idx < nextOpd.length && uploadedCount < maxUploads; idx++) {
-      const record = nextOpd[idx];
-      const imgs = getOpdImages(record);
-      const needsUpload = imgs.some((img) => img.image_data_url && !img.drive_file_id && !img.image_url);
-      if (!needsUpload) continue;
-      const safeStuSlug = (record.student_name || 'Student').replace(/[^a-zA-Z0-9]+/g, '_').slice(0, 24) || 'Student';
-      let recordUpdated = false;
-      const updatedImgs: OpdImageAttachment[] = [];
-      for (let i = 0; i < imgs.length; i++) {
-        const img = imgs[i];
-        if (img.image_data_url && !img.drive_file_id && !img.image_url && uploadedCount < maxUploads) {
-          const suffix = imgs.length > 1 ? `_${i + 1}` : '';
-          const uploaded = await uploadImageDataUrlToDrive({
-            action: 'uploadOpdImage',
-            idField: 'opd_id',
-            recordId: record.opd_id,
-            filenameBase: `${record.opd_id}_${safeStuSlug}${suffix}`,
-            imageDataUrl: img.image_data_url,
-            originalFileName: img.file_name || img.label,
-          });
-          if (uploaded) {
-            uploadedCount++;
-            recordUpdated = true;
-            updatedImgs.push({
-              ...img,
-              drive_file_id: uploaded.drive_file_id,
-              image_url: uploaded.image_url,
-            });
-            continue;
-          }
-        }
-        updatedImgs.push(img);
-      }
-      if (recordUpdated) {
-        const primary = updatedImgs[0];
-        nextOpd[idx] = {
-          ...record,
-          drive_file_id: primary?.drive_file_id,
-          image_url: primary?.image_url,
-          image_data_url: primary?.image_data_url,
-          images: updatedImgs,
-        };
-        stateChanged = true;
-      }
-    }
-    if (stateChanged) {
-      serverState.db.opdRecords = nextOpd;
-    }
-
-    // 2. Pending Student Medical Report attachments
-    let reportsChanged = false;
-    const nextReports = [...(serverState.db.medicalReports || [])];
-    for (let idx = 0; idx < nextReports.length && uploadedCount < maxUploads; idx++) {
-      const record = nextReports[idx];
-      const imgs = getMedicalReportImages(record);
-      const needsUpload = imgs.some((img) => img.image_data_url && !img.drive_file_id && !img.image_url);
-      if (!needsUpload) continue;
-      const safeStuSlug = (record.student_name || 'Student').replace(/[^a-zA-Z0-9]+/g, '_').slice(0, 24) || 'Student';
-      let recordUpdated = false;
-      const updatedImgs: OpdImageAttachment[] = [];
-      for (let i = 0; i < imgs.length; i++) {
-        const img = imgs[i];
-        if (img.image_data_url && !img.drive_file_id && !img.image_url && uploadedCount < maxUploads) {
-          const suffix = imgs.length > 1 ? `_p${i + 1}` : '';
-          const uploaded = await uploadImageDataUrlToDrive({
-            action: 'uploadMedicalReportImage',
-            idField: 'report_id',
-            recordId: record.report_id,
-            filenameBase: `${record.report_id}_${safeStuSlug}${suffix}`,
-            imageDataUrl: img.image_data_url,
-            originalFileName: img.file_name || img.label,
-          });
-          if (uploaded) {
-            uploadedCount++;
-            recordUpdated = true;
-            updatedImgs.push({
-              ...img,
-              drive_file_id: uploaded.drive_file_id,
-              image_url: uploaded.image_url,
-            });
-            continue;
-          }
-        }
-        updatedImgs.push(img);
-      }
-      if (recordUpdated) {
-        const primary = updatedImgs[0];
-        nextReports[idx] = {
-          ...record,
-          drive_file_id: primary?.drive_file_id,
-          image_url: primary?.image_url,
-          image_data_url: primary?.image_data_url,
-          images: updatedImgs,
-        };
-        reportsChanged = true;
-        stateChanged = true;
-      }
-    }
-    if (reportsChanged) {
-      serverState.db.medicalReports = nextReports;
-    }
-
-    // 3. Pending Bill receipt images
-    let billsChanged = false;
-    const nextBills = [...(serverState.db.bills || [])];
-    for (let idx = 0; idx < nextBills.length && uploadedCount < maxUploads; idx++) {
-      const bill = nextBills[idx];
-      if (!bill.image_data_url || bill.drive_file_id || bill.image_url) continue;
-      const safeVendorSlug = (bill.vendor_name || 'Bill').replace(/[^a-zA-Z0-9]+/g, '_').slice(0, 28) || 'Bill';
-      const uploaded = await uploadImageDataUrlToDrive({
-        action: 'uploadBillImage',
-        idField: 'bill_id',
-        recordId: bill.bill_id,
-        filenameBase: `${bill.bill_id}_${safeVendorSlug}`,
-        imageDataUrl: bill.image_data_url,
-      });
-      if (uploaded) {
-        uploadedCount++;
-        nextBills[idx] = {
-          ...bill,
-          drive_file_id: uploaded.drive_file_id,
-          image_url: uploaded.image_url,
-        };
-        billsChanged = true;
-        stateChanged = true;
-      }
-    }
-    if (billsChanged) {
-      serverState.db.bills = nextBills;
-    }
-
-    if (stateChanged) {
-      saveServerState(serverState, true);
-      broadcastStateUpdate('drive-backfill');
-    }
-  } finally {
-    pendingDriveUploadInFlight = false;
-  }
-  return uploadedCount;
-}
-
 async function pushMissingToAppsScript(remoteData: RemoteBackfillPayload): Promise<number> {
   const url = serverState.appsScriptUrl.trim();
   if (!url) return 0;
   if (isSheetsWriteBlocked()) return 0;
-
-  // First retry any OPD, Medical Report, or Bill photos that still only exist locally
-  await retryPendingAttachmentDriveUploads(6);
 
   const remoteVisitIds = new Set(
     (Array.isArray(remoteData.visits) ? remoteData.visits : [])
@@ -1742,20 +1481,13 @@ async function pushMissingToAppsScript(remoteData: RemoteBackfillPayload): Promi
     (c) => c.case_id && !remoteDocCaseIds.has(c.case_id)
   );
 
-  const remoteOpdById = new Map<string, Partial<OpdRecord>>();
-  for (const o of Array.isArray(remoteData.opdRecords) ? remoteData.opdRecords : []) {
-    const id = String(o?.opd_id || '').trim();
-    if (id) remoteOpdById.set(id, o);
-  }
+  const remoteOpdIds = new Set(
+    (Array.isArray(remoteData.opdRecords) ? remoteData.opdRecords : [])
+      .map((o) => String(o?.opd_id || '').trim())
+      .filter(Boolean)
+  );
   const missingOpdRecords = (serverState.db.opdRecords || [])
-    .filter((o) => {
-      if (!o.opd_id) return false;
-      const remote = remoteOpdById.get(o.opd_id);
-      if (!remote) return true;
-      const localDriveIds = getOpdImages(o).map((i) => i.drive_file_id).filter(Boolean).join('\n');
-      const remoteDriveIds = String(remote.drive_file_id || '').trim();
-      return Boolean(localDriveIds && localDriveIds !== remoteDriveIds);
-    })
+    .filter((o) => o.opd_id && !remoteOpdIds.has(o.opd_id))
     .map((o) => {
       const imgs = getOpdImages(o);
       const { image_data_url: _omit, images: _omitImages, ...rest } = o;
@@ -1802,20 +1534,13 @@ async function pushMissingToAppsScript(remoteData: RemoteBackfillPayload): Promi
     (m) => m.menstrual_id && !remoteMenstrualIds.has(m.menstrual_id)
   );
 
-  const remoteMedicalReportsById = new Map<string, Partial<MedicalReportRecord>>();
-  for (const r of Array.isArray(remoteData.medicalReports) ? remoteData.medicalReports : []) {
-    const id = String(r?.report_id || '').trim();
-    if (id) remoteMedicalReportsById.set(id, r);
-  }
+  const remoteMedicalReportIds = new Set(
+    (Array.isArray(remoteData.medicalReports) ? remoteData.medicalReports : [])
+      .map((r) => String(r?.report_id || '').trim())
+      .filter(Boolean)
+  );
   const missingMedicalReports = (serverState.db.medicalReports || [])
-    .filter((r) => {
-      if (!r.report_id) return false;
-      const remote = remoteMedicalReportsById.get(r.report_id);
-      if (!remote) return true;
-      const localDriveIds = getMedicalReportImages(r).map((i) => i.drive_file_id).filter(Boolean).join('\n');
-      const remoteDriveIds = String(remote.drive_file_id || '').trim();
-      return Boolean(localDriveIds && localDriveIds !== remoteDriveIds);
-    })
+    .filter((r) => r.report_id && !remoteMedicalReportIds.has(r.report_id))
     .map((r) => {
       const imgs = getMedicalReportImages(r);
       const { image_data_url: _omit, images: _omitImages, ...rest } = r;
@@ -2247,7 +1972,7 @@ async function startServer() {
       : "script-src 'self' 'unsafe-inline' blob:";
     res.setHeader(
       'Content-Security-Policy',
-      `default-src 'self'; ${scriptSrc}; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; connect-src 'self' https://fonts.googleapis.com https://fonts.gstatic.com ws: wss: blob: data:; frame-src 'self' blob:; worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'`
+      `default-src 'self'; ${scriptSrc}; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; connect-src 'self' https://fonts.googleapis.com https://fonts.gstatic.com ws: wss: blob: data:; worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'`
     );
     if (req.secure || req.headers['x-forwarded-proto'] === 'https') {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
@@ -2485,11 +2210,6 @@ async function startServer() {
     res.json({ status: 'ok', ticket });
   });
 
-  // Extends active session lifetime when staff click "Stay Signed In" on the idle timeout warning
-  app.post('/api/auth/keepalive', requireAuth, (_req: AuthedRequest, res) => {
-    res.json({ status: 'ok', serverTime: new Date().toISOString() });
-  });
-
   // Admin-only live cryptographic & security posture overview
   app.get('/api/security/status', requireAuth, requireAdmin, (_req: AuthedRequest, res) => {
     const users = serverState.db.users || [];
@@ -2501,7 +2221,7 @@ async function startServer() {
       hashedUsersCount,
       totalUsersCount: users.length,
       appsScriptEncryption: false,
-      recentEvents: getRecentSecurityEvents().slice(0, 50),
+      recentEvents: getRecentSecurityEvents().slice(0, 20),
     });
   });
 
@@ -2702,7 +2422,7 @@ async function startServer() {
             const medIdx = meds.findIndex((m) => m.medicine_id === visit.medicine_id);
             if (medIdx !== -1) {
               const prevMed = meds[medIdx];
-              const nextStock = Math.max(0, Number((prevMed.current_stock - medQty).toFixed(3)));
+              const nextStock = Math.max(0, Number((prevMed.current_stock - medQty).toFixed(2)));
               const updatedMed: MedicineInventoryRecord = {
                 ...prevMed,
                 current_stock: nextStock,
@@ -2736,7 +2456,7 @@ async function startServer() {
             const itemIdx = items.findIndex((it) => it.item_id === visit.item_id);
             if (itemIdx !== -1) {
               const prevItem = items[itemIdx];
-              const nextStock = Math.max(0, Number((prevItem.current_stock - itemQty).toFixed(3)));
+              const nextStock = Math.max(0, Number((prevItem.current_stock - itemQty).toFixed(2)));
               const updatedItem: ItemInventoryRecord = {
                 ...prevItem,
                 current_stock: nextStock,
@@ -3203,8 +2923,8 @@ async function startServer() {
           const medIdx = meds.findIndex((m) => m.medicine_id === medicineId);
           if (medIdx !== -1) {
             const prevMed = meds[medIdx];
-            totalMedDeducted = Number((medQtyPerStudent * createdVisits.length).toFixed(3));
-            const nextStock = Math.max(0, Number((prevMed.current_stock - totalMedDeducted).toFixed(3)));
+            totalMedDeducted = Number((medQtyPerStudent * createdVisits.length).toFixed(2));
+            const nextStock = Math.max(0, Number((prevMed.current_stock - totalMedDeducted).toFixed(2)));
             const updatedMed: MedicineInventoryRecord = {
               ...prevMed,
               current_stock: nextStock,
@@ -3238,8 +2958,8 @@ async function startServer() {
           const itemIdx = items.findIndex((it) => it.item_id === itemId);
           if (itemIdx !== -1) {
             const prevItem = items[itemIdx];
-            totalItemDeducted = Number((itemQtyPerStudent * createdVisits.length).toFixed(3));
-            const nextStock = Math.max(0, Number((prevItem.current_stock - totalItemDeducted).toFixed(3)));
+            totalItemDeducted = Number((itemQtyPerStudent * createdVisits.length).toFixed(2));
+            const nextStock = Math.max(0, Number((prevItem.current_stock - totalItemDeducted).toFixed(2)));
             const updatedItem: ItemInventoryRecord = {
               ...prevItem,
               current_stock: nextStock,
@@ -4843,7 +4563,7 @@ async function startServer() {
             return res.status(404).json({ status: 'error', message: 'Medicine not found.' });
           }
           targetName = found.name;
-          nextBalance = Math.max(0, Number((found.current_stock + delta).toFixed(3)));
+          nextBalance = Math.max(0, Number((found.current_stock + delta).toFixed(2)));
           updatedMed = { ...found, current_stock: nextBalance, updated_at: nowIso };
           serverState.db.medicines = list.map((m) => (m.medicine_id === targetId ? updatedMed! : m));
         } else {
@@ -4853,7 +4573,7 @@ async function startServer() {
             return res.status(404).json({ status: 'error', message: 'Item not found.' });
           }
           targetName = found.name;
-          nextBalance = Math.max(0, Number((found.current_stock + delta).toFixed(3)));
+          nextBalance = Math.max(0, Number((found.current_stock + delta).toFixed(2)));
           updatedItem = { ...found, current_stock: nextBalance, updated_at: nowIso };
           serverState.db.items = list.map((it) => (it.item_id === targetId ? updatedItem! : it));
         }
@@ -4952,18 +4672,34 @@ async function startServer() {
             : undefined;
 
         // Upload compressed bill photo to Google Drive via Apps Script (if provided)
-        if (imageDataUrl && !driveFileId && !imageUrl) {
+        if (imageDataUrl && !imageUrl) {
+          const commaIdx = imageDataUrl.indexOf(',');
+          const header = imageDataUrl.slice(0, commaIdx);
+          const mimeMatch = header.match(/data:(image\/[a-z+]+);base64/i);
+          const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+          const base64Data = imageDataUrl.slice(commaIdx + 1);
           const safeVendorSlug = vendorName.replace(/[^a-zA-Z0-9]+/g, '_').slice(0, 28) || 'Bill';
-          const uploaded = await uploadImageDataUrlToDrive({
-            action: 'uploadBillImage',
-            idField: 'bill_id',
-            recordId: billId,
-            filenameBase: `${billId}_${safeVendorSlug}`,
-            imageDataUrl,
-          });
-          if (uploaded) {
-            driveFileId = uploaded.drive_file_id || driveFileId;
-            imageUrl = uploaded.image_url || imageUrl;
+          const filename = `${billId}_${safeVendorSlug}.${mimeType.includes('png') ? 'png' : 'jpg'}`;
+          const driveUpload = await forwardToAppsScriptWithData(
+            {
+              action: 'uploadBillImage',
+              bill_id: billId,
+              filename,
+              mimeType,
+              base64Data,
+            },
+            20000
+          );
+          if (driveUpload.ok && driveUpload.data) {
+            if (typeof driveUpload.data.drive_file_id === 'string' && driveUpload.data.drive_file_id.trim()) {
+              driveFileId = driveUpload.data.drive_file_id.trim().slice(0, 128);
+            }
+            if (
+              typeof driveUpload.data.image_url === 'string' &&
+              /^https:\/\/[^\s]+$/i.test(driveUpload.data.image_url.trim())
+            ) {
+              imageUrl = driveUpload.data.image_url.trim().slice(0, 400);
+            }
           }
         }
 
@@ -5122,17 +4858,33 @@ async function startServer() {
 
         if (incomingImageDataUrl && incomingImageDataUrl !== existing.image_data_url) {
           imageDataUrl = incomingImageDataUrl;
+          const commaIdx = incomingImageDataUrl.indexOf(',');
+          const header = incomingImageDataUrl.slice(0, commaIdx);
+          const mimeMatch = header.match(/data:(image\/[a-z+]+);base64/i);
+          const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+          const base64Data = incomingImageDataUrl.slice(commaIdx + 1);
           const safeVendorSlug = vendorName.replace(/[^a-zA-Z0-9]+/g, '_').slice(0, 28) || 'Bill';
-          const uploaded = await uploadImageDataUrlToDrive({
-            action: 'uploadBillImage',
-            idField: 'bill_id',
-            recordId: billId,
-            filenameBase: `${billId}_${safeVendorSlug}`,
-            imageDataUrl: incomingImageDataUrl,
-          });
-          if (uploaded) {
-            driveFileId = uploaded.drive_file_id || driveFileId;
-            imageUrl = uploaded.image_url || imageUrl;
+          const filename = `${billId}_${safeVendorSlug}.${mimeType.includes('png') ? 'png' : 'jpg'}`;
+          const driveUpload = await forwardToAppsScriptWithData(
+            {
+              action: 'uploadBillImage',
+              bill_id: billId,
+              filename,
+              mimeType,
+              base64Data,
+            },
+            20000
+          );
+          if (driveUpload.ok && driveUpload.data) {
+            if (typeof driveUpload.data.drive_file_id === 'string' && driveUpload.data.drive_file_id.trim()) {
+              driveFileId = driveUpload.data.drive_file_id.trim().slice(0, 128);
+            }
+            if (
+              typeof driveUpload.data.image_url === 'string' &&
+              /^https:\/\/[^\s]+$/i.test(driveUpload.data.image_url.trim())
+            ) {
+              imageUrl = driveUpload.data.image_url.trim().slice(0, 400);
+            }
           }
         }
 
@@ -5385,17 +5137,9 @@ async function startServer() {
 
       const MAX_OPD_IMAGES = 15;
       const isValidOpdDataUrl = (val: unknown): val is string =>
-        isValidClinicalAttachmentDataUrl(val, 8_000_000);
-      const sanitizeOpdMimeType = (val: unknown): string | undefined => {
-        if (typeof val !== 'string') return undefined;
-        const lower = val.trim().toLowerCase();
-        return ALLOWED_CLINICAL_UPLOAD_MIMES.has(lower) ? lower : undefined;
-      };
-      const sanitizeOpdFileName = (val: unknown): string | undefined => {
-        if (typeof val !== 'string') return undefined;
-        const clean = val.trim().replace(/[<>:"/\\|?*\x00-\x1F]/g, '_').slice(0, 110);
-        return clean || undefined;
-      };
+        typeof val === 'string' &&
+        /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(val) &&
+        val.length <= 2_500_000;
       const sanitizeOpdHttpsUrl = (val: unknown): string | undefined =>
         typeof val === 'string' && /^https:\/\/[^\s]+$/i.test(val.trim())
           ? val.trim().slice(0, 400)
@@ -5430,12 +5174,8 @@ async function startServer() {
               const image_url = sanitizeOpdHttpsUrl(rec.image_url);
               const image_data_url = isValidOpdDataUrl(rec.image_data_url) ? rec.image_data_url : undefined;
               const label = String(rec.label || '').trim().slice(0, 80) || undefined;
-              const mime_type =
-                sanitizeOpdMimeType(rec.mime_type) ||
-                getAttachmentMimeType({ image_data_url, file_name: rec.file_name, label });
-              const file_name = sanitizeOpdFileName(rec.file_name);
               if (!drive_file_id && !image_url && !image_data_url) return null;
-              return { drive_file_id, image_url, image_data_url, label, mime_type, file_name };
+              return { drive_file_id, image_url, image_data_url, label };
             })
             .filter((x): x is OpdImageAttachment => x !== null);
         } else if (
@@ -5469,25 +5209,32 @@ async function startServer() {
           let drive_file_id = item.drive_file_id || matchedExisting?.drive_file_id;
           let image_url = item.image_url || matchedExisting?.image_url;
           const image_data_url = item.image_data_url || matchedExisting?.image_data_url;
-          const mime_type =
-            item.mime_type ||
-            matchedExisting?.mime_type ||
-            getAttachmentMimeType({ image_data_url, file_name: item.file_name, label: item.label });
-          const file_name = item.file_name || matchedExisting?.file_name;
 
           if (image_data_url && !drive_file_id && !image_url) {
+            const commaIdx = image_data_url.indexOf(',');
+            const header = image_data_url.slice(0, commaIdx);
+            const mimeMatch = header.match(/data:(image\/[a-z+]+);base64/i);
+            const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+            const base64Data = image_data_url.slice(commaIdx + 1);
             const suffix = candidateList.length > 1 ? `_${i + 1}` : '';
-            const uploaded = await uploadImageDataUrlToDrive({
-              action: 'uploadOpdImage',
-              idField: 'opd_id',
-              recordId: opdId,
-              filenameBase: `${opdId}_${safeStuSlug}${suffix}`,
-              imageDataUrl: image_data_url,
-              originalFileName: file_name || item.label,
-            });
-            if (uploaded) {
-              drive_file_id = uploaded.drive_file_id || drive_file_id;
-              image_url = uploaded.image_url || image_url;
+            const filename = `${opdId}_${safeStuSlug}${suffix}.${mimeType.includes('png') ? 'png' : 'jpg'}`;
+            const driveUpload = await forwardToAppsScriptWithData(
+              {
+                action: 'uploadOpdImage',
+                opd_id: opdId,
+                filename,
+                mimeType,
+                base64Data,
+              },
+              20000
+            );
+            if (driveUpload.ok && driveUpload.data) {
+              if (typeof driveUpload.data.drive_file_id === 'string' && driveUpload.data.drive_file_id) {
+                drive_file_id = driveUpload.data.drive_file_id;
+              }
+              if (typeof driveUpload.data.image_url === 'string' && driveUpload.data.image_url) {
+                image_url = driveUpload.data.image_url;
+              }
             }
           }
 
@@ -5496,13 +5243,11 @@ async function startServer() {
             image_url,
             image_data_url,
             label: item.label,
-            mime_type,
-            file_name,
           };
         };
 
-        // Upload new photos in parallel batches of 2 so multi-page OPD slips archive reliably without rate-limit errors
-        const CONCURRENCY = 2;
+        // Upload new photos in parallel batches of 4 so up to 15 photos finish quickly without timing out
+        const CONCURRENCY = 4;
         for (let start = 0; start < candidateList.length; start += CONCURRENCY) {
           const batchIndices: number[] = [];
           for (let j = start; j < Math.min(start + CONCURRENCY, candidateList.length); j++) {
@@ -5678,7 +5423,6 @@ async function startServer() {
             ? { sheetsSyncHealth: getSheetsSyncHealth() }
             : {}),
           sheetQueued: true,
-          driveUploaded: resolvedImages.some((img) => Boolean(img.drive_file_id || img.image_url)),
           opd: updated,
           db: safeDb(),
           updatedAt: serverState.updatedAt,
@@ -6214,17 +5958,9 @@ async function startServer() {
         'Other',
       ]);
       const isValidReportDataUrl = (val: unknown): val is string =>
-        isValidClinicalAttachmentDataUrl(val, 8_000_000);
-      const sanitizeReportMimeType = (val: unknown): string | undefined => {
-        if (typeof val !== 'string') return undefined;
-        const lower = val.trim().toLowerCase();
-        return ALLOWED_CLINICAL_UPLOAD_MIMES.has(lower) ? lower : undefined;
-      };
-      const sanitizeReportFileName = (val: unknown): string | undefined => {
-        if (typeof val !== 'string') return undefined;
-        const clean = val.trim().replace(/[<>:"/\\|?*\x00-\x1F]/g, '_').slice(0, 110);
-        return clean || undefined;
-      };
+        typeof val === 'string' &&
+        /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(val) &&
+        val.length <= 2_500_000;
       const sanitizeReportHttpsUrl = (val: unknown): string | undefined =>
         typeof val === 'string' && /^https:\/\/[^\s]+$/i.test(val.trim())
           ? val.trim().slice(0, 400)
@@ -6259,12 +5995,8 @@ async function startServer() {
               const image_url = sanitizeReportHttpsUrl(rec.image_url);
               const image_data_url = isValidReportDataUrl(rec.image_data_url) ? rec.image_data_url : undefined;
               const label = String(rec.label || '').trim().slice(0, 80) || undefined;
-              const mime_type =
-                sanitizeReportMimeType(rec.mime_type) ||
-                getAttachmentMimeType({ image_data_url, file_name: rec.file_name, label });
-              const file_name = sanitizeReportFileName(rec.file_name);
               if (!drive_file_id && !image_url && !image_data_url) return null;
-              return { drive_file_id, image_url, image_data_url, label, mime_type, file_name };
+              return { drive_file_id, image_url, image_data_url, label };
             })
             .filter((x): x is OpdImageAttachment => x !== null);
         } else if (
@@ -6298,25 +6030,32 @@ async function startServer() {
           let drive_file_id = item.drive_file_id || matchedExisting?.drive_file_id;
           let image_url = item.image_url || matchedExisting?.image_url;
           const image_data_url = item.image_data_url || matchedExisting?.image_data_url;
-          const mime_type =
-            item.mime_type ||
-            matchedExisting?.mime_type ||
-            getAttachmentMimeType({ image_data_url, file_name: item.file_name, label: item.label });
-          const file_name = item.file_name || matchedExisting?.file_name;
 
           if (image_data_url && !drive_file_id && !image_url) {
+            const commaIdx = image_data_url.indexOf(',');
+            const header = image_data_url.slice(0, commaIdx);
+            const mimeMatch = header.match(/data:(image\/[a-z+]+);base64/i);
+            const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+            const base64Data = image_data_url.slice(commaIdx + 1);
             const suffix = candidateList.length > 1 ? `_p${i + 1}` : '';
-            const uploaded = await uploadImageDataUrlToDrive({
-              action: 'uploadMedicalReportImage',
-              idField: 'report_id',
-              recordId: reportId,
-              filenameBase: `${reportId}_${safeStuSlug}${suffix}`,
-              imageDataUrl: image_data_url,
-              originalFileName: file_name || item.label,
-            });
-            if (uploaded) {
-              drive_file_id = uploaded.drive_file_id || drive_file_id;
-              image_url = uploaded.image_url || image_url;
+            const filename = `${reportId}_${safeStuSlug}${suffix}.${mimeType.includes('png') ? 'png' : 'jpg'}`;
+            const driveUpload = await forwardToAppsScriptWithData(
+              {
+                action: 'uploadMedicalReportImage',
+                report_id: reportId,
+                filename,
+                mimeType,
+                base64Data,
+              },
+              20000
+            );
+            if (driveUpload.ok && driveUpload.data) {
+              if (typeof driveUpload.data.drive_file_id === 'string' && driveUpload.data.drive_file_id) {
+                drive_file_id = driveUpload.data.drive_file_id;
+              }
+              if (typeof driveUpload.data.image_url === 'string' && driveUpload.data.image_url) {
+                image_url = driveUpload.data.image_url;
+              }
             }
           }
 
@@ -6325,13 +6064,10 @@ async function startServer() {
             image_url,
             image_data_url,
             label: item.label,
-            mime_type,
-            file_name,
           };
         };
 
-        // Upload report pages in parallel batches of 2 for reliable multi-page archiving
-        const CONCURRENCY = 2;
+        const CONCURRENCY = 4;
         for (let start = 0; start < candidateList.length; start += CONCURRENCY) {
           const batchIndices: number[] = [];
           for (let j = start; j < Math.min(start + CONCURRENCY, candidateList.length); j++) {
@@ -6600,7 +6336,6 @@ async function startServer() {
     if (serverState.appsScriptUrl && body.triggerSync) {
       await flushSheetWriteQueue(15000);
       if (body.pushBackup) {
-        await retryPendingAttachmentDriveUploads(12);
         const billsForSheet = (serverState.db.bills || []).map(({ image_data_url: _omit, ...rest }) => rest);
         const opdForSheet = (serverState.db.opdRecords || []).map((o) => {
           const imgs = getOpdImages(o);
@@ -6681,7 +6416,6 @@ async function startServer() {
   app.post('/api/sheets-push', requireAuth, requireAdmin, async (_req: AuthedRequest, res) => {
     resetSheetsWriteCircuitBreaker();
     await flushSheetWriteQueue(15000);
-    await retryPendingAttachmentDriveUploads(12);
     const billsForSheet = (serverState.db.bills || []).map(({ image_data_url: _omit, ...rest }) => rest);
     const opdForSheet = (serverState.db.opdRecords || []).map((o) => {
       const imgs = getOpdImages(o);
@@ -6925,64 +6659,33 @@ async function startServer() {
       return null;
     };
 
-    // Verify fileId belongs to a known Bill, OPD record, or Medical Report and capture any cached metadata
-    let matchedAttachment: OpdImageAttachment | null = null;
-    for (const r of serverState.db.medicalReports || []) {
-      const imgs = getMedicalReportImages(r);
-      const imgMatch = imgs.find(
-        (img) => img.drive_file_id === fileId || extractDriveIdFromUrl(img.image_url) === fileId
-      );
-      if (imgMatch) {
-        matchedAttachment = imgMatch;
-        break;
-      }
-      if (r.drive_file_id === fileId || extractDriveIdFromUrl(r.image_url) === fileId) {
-        matchedAttachment = {
-          drive_file_id: r.drive_file_id,
-          image_url: r.image_url,
-          image_data_url: r.image_data_url,
-        };
-        break;
-      }
-    }
-    if (!matchedAttachment) {
-      for (const o of serverState.db.opdRecords || []) {
-        const imgs = getOpdImages(o);
-        const imgMatch = imgs.find(
-          (img) => img.drive_file_id === fileId || extractDriveIdFromUrl(img.image_url) === fileId
-        );
-        if (imgMatch) {
-          matchedAttachment = imgMatch;
-          break;
-        }
-        if (o.drive_file_id === fileId || extractDriveIdFromUrl(o.image_url) === fileId) {
-          matchedAttachment = {
-            drive_file_id: o.drive_file_id,
-            image_url: o.image_url,
-            image_data_url: o.image_data_url,
-          };
-          break;
-        }
-      }
-    }
-    if (!matchedAttachment) {
-      const billMatch = (serverState.db.bills || []).find(
+    // Verify fileId belongs to a known Bill, OPD record, or Medical Report in this infirmary database
+    const isKnownAttachment =
+      (serverState.db.medicalReports || []).some(
+        (r) =>
+          r.drive_file_id === fileId ||
+          extractDriveIdFromUrl(r.image_url) === fileId ||
+          getMedicalReportImages(r).some(
+            (img) => img.drive_file_id === fileId || extractDriveIdFromUrl(img.image_url) === fileId
+          )
+      ) ||
+      (serverState.db.opdRecords || []).some(
+        (o) =>
+          o.drive_file_id === fileId ||
+          extractDriveIdFromUrl(o.image_url) === fileId ||
+          getOpdImages(o).some(
+            (img) => img.drive_file_id === fileId || extractDriveIdFromUrl(img.image_url) === fileId
+          )
+      ) ||
+      (serverState.db.bills || []).some(
         (b) => b.drive_file_id === fileId || extractDriveIdFromUrl(b.image_url) === fileId
       );
-      if (billMatch) {
-        matchedAttachment = {
-          drive_file_id: billMatch.drive_file_id,
-          image_url: billMatch.image_url,
-          image_data_url: billMatch.image_data_url,
-        };
-      }
-    }
 
-    if (!matchedAttachment) {
+    if (!isKnownAttachment) {
       return res.status(404).json({ status: 'error', message: 'Attachment not found.' });
     }
 
-    const ALLOWED_ATTACHMENT_MIME_TYPES = new Set([
+    const ALLOWED_IMAGE_MIME_TYPES = new Set([
       'image/jpeg',
       'image/jpg',
       'image/png',
@@ -6990,43 +6693,7 @@ async function startServer() {
       'image/gif',
       'image/bmp',
       'image/avif',
-      'application/pdf',
-      'application/msword',
-      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     ]);
-
-    const sendAttachmentBytes = (
-      buf: Buffer,
-      mimeType: string,
-      remoteFileName?: string
-    ) => {
-      const lowerMime = mimeType.toLowerCase();
-      const ext = getAttachmentExtension({
-        mime_type: lowerMime,
-        file_name: remoteFileName || matchedAttachment?.file_name,
-        label: matchedAttachment?.label,
-      });
-      const rawName =
-        remoteFileName ||
-        matchedAttachment?.file_name ||
-        matchedAttachment?.label ||
-        `clinical_attachment.${ext}`;
-      const asciiSafe = rawName.replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 96) || `attachment.${ext}`;
-      const finalName = asciiSafe.toLowerCase().endsWith(`.${ext}`)
-        ? asciiSafe
-        : `${asciiSafe}.${ext}`;
-      const isWord =
-        lowerMime === 'application/msword' ||
-        lowerMime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-      const dispType = isWord ? 'attachment' : 'inline';
-
-      res.setHeader('Content-Type', lowerMime);
-      res.setHeader('Content-Disposition', `${dispType}; filename="${finalName}"`);
-      res.setHeader('Cache-Control', 'private, max-age=86400');
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
-      return res.send(buf);
-    };
 
     const isAllowedDriveHost = (rawUrl: string): boolean => {
       try {
@@ -7069,7 +6736,7 @@ async function startServer() {
             .split(';')[0]
             .trim()
             .toLowerCase();
-          if (!ALLOWED_ATTACHMENT_MIME_TYPES.has(mimeType)) return null;
+          if (!ALLOWED_IMAGE_MIME_TYPES.has(mimeType)) return null;
           const ab = await resp.arrayBuffer();
           if (ab.byteLength === 0 || ab.byteLength > 8 * 1024 * 1024) return null;
           return {
@@ -7084,74 +6751,23 @@ async function startServer() {
     };
 
     try {
-      const wantsRaw = req.query.raw === '1' || req.query.raw === 'true';
-      const knownMime = getAttachmentMimeType(matchedAttachment);
-      const isDocumentMime = Boolean(
-        knownMime &&
-          (knownMime === 'application/pdf' ||
-            knownMime === 'application/msword' ||
-            knownMime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')
-      );
-
-      // When viewing/downloading raw files or PDF/Word docs, skip Google Drive's image thumbnail endpoint
-      // so the actual PDF or Word file bytes are returned rather than a PNG preview thumbnail.
-      const candidateUrls =
-        wantsRaw || isDocumentMime
-          ? [`https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}`]
-          : [
-              `https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=w1600`,
-              `https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}`,
-            ];
+      const candidateUrls = [
+        `https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=w1600`,
+        `https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}`,
+      ];
       for (const candidate of candidateUrls) {
         const result = await fetchDriveImage(candidate);
         if (result) {
-          return sendAttachmentBytes(result.buf, result.contentType);
+          res.setHeader('Content-Type', result.contentType);
+          res.setHeader('Cache-Control', 'private, max-age=86400');
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+          res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+          return res.send(result.buf);
         }
       }
-
-      // Workspace-safe fallback: read archived Drive image/PDF/Word file via authenticated Apps Script getDriveImage (Code.gs v3.7.0+)
-      if (serverState.appsScriptUrl.trim()) {
-        const scriptImg = await forwardToAppsScriptWithData(
-          { action: 'getDriveImage', file_id: fileId },
-          20000
-        );
-        if (
-          scriptImg.ok &&
-          scriptImg.data &&
-          typeof scriptImg.data.base64Data === 'string' &&
-          scriptImg.data.base64Data.length > 0
-        ) {
-          const mimeType = String(scriptImg.data.mimeType || 'image/jpeg')
-            .split(';')[0]
-            .trim()
-            .toLowerCase();
-          const remoteFileName =
-            typeof scriptImg.data.file_name === 'string' ? scriptImg.data.file_name.trim() : undefined;
-          if (ALLOWED_ATTACHMENT_MIME_TYPES.has(mimeType)) {
-            const buf = Buffer.from(scriptImg.data.base64Data, 'base64');
-            if (buf.byteLength > 0 && buf.byteLength <= 8 * 1024 * 1024) {
-              return sendAttachmentBytes(buf, mimeType, remoteFileName);
-            }
-          }
-        }
-      }
-
-      // Final resilient fallback: serve locally cached compressed image or PDF/Word data URL
-      const cachedDataUrl = matchedAttachment.image_data_url;
-      if (cachedDataUrl) {
-        const match = cachedDataUrl.match(CLINICAL_ATTACHMENT_DATA_URL_REGEX);
-        if (match) {
-          const mimeType = match[1].toLowerCase();
-          const buf = Buffer.from(match[2], 'base64');
-          if (ALLOWED_ATTACHMENT_MIME_TYPES.has(mimeType) && buf.byteLength > 0 && buf.byteLength <= 8 * 1024 * 1024) {
-            return sendAttachmentBytes(buf, mimeType);
-          }
-        }
-      }
-
-      return res.status(502).json({ status: 'error', message: 'Unable to load attachment from Google Drive.' });
+      return res.status(502).json({ status: 'error', message: 'Unable to load image from Google Drive.' });
     } catch {
-      return res.status(502).json({ status: 'error', message: 'Unable to load attachment right now.' });
+      return res.status(502).json({ status: 'error', message: 'Unable to load image right now.' });
     }
   });
 

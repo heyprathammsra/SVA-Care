@@ -36,7 +36,6 @@ import {
   computeFrequentVisitors,
   computeCommonIssues,
   getOpdImages,
-  getAttachmentDisplayName,
   getAvailableMonths,
   getCurrentLocalYearMonth,
   formatYearMonthLabel,
@@ -69,10 +68,6 @@ import { HealthInsightsTab } from './HealthInsightsTab';
 import { ExportPeriodPicker, type ExportPeriodMode } from './ExportPeriodPicker';
 import {
   DriveAttachmentImage,
-  ClinicalAttachmentViewer,
-  CLINICAL_FILE_ACCEPT,
-  isSupportedClinicalUploadFile,
-  prepareClinicalUploadFile,
   hasRenderableAttachment,
   buildDriveViewLink,
 } from './DriveAttachmentImage';
@@ -136,6 +131,60 @@ const CAMP_TYPES = [
 ];
 
 const OPD_STATUSES: OpdStatus[] = ['Referred', 'Returned', 'Follow-up'];
+
+function isSafeImageSrc(url: string | undefined): boolean {
+  if (!url) return false;
+  const trimmed = url.trim();
+  return /^https:\/\/[^\s]+$/i.test(trimmed) || /^data:image\/(jpeg|jpg|png|webp);base64,/i.test(trimmed);
+}
+
+function isSafeExternalLink(url: string | undefined): boolean {
+  if (!url) return false;
+  return /^https:\/\/[^\s]+$/i.test(url.trim());
+}
+
+/**
+ * Compresses an uploaded OPD slip / prescription photo in the browser to a lightweight JPEG data URL
+ * (max 1200px longest side, quality 0.78) for fast uploads over school mobile connections.
+ */
+async function compressOpdImageFile(file: File): Promise<{ dataUrl: string; sizeKb: number }> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Could not read the selected image file.'));
+      el.src = objectUrl;
+    });
+    const maxDim = 1200;
+    let width = img.naturalWidth || img.width;
+    let height = img.naturalHeight || img.height;
+    if (width > maxDim || height > maxDim) {
+      if (width >= height) {
+        height = Math.round((height * maxDim) / width);
+        width = maxDim;
+      } else {
+        width = Math.round((width * maxDim) / height);
+        height = maxDim;
+      }
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, width);
+    canvas.height = Math.max(1, height);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Unable to prepare image preview.');
+    }
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
+    const approxBytes = Math.round((dataUrl.length * 3) / 4);
+    return { dataUrl, sizeKb: Math.max(1, Math.round(approxBytes / 1024)) };
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
 
 function formatReadableDate(dateStr: string | undefined): string {
   if (!dateStr) return '—';
@@ -860,17 +909,14 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
 
     const remainingSlots = Math.max(0, MAX_OPD_PHOTOS - opdImages.length);
     if (remainingSlots === 0) {
-      showToast('error', `You can attach up to ${MAX_OPD_PHOTOS} files per OPD record.`);
+      showToast('error', `You can attach up to ${MAX_OPD_PHOTOS} photos per OPD record.`);
       e.target.value = '';
       return;
     }
 
-    const validFiles = files.filter((f) => isSupportedClinicalUploadFile(f));
+    const validFiles = files.filter((f) => f.type.startsWith('image/'));
     if (validFiles.length === 0) {
-      showToast(
-        'error',
-        'Please select supported files (JPG, PNG, WebP, PDF, or Word .doc / .docx).'
-      );
+      showToast('error', 'Please select valid photo files (JPG, PNG, or WebP).');
       e.target.value = '';
       return;
     }
@@ -880,28 +926,25 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
 
     setOpdImageCompressing(true);
     try {
-      const prepared: Array<OpdImageAttachment & { sizeKb?: number }> = [];
+      const newlyCompressed: Array<OpdImageAttachment & { sizeKb?: number }> = [];
       for (const file of toProcess) {
-        const res = await prepareClinicalUploadFile(file, 1200, 0.78);
-        prepared.push({
-          image_data_url: res.dataUrl,
-          mime_type: res.mimeType,
-          file_name: res.fileName,
-          label: res.label,
-          sizeKb: res.sizeKb,
+        const { dataUrl, sizeKb } = await compressOpdImageFile(file);
+        newlyCompressed.push({
+          image_data_url: dataUrl,
+          sizeKb,
         });
       }
-      setOpdImages((prev) => [...prev, ...prepared].slice(0, MAX_OPD_PHOTOS));
+      setOpdImages((prev) => [...prev, ...newlyCompressed].slice(0, MAX_OPD_PHOTOS));
       if (skippedCount > 0) {
         showToast(
           'error',
-          `Maximum ${MAX_OPD_PHOTOS} files allowed per OPD record (${skippedCount} extra skipped).`
+          `Maximum ${MAX_OPD_PHOTOS} photos allowed per OPD record (${skippedCount} extra skipped).`
         );
       }
     } catch (err) {
       showToast(
         'error',
-        err instanceof Error ? err.message : 'Unable to process the selected OPD attachment.'
+        err instanceof Error ? err.message : 'Unable to process the selected OPD photo.'
       );
     } finally {
       setOpdImageCompressing(false);
@@ -923,13 +966,11 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
     setSaving(true);
     try {
       const cleanedImages: OpdImageAttachment[] = opdImages.map(
-        ({ drive_file_id, image_url, image_data_url, label, mime_type, file_name }) => ({
+        ({ drive_file_id, image_url, image_data_url, label }) => ({
           drive_file_id,
           image_url,
           image_data_url,
           label,
-          mime_type,
-          file_name,
         })
       );
       const firstImg = cleanedImages[0];
@@ -1991,13 +2032,13 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
                             <span>
                               {photoCount === 1
                                 ? 'View OPD Slip'
-                                : `View Files (${photoCount})`}
+                                : `View Photos (${photoCount})`}
                             </span>
                           </button>
                         ) : (
                           <span className="text-xs text-zinc-400 inline-flex items-center gap-1">
                             <FileText className="w-3.5 h-3.5" />
-                            No files attached
+                            No slip photo
                           </span>
                         )}
                         {driveHref && (
@@ -2728,18 +2769,18 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
             />
           </div>
 
-          {/* OPD Slip / Prescription / Report Files (Images, PDF, Word — up to 15) */}
+          {/* OPD Slip / Prescription / Report Photos (Multi-Upload up to 15) */}
           <div>
             <div className="flex items-center justify-between gap-2 mb-1">
               <label className="block text-xs font-medium text-zinc-700">
-                OPD Slips / Prescriptions / Reports (Images, PDF, Word)
+                OPD Slips / Prescriptions / Reports (Saved to Google Drive)
               </label>
               <span className="text-xs font-medium text-zinc-500 tabular-nums">
                 {opdImages.length} / {MAX_OPD_PHOTOS}
               </span>
             </div>
 
-            {/* Camera input (single photo capture on mobile) */}
+            {/* Camera input (single capture on mobile) */}
             <input
               ref={opdCameraInputRef}
               type="file"
@@ -2748,11 +2789,11 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
               onChange={handleOpdPhotoChange}
               className="hidden"
             />
-            {/* Multi-file input (Images, PDF, Word) */}
+            {/* Gallery / Multi-file input */}
             <input
               ref={opdFileInputRef}
               type="file"
-              accept={CLINICAL_FILE_ACCEPT}
+              accept="image/*"
               multiple
               onChange={handleOpdPhotoChange}
               className="hidden"
@@ -2761,7 +2802,6 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
             {opdImages.length > 0 && (
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 mb-2.5 max-h-64 overflow-y-auto pr-0.5">
                 {opdImages.map((img, idx) => {
-                  const displayName = getAttachmentDisplayName(img, idx);
                   return (
                     <div
                       key={`${img.drive_file_id || img.image_url || 'local'}-${idx}`}
@@ -2771,13 +2811,13 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
                         <DriveAttachmentImage
                           attachment={img}
                           authToken={authToken}
-                          alt={displayName}
+                          alt={`OPD photo ${idx + 1}`}
                           className="w-full h-24 object-cover bg-white"
                         />
                       </div>
                       <div className="px-2 py-1 flex items-center justify-between gap-1 bg-white/95 border-t border-zinc-100">
-                        <span className="text-xs font-medium text-zinc-700 truncate tabular-nums" title={displayName}>
-                          {displayName}
+                        <span className="text-xs font-medium text-zinc-700 truncate tabular-nums">
+                          Photo {idx + 1}
                           {img.sizeKb
                             ? ` · ${img.sizeKb} KB`
                             : buildDriveViewLink(img)
@@ -2790,7 +2830,7 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
                         onClick={() =>
                           setOpdImages((prev) => prev.filter((_, i) => i !== idx))
                         }
-                        aria-label={`Remove OPD attachment ${idx + 1}`}
+                        aria-label={`Remove OPD photo ${idx + 1}`}
                         className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-zinc-900/80 hover:bg-rose-600 text-white flex items-center justify-center cursor-pointer"
                       >
                         <X className="w-3.5 h-3.5" />
@@ -2802,36 +2842,31 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
             )}
 
             {opdImages.length < MAX_OPD_PHOTOS && (
-              <div className="space-y-1.5">
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => opdCameraInputRef.current?.click()}
-                    disabled={opdImageCompressing}
-                    className="py-2.5 px-3 rounded-xl border border-dashed border-zinc-300 bg-zinc-50/70 hover:bg-zinc-100/80 hover:border-zinc-400 transition-colors flex items-center justify-center gap-1.5 text-xs font-semibold text-zinc-700 cursor-pointer disabled:opacity-50"
-                  >
-                    <Camera className="w-4 h-4 text-teal-700 shrink-0" />
-                    <span>{opdImageCompressing ? 'Processing...' : 'Take Photo'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => opdFileInputRef.current?.click()}
-                    disabled={opdImageCompressing}
-                    className="py-2.5 px-3 rounded-xl border border-dashed border-zinc-300 bg-zinc-50/70 hover:bg-zinc-100/80 hover:border-zinc-400 transition-colors flex items-center justify-center gap-1.5 text-xs font-semibold text-zinc-700 cursor-pointer disabled:opacity-50"
-                  >
-                    <FileText className="w-4 h-4 text-teal-700 shrink-0" />
-                    <span>
-                      {opdImageCompressing
-                        ? 'Processing...'
-                        : opdImages.length > 0
-                          ? 'Add Photos / Docs'
-                          : 'Upload Photo / PDF / Word'}
-                    </span>
-                  </button>
-                </div>
-                <p className="text-[11px] text-zinc-500">
-                  Accepts JPG, PNG, WebP, PDF, and Word (.doc, .docx) files up to 5.5 MB each — saved to Google Drive.
-                </p>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => opdCameraInputRef.current?.click()}
+                  disabled={opdImageCompressing}
+                  className="py-2.5 px-3 rounded-xl border border-dashed border-zinc-300 bg-zinc-50/70 hover:bg-zinc-100/80 hover:border-zinc-400 transition-colors flex items-center justify-center gap-1.5 text-xs font-semibold text-zinc-700 cursor-pointer disabled:opacity-50"
+                >
+                  <Camera className="w-4 h-4 text-teal-700 shrink-0" />
+                  <span>{opdImageCompressing ? 'Processing...' : 'Take Photo'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => opdFileInputRef.current?.click()}
+                  disabled={opdImageCompressing}
+                  className="py-2.5 px-3 rounded-xl border border-dashed border-zinc-300 bg-zinc-50/70 hover:bg-zinc-100/80 hover:border-zinc-400 transition-colors flex items-center justify-center gap-1.5 text-xs font-semibold text-zinc-700 cursor-pointer disabled:opacity-50"
+                >
+                  <ImageIcon className="w-4 h-4 text-teal-700 shrink-0" />
+                  <span>
+                    {opdImageCompressing
+                      ? 'Processing...'
+                      : opdImages.length > 0
+                        ? 'Add More Photos'
+                        : 'Upload Photos'}
+                  </span>
+                </button>
               </div>
             )}
           </div>
@@ -2869,7 +2904,7 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
       </ModalDialog>
 
       {/* ================================================================= */}
-      {/* MODAL 4: OPD SLIP / REPORT MULTI-FILE LIGHTBOX VIEWER             */}
+      {/* MODAL 4: OPD SLIP MULTI-PHOTO LIGHTBOX PREVIEW                    */}
       {/* ================================================================= */}
       <ModalDialog
         open={Boolean(lightboxOpd)}
@@ -2879,7 +2914,7 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
         }}
         title={
           lightboxOpd
-            ? `OPD Documents — ${
+            ? `OPD Photos — ${
                 lightboxOpd.student_name
                   ? formatStudentName(lightboxOpd.student_name) || lightboxOpd.student_name
                   : studentById.get(lightboxOpd.student_id)?.full_name
@@ -2887,7 +2922,7 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
                       studentById.get(lightboxOpd.student_id)!.full_name
                     : lightboxOpd.student_id
               }`
-            : 'OPD Documents'
+            : 'OPD Photos'
         }
         subtitle={
           lightboxOpd
@@ -2909,7 +2944,7 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
               {allImgs.length > 1 && (
                 <div className="flex items-center justify-between gap-2 text-xs font-semibold text-zinc-600 tabular-nums">
                   <span>
-                    File {safeIdx + 1} of {allImgs.length}
+                    Photo {safeIdx + 1} of {allImgs.length}
                   </span>
                   <div className="flex items-center gap-1.5">
                     <button
@@ -2940,13 +2975,23 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
                 </div>
               )}
 
-              <div className="rounded-xl overflow-hidden border border-zinc-200/90 bg-zinc-900/5 flex items-center justify-center min-h-[16rem] max-h-[62vh]">
-                <ClinicalAttachmentViewer
-                  attachment={activeImg}
-                  authToken={authToken}
-                  alt={`OPD document ${safeIdx + 1}`}
-                  imageClassName="max-h-[56vh] w-auto object-contain"
-                />
+              <div className="rounded-xl overflow-hidden border border-zinc-200/90 bg-zinc-900/5 flex items-center justify-center min-h-[16rem] max-h-[58vh]">
+                {activeImg ? (
+                  <DriveAttachmentImage
+                    attachment={activeImg}
+                    authToken={authToken}
+                    alt={`OPD photo ${safeIdx + 1}`}
+                    className="max-h-[56vh] w-auto object-contain"
+                    fallbackIconClassName="w-8 h-8 text-zinc-400"
+                    loadingContainerClassName="w-full py-16 flex items-center justify-center text-zinc-400"
+                    fallbackContainerClassName="w-full py-16 flex items-center justify-center text-zinc-400"
+                  />
+                ) : (
+                  <div className="py-12 text-center text-zinc-400 text-xs flex flex-col items-center gap-2">
+                    <ImageIcon className="w-8 h-8" />
+                    <span>Preview unavailable</span>
+                  </div>
+                )}
               </div>
 
               {allImgs.length > 1 && (

@@ -29,11 +29,7 @@ import {
   TrendingUp,
   X,
 } from 'lucide-react';
-import {
-  GOOGLE_APPS_SCRIPT_CODE,
-  APPS_SCRIPT_VERSION,
-  APPS_SCRIPT_UPDATED_DATE,
-} from '../utils/appsScriptTemplate';
+import { GOOGLE_APPS_SCRIPT_CODE } from '../utils/appsScriptTemplate';
 import {
   getAvailableMonths,
   getCurrentLocalYearMonth,
@@ -735,17 +731,9 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
       {isAdmin && (
         <section className="bg-white border border-zinc-200/80 rounded-2xl p-5 sm:p-6 space-y-5">
           <div>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-base font-semibold text-zinc-950 font-display">
-                Apps Script Backend (Code.gs)
-              </h2>
-              <span
-                data-testid="code-gs-version-label"
-                className="text-xs font-mono text-zinc-500 tabular-nums"
-              >
-                v{APPS_SCRIPT_VERSION} · Updated {APPS_SCRIPT_UPDATED_DATE}
-              </span>
-            </div>
+            <h2 className="text-base font-semibold text-zinc-950 font-display">
+              Apps Script Backend (Code.gs)
+            </h2>
             <p className="text-xs text-zinc-500 mt-0.5 leading-relaxed">
               Updated with all 18 tabs (Students, Visits, Measurements, Health Profiles, Users, Medicines, Items, Stock Transactions, Bills, Settings, Doctor Visits, Doctor Visit Cases, OPD, Medical Camps, Camp Screenings, Annual Checkups, Medical Reports, and private Menstrual Log) plus automatic Google Drive photo archiving in &ldquo;SVA Infirmary Documents&rdquo; (including &ldquo;Student Medical Reports&rdquo;). Paste this updated Code.gs into Apps Script, run <code className="font-mono text-zinc-700">setupSpreadsheet</code> once (existing tabs stay untouched), and redeploy a new Web App version.
             </p>

@@ -1,5 +1,3 @@
-import { stripRichFormatting } from './richText.ts';
-
 export interface StudentRecord {
   student_id: string;
   gr_number?: string;
@@ -328,114 +326,8 @@ export type OpdStatus = 'Referred' | 'Returned' | 'Follow-up';
 export interface OpdImageAttachment {
   drive_file_id?: string;
   image_url?: string;
-  image_data_url?: string; // Compressed image or base64 PDF/Word fallback preview
+  image_data_url?: string; // Compressed local fallback preview
   label?: string;
-  mime_type?: string; // e.g. 'image/jpeg', 'application/pdf', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-  file_name?: string; // Original sanitized filename
-}
-
-export type AttachmentKind = 'image' | 'pdf' | 'word';
-
-export const CLINICAL_ATTACHMENT_ALLOWED_MIMES = [
-  'image/jpeg',
-  'image/jpg',
-  'image/png',
-  'image/webp',
-  'application/pdf',
-  'application/msword',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-] as const;
-
-export const CLINICAL_ATTACHMENT_DATA_URL_REGEX =
-  /^data:(image\/(?:jpeg|jpg|png|webp)|application\/pdf|application\/msword|application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document);base64,([A-Za-z0-9+/=]+)$/i;
-
-export function inferMimeTypeFromFileName(name: string | undefined): string | undefined {
-  if (!name) return undefined;
-  const lower = name.trim().toLowerCase();
-  if (lower.endsWith('.pdf')) return 'application/pdf';
-  if (lower.endsWith('.docx')) {
-    return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-  }
-  if (lower.endsWith('.doc')) return 'application/msword';
-  if (lower.endsWith('.png')) return 'image/png';
-  if (lower.endsWith('.webp')) return 'image/webp';
-  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
-  return undefined;
-}
-
-export function getAttachmentMimeType(
-  att: Partial<OpdImageAttachment> | null | undefined
-): string | undefined {
-  if (!att) return undefined;
-  const explicit = typeof att.mime_type === 'string' ? att.mime_type.trim().toLowerCase() : '';
-  if (explicit) return explicit;
-  const dataUrl = typeof att.image_data_url === 'string' ? att.image_data_url.trim() : '';
-  const dataMatch = dataUrl.match(/^data:([^;]+);base64,/i);
-  if (dataMatch && dataMatch[1]) {
-    return dataMatch[1].trim().toLowerCase();
-  }
-  return (
-    inferMimeTypeFromFileName(att.file_name) ||
-    inferMimeTypeFromFileName(att.label) ||
-    inferMimeTypeFromFileName(att.image_url)
-  );
-}
-
-export function getAttachmentKind(
-  att: Partial<OpdImageAttachment> | null | undefined
-): AttachmentKind {
-  const mime = getAttachmentMimeType(att);
-  if (mime === 'application/pdf') return 'pdf';
-  if (
-    mime === 'application/msword' ||
-    mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-  ) {
-    return 'word';
-  }
-  const candidateName = `${att?.file_name || ''} ${att?.label || ''}`.toLowerCase();
-  if (/\.pdf\b/.test(candidateName)) return 'pdf';
-  if (/\.docx?\b/.test(candidateName)) return 'word';
-  return 'image';
-}
-
-export function getAttachmentExtension(
-  att: Partial<OpdImageAttachment> | null | undefined
-): 'pdf' | 'doc' | 'docx' | 'png' | 'webp' | 'jpg' {
-  const mime = getAttachmentMimeType(att);
-  if (mime === 'application/pdf') return 'pdf';
-  if (mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') return 'docx';
-  if (mime === 'application/msword') return 'doc';
-  if (mime === 'image/png') return 'png';
-  if (mime === 'image/webp') return 'webp';
-  const nameLower = `${att?.file_name || ''} ${att?.label || ''}`.toLowerCase();
-  if (nameLower.endsWith('.pdf')) return 'pdf';
-  if (nameLower.endsWith('.docx')) return 'docx';
-  if (nameLower.endsWith('.doc')) return 'doc';
-  return 'jpg';
-}
-
-export function getAttachmentDisplayName(
-  att: Partial<OpdImageAttachment> | null | undefined,
-  index?: number
-): string {
-  const fileName = typeof att?.file_name === 'string' ? att.file_name.trim() : '';
-  if (fileName) return fileName;
-  const label = typeof att?.label === 'string' ? att.label.trim() : '';
-  if (label) return label;
-  const kind = getAttachmentKind(att);
-  const num = typeof index === 'number' ? ` ${index + 1}` : '';
-  if (kind === 'pdf') return `PDF Document${num}`;
-  if (kind === 'word') return `Word Document${num}`;
-  return `Page${num || ' 1'}`;
-}
-
-export function isValidClinicalAttachmentDataUrl(
-  val: unknown,
-  maxLength = 8_000_000
-): val is string {
-  if (typeof val !== 'string') return false;
-  if (val.length === 0 || val.length > maxLength) return false;
-  return CLINICAL_ATTACHMENT_DATA_URL_REGEX.test(val);
 }
 
 export interface OpdRecord {
@@ -455,15 +347,15 @@ export interface OpdRecord {
   drive_file_id?: string;
   image_url?: string;
   image_data_url?: string; // Compressed local fallback preview
-  images?: OpdImageAttachment[]; // Multiple OPD slip / prescription / report photos or PDF/Word docs
+  images?: OpdImageAttachment[]; // Multiple OPD slip / prescription / report photos
   notes?: string;
   recorded_by?: string;
   created_at: string;
 }
 
 /**
- * Returns the unified list of attachments for an OPD record, seamlessly
- * supporting both multi-file records (`images[]`) and legacy single-file records.
+ * Returns the unified list of image attachments for an OPD record, seamlessly
+ * supporting both multi-image records (`images[]`) and legacy single-photo records.
  */
 export function getOpdImages(
   opd: Partial<OpdRecord> | null | undefined
@@ -770,13 +662,13 @@ export function normalizeHHMM(raw: string | undefined | null, fallback: string):
 }
 
 /**
- * Parses decimal or fractional quantities (e.g. "0.5", "0.05", "1/2", "½", "1/4", "¼", "3/4", "1 1/2")
- * into a rounded non-negative decimal number (up to 3 decimal places), or null if invalid.
+ * Parses decimal or fractional quantities (e.g. "0.5", "1/2", "½", "1/4", "¼", "3/4", "1 1/2")
+ * into a rounded non-negative decimal number (up to 2 decimal places), or null if invalid.
  */
 export function parseFractionalQuantity(raw: string | number | undefined | null): number | null {
   if (typeof raw === 'number') {
     if (!Number.isFinite(raw) || raw < 0) return null;
-    return Number(raw.toFixed(3));
+    return Number(raw.toFixed(2));
   }
   const clean = String(raw || '')
     .trim()
@@ -794,7 +686,7 @@ export function parseFractionalQuantity(raw: string | number | undefined | null)
     const num = parseInt(mixed[2], 10);
     const den = parseInt(mixed[3], 10);
     if (den > 0) {
-      return Number((whole + num / den).toFixed(3));
+      return Number((whole + num / den).toFixed(2));
     }
     return null;
   }
@@ -804,7 +696,7 @@ export function parseFractionalQuantity(raw: string | number | undefined | null)
     const num = parseInt(frac[1], 10);
     const den = parseInt(frac[2], 10);
     if (den > 0) {
-      return Number((num / den).toFixed(3));
+      return Number((num / den).toFixed(2));
     }
     return null;
   }
@@ -812,7 +704,7 @@ export function parseFractionalQuantity(raw: string | number | undefined | null)
   if (/^\d+(?:\.\d+)?$/.test(clean)) {
     const val = Number(clean);
     if (Number.isFinite(val) && val >= 0) {
-      return Number(val.toFixed(3));
+      return Number(val.toFixed(2));
     }
   }
   return null;
@@ -1125,13 +1017,13 @@ export function validateVisitInput(input: VisitFormInput): {
   if (!input.visit_datetime || !input.visit_datetime.trim()) {
     errors.visit_datetime = 'Visit date and time are required.';
   }
-  if (!input.reason || !stripRichFormatting(input.reason).trim()) {
+  if (!input.reason || !input.reason.trim()) {
     errors.reason = 'Reason for visit or health concern is required.';
   }
-  if (!input.action_taken || !stripRichFormatting(input.action_taken).trim()) {
+  if (!input.action_taken || !input.action_taken.trim()) {
     errors.action_taken = 'Care provided or action taken is required.';
   }
-  if (input.medicine_status === 'given' && !stripRichFormatting(input.medicine_name).trim()) {
+  if (input.medicine_status === 'given' && !input.medicine_name.trim()) {
     errors.medicine_name = 'Please enter the medication name, or select "None Given".';
   }
 
@@ -1154,15 +1046,8 @@ export function isDuplicateVisitSubmission(
   const nowMs = new Date(nowIso).getTime();
   return existingVisits.some((v) => {
     if (v.student_id !== candidate.student_id) return false;
-    if (
-      stripRichFormatting(v.reason).trim().toLowerCase() !==
-      stripRichFormatting(candidate.reason).trim().toLowerCase()
-    )
-      return false;
-    if (
-      stripRichFormatting(v.action_taken).trim().toLowerCase() !==
-      stripRichFormatting(candidate.action_taken).trim().toLowerCase()
-    )
+    if (v.reason.trim().toLowerCase() !== candidate.reason.trim().toLowerCase()) return false;
+    if (v.action_taken.trim().toLowerCase() !== candidate.action_taken.trim().toLowerCase())
       return false;
     if (v.visit_datetime === candidate.visit_datetime) {
       const createdMs = new Date(v.created_at).getTime();
@@ -2516,7 +2401,7 @@ export function normalizeSheetSyncPayload(
       ) {
         return {
           ...med,
-          current_stock: Math.max(0, Number(txn.balance_after.toFixed(3))),
+          current_stock: Math.max(0, Number(txn.balance_after.toFixed(2))),
           updated_at: txn.created_at,
         };
       }
@@ -2531,7 +2416,7 @@ export function normalizeSheetSyncPayload(
       ) {
         return {
           ...it,
-          current_stock: Math.max(0, Number(txn.balance_after.toFixed(3))),
+          current_stock: Math.max(0, Number(txn.balance_after.toFixed(2))),
           updated_at: txn.created_at,
         };
       }
@@ -2689,15 +2574,11 @@ export function normalizeSheetSyncPayload(
           : undefined;
         const safeDriveId = String(item.drive_file_id || '').trim() || undefined;
         const safeLabel = String(item.label || '').trim() || undefined;
-        const safeMime = String(item.mime_type || '').trim().toLowerCase() || undefined;
-        const safeFileName = String(item.file_name || '').trim() || undefined;
         if (safeUrl || safeDriveId) {
           parsedRemoteImages.push({
             drive_file_id: safeDriveId,
             image_url: safeUrl,
             label: safeLabel,
-            mime_type: safeMime,
-            file_name: safeFileName,
           });
         }
       }
@@ -2733,11 +2614,9 @@ export function normalizeSheetSyncPayload(
           image_url: rem.image_url || matchedLocal?.image_url,
           image_data_url: matchedLocal?.image_data_url,
           label: rem.label || matchedLocal?.label,
-          mime_type: rem.mime_type || matchedLocal?.mime_type,
-          file_name: rem.file_name || matchedLocal?.file_name,
         };
       });
-      // Preserve any extra local-only attachments not yet uploaded to Drive
+      // Preserve any extra local-only images not yet uploaded to Drive
       for (const loc of prevLocalImages) {
         if (
           loc.image_data_url &&
@@ -2991,15 +2870,11 @@ export function normalizeSheetSyncPayload(
           : undefined;
         const safeDriveId = String(item.drive_file_id || '').trim() || undefined;
         const safeLabel = String(item.label || '').trim() || undefined;
-        const safeMime = String(item.mime_type || '').trim().toLowerCase() || undefined;
-        const safeFileName = String(item.file_name || '').trim() || undefined;
         if (safeUrl || safeDriveId) {
           parsedRemoteImages.push({
             drive_file_id: safeDriveId,
             image_url: safeUrl,
             label: safeLabel,
-            mime_type: safeMime,
-            file_name: safeFileName,
           });
         }
       }
@@ -3035,8 +2910,6 @@ export function normalizeSheetSyncPayload(
           image_url: rem.image_url || matchedLocal?.image_url,
           image_data_url: matchedLocal?.image_data_url,
           label: rem.label || matchedLocal?.label,
-          mime_type: rem.mime_type || matchedLocal?.mime_type,
-          file_name: rem.file_name || matchedLocal?.file_name,
         };
       });
       for (const loc of prevLocalImages) {
@@ -3138,7 +3011,7 @@ export function generateVisitsCSV(
   ];
 
   const escapeCSV = (val: string | number | undefined | null) => {
-    let s = stripRichFormatting(String(val ?? '')).trim();
+    let s = String(val ?? '').trim();
     if (/^[=+\-@\t\r]/.test(s)) {
       s = `'${s}`;
     }
@@ -3219,7 +3092,7 @@ const ISSUE_CATEGORY_RULES: Array<{ key: string; label: string; pattern: RegExp 
 ];
 
 export function normalizeIssueCategory(rawReason: string): { key: string; label: string } {
-  const clean = stripRichFormatting(String(rawReason || '')).trim();
+  const clean = String(rawReason || '').trim();
   if (!clean || /^(?:\[encrypted\s+record\b|enc:v\d+:)/i.test(clean)) {
     return { key: 'other', label: 'General / Unspecified' };
   }
@@ -3417,9 +3290,8 @@ export function computeFrequentVisitors(params: {
     }
     const cat = normalizeIssueCategory(ev.reason);
     bucket.reasonCounts.set(cat.label, (bucket.reasonCounts.get(cat.label) || 0) + 1);
-    const cleanReason = stripRichFormatting(ev.reason).trim();
-    if (cleanReason) {
-      bucket.recentReasons.push({ date: ev.date, reason: cleanReason });
+    if (ev.reason.trim()) {
+      bucket.recentReasons.push({ date: ev.date, reason: ev.reason.trim() });
     }
   }
 
@@ -3550,7 +3422,7 @@ export function computeCommonIssues(params: {
     }
     stuEntry.count++;
     if (ev.date > stuEntry.lastDate) stuEntry.lastDate = ev.date;
-    const trimmedReason = stripRichFormatting(ev.reason).trim();
+    const trimmedReason = ev.reason.trim();
     if (trimmedReason && !stuEntry.sampleReasons.includes(trimmedReason) && stuEntry.sampleReasons.length < 3) {
       stuEntry.sampleReasons.push(trimmedReason);
     }

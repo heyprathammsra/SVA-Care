@@ -34,7 +34,6 @@ import { type AuthUser } from '../utils/auth';
 import { SCHOOL_NAME, SCHOOL_LOGO_URL, SCHOOL_LOGO_FALLBACK_URL } from '../utils/seedData';
 import { CustomSelect } from './CustomSelect';
 import { SmartAutocompleteInput } from './SmartAutocomplete';
-import { FormattedClinicalText } from './FormattedClinicalText';
 
 interface WardenPortalViewProps {
   currentUser: AuthUser;
@@ -515,23 +514,16 @@ export const WardenPortalView: React.FC<WardenPortalViewProps> = ({
                               className="p-3 bg-zinc-50/70 border border-zinc-100 rounded-xl text-xs space-y-0.5"
                             >
                               <div className="flex items-center justify-between gap-2">
-                                <span className="font-medium text-zinc-900">
-                                  <FormattedClinicalText text={v.reason} />
-                                </span>
+                                <span className="font-medium text-zinc-900">{v.reason}</span>
                                 <span className="text-xs text-zinc-400 tabular-nums shrink-0">
                                   {extractDatePart(v.visit_datetime)} · {formatTimeFromDatetime(v.visit_datetime)}
                                 </span>
                               </div>
                               <div className="text-zinc-600 text-xs">
-                                Action:{' '}
-                                {v.action_taken ? (
-                                  <FormattedClinicalText text={v.action_taken} />
-                                ) : (
-                                  'Treated in nurse room'
-                                )}
+                                Action: {v.action_taken || 'Treated in nurse room'}
                               </div>
                               <div className="text-xs text-zinc-500">
-                                Medicine: <FormattedClinicalText text={formatMedicineDisplay(v)} />
+                                Medicine: {formatMedicineDisplay(v)}
                               </div>
                             </div>
                           ))}

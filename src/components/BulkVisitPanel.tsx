@@ -40,13 +40,6 @@ import { getNowLocalDatetimeString, DEFAULT_STAFF_NAME } from '../utils/seedData
 import { CustomSelect } from './CustomSelect';
 import { QuickVisitPresetsBar } from './QuickVisitPresetsBar';
 import { SmartAutocompleteInput } from './SmartAutocomplete';
-import { FormattedClinicalText } from './FormattedClinicalText';
-import { stripRichFormatting } from '../utils/richText';
-import {
-  computeSmartStockDeduction,
-  inferDosageUnitFromInventory,
-  roundStockQty,
-} from '../utils/medicineStockMath';
 
 export interface BulkVisitPayload {
   studentIds: string[];
@@ -121,6 +114,38 @@ const BULK_QUICK_ACTIONS = [
   'Parent informed via school office',
   'NA',
 ];
+
+const QUICK_QTY_PRESETS = [
+  { label: '¼', qty: '0.25', dose: '1/4' },
+  { label: '½', qty: '0.5', dose: '1/2' },
+  { label: '1', qty: '1', dose: '1' },
+  { label: '2', qty: '2', dose: '2' },
+];
+
+function isCountableMedicineUnit(unitStr: string | undefined | null): boolean {
+  return /\b(?:tab|tabs|tablet|tablets|cap|caps|capsule|capsules|pill|pills|sachet|sachets|strip|strips|pcs|piece|pieces)\b/i.test(
+    String(unitStr || '')
+  );
+}
+
+function inferDosageUnitFromInventory(
+  unitStr: string | undefined | null,
+  nameOrForm?: string | undefined | null
+): string | null {
+  const combined = `${String(unitStr || '')} ${String(nameOrForm || '')}`.trim().toLowerCase();
+  if (!combined) return null;
+  const u = String(unitStr || '').trim().toLowerCase();
+  if (/sachet|pouch|packet/.test(u) || /sachet|pouch|packet/.test(combined)) return 'sachet';
+  if (/tab|cap|pill/.test(u)) return 'tablet';
+  if (/drop/.test(u) || /\bdrops?\b/.test(combined)) return 'drops';
+  if (/oint|cream|gel|tube|apply|topical|lotion/.test(u) || /oint|cream|gel|lotion|povidone/.test(combined)) {
+    if (!/antacid|digene|oral/.test(combined)) return 'application';
+  }
+  if (/ml|syrup|susp|liquid|bottle/.test(u)) return 'ml';
+  if (/mg/.test(u)) return 'mg';
+  if (/\b(?:gram|grams|gm|gms|g)\b/.test(u)) return 'g';
+  return null;
+}
 
 function inferRouteFromInventory(med: Pick<MedicineInventoryRecord, 'name' | 'form_strength' | 'unit' | 'category'>): string {
   const text = `${med.name || ''} ${med.form_strength || ''} ${med.unit || ''} ${med.category || ''}`.toLowerCase();
@@ -274,15 +299,6 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
     [medicines, selectedMedicineId]
   );
 
-  const smartStockMeta = useMemo(() => {
-    if (!selectedMedicineRecord) return null;
-    return computeSmartStockDeduction({
-      medicine: selectedMedicineRecord,
-      dosage,
-      dosageUnit,
-    });
-  }, [selectedMedicineRecord, dosage, dosageUnit]);
-
   const selectedItemRecord = useMemo(
     () => items.find((it) => it.item_id === selectedItemId) || null,
     [items, selectedItemId]
@@ -293,12 +309,12 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
 
   const totalMedToDeduct =
     medicineStatus === 'given' && selectedMedicineRecord && parsedMedQtyPerStudent > 0
-      ? roundStockQty(parsedMedQtyPerStudent * selectedIds.size)
+      ? Number((parsedMedQtyPerStudent * selectedIds.size).toFixed(2))
       : 0;
 
   const totalItemToDeduct =
     selectedItemRecord && parsedItemQtyPerStudent > 0
-      ? roundStockQty(parsedItemQtyPerStudent * selectedIds.size)
+      ? Number((parsedItemQtyPerStudent * selectedIds.size).toFixed(2))
       : 0;
 
   const toggleStudent = (studentId: string) => {
@@ -397,15 +413,15 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
     setErrorMessage(null);
   };
 
-  const submitBulkVisit = async () => {
-    if (isSubmitting) return;
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
     setErrorMessage(null);
 
-    if (!stripRichFormatting(reason).trim()) {
+    if (!reason.trim()) {
       setErrorMessage('Please select or type the problem / reason for visit.');
       return;
     }
-    if (!stripRichFormatting(actionTaken).trim()) {
+    if (!actionTaken.trim()) {
       setErrorMessage('Please select or type the care provided (or tap NA).');
       return;
     }
@@ -413,29 +429,26 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
       setErrorMessage('Please select at least one student.');
       return;
     }
-    if (medicineStatus === 'given' && !stripRichFormatting(medicineName).trim()) {
+    if (medicineStatus === 'given' && !medicineName.trim()) {
       setErrorMessage('Please choose or enter a medicine name when Medicine Given is selected.');
       return;
     }
     if (medicineStatus === 'given' && selectedMedicineRecord) {
       const parsed = parseFractionalQuantity(medicineQty);
-      if (parsed === null || parsed < 0) {
-        setErrorMessage('Enter a valid medicine quantity per student (e.g. 0, 0.05, 0.5, or 1).');
+      if (parsed === null || parsed <= 0) {
+        setErrorMessage('Enter a valid medicine quantity per student (e.g. 0.5, 1/2, or 1).');
         return;
       }
     }
 
     setIsSubmitting(true);
     try {
-      const parsedMed =
-        medicineStatus === 'given' && selectedMedicineRecord
-          ? parseFractionalQuantity(medicineQty)
-          : null;
       const medQtyNum =
-        parsedMed !== null && parsedMed > 0 ? parsedMed : undefined;
-      const parsedItem = selectedItemRecord ? parseFractionalQuantity(itemQty) : null;
+        medicineStatus === 'given' && selectedMedicineRecord
+          ? parseFractionalQuantity(medicineQty) ?? 1
+          : undefined;
       const itemQtyNum =
-        parsedItem !== null && parsedItem > 0 ? parsedItem : undefined;
+        selectedItemRecord ? parseFractionalQuantity(itemQty) ?? 1 : undefined;
 
       const result = await onSaveBulkVisits({
         studentIds: Array.from(selectedIds),
@@ -462,10 +475,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
           route: medicineStatus === 'given' ? route.trim() : '',
           administration_time: medicineStatus === 'given' ? adminTime.trim() : '',
           notes: notes.trim(),
-          recorded_by:
-            (stripRichFormatting(recordedBy).trim() ? recordedBy.trim() : '') ||
-            activeNurseName ||
-            DEFAULT_STAFF_NAME,
+          recorded_by: recordedBy.trim() || activeNurseName || DEFAULT_STAFF_NAME,
         },
       });
 
@@ -495,17 +505,9 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await submitBulkVisit();
-  };
-
   if (savedSummary) {
     return (
-      <div
-        data-testid="bulk-visit-save-confirmation"
-        className="bg-white border border-zinc-200/80 rounded-2xl p-5 sm:p-8 text-center space-y-4"
-      >
+      <div className="bg-white border border-zinc-200/80 rounded-2xl p-5 sm:p-8 text-center space-y-4">
         <div className="w-12 h-12 rounded-2xl bg-zinc-100 text-zinc-900 flex items-center justify-center mx-auto">
           <Check className="w-6 h-6" />
         </div>
@@ -514,13 +516,8 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
             {savedSummary.count} {savedSummary.count === 1 ? 'visit' : 'visits'} recorded!
           </h3>
           <p className="text-xs sm:text-sm text-zinc-600">
-            <span className="font-semibold text-zinc-800">
-              <FormattedClinicalText text={savedSummary.reason} />
-            </span>{' '}
-            ·{' '}
-            <span>
-              <FormattedClinicalText text={savedSummary.medicineLabel} />
-            </span>
+            <span className="font-semibold text-zinc-800">{savedSummary.reason}</span> ·{' '}
+            <span>{savedSummary.medicineLabel}</span>
           </p>
         </div>
 
@@ -568,17 +565,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
   }
 
   return (
-    <form
-      onSubmit={handleSubmit}
-      onKeyDown={(e) => {
-        if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !isSubmitting) {
-          e.preventDefault();
-          void submitBulkVisit();
-        }
-      }}
-      data-testid="bulk-visit-panel"
-      className="space-y-4"
-    >
+    <form onSubmit={handleSubmit} className="space-y-4">
       {/* Header Banner */}
       <div className="bg-white border border-zinc-200/80 rounded-2xl p-4 sm:px-5 flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
@@ -667,8 +654,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
               </label>
               <div className="flex flex-wrap gap-1.5">
                 {BULK_QUICK_REASONS.map((preset) => {
-                  const isActive =
-                    stripRichFormatting(reason).trim().toLowerCase() === preset.toLowerCase();
+                  const isActive = reason.trim().toLowerCase() === preset.toLowerCase();
                   return (
                     <button
                       key={preset}
@@ -691,7 +677,6 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
               <SmartAutocompleteInput
                 id="bulk-reason"
                 domain="reason"
-                enableRichFormatting
                 localSuggestions={BULK_QUICK_REASONS}
                 value={reason}
                 onValueChange={(val) => {
@@ -710,8 +695,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
               </label>
               <div className="flex flex-wrap gap-1.5">
                 {BULK_QUICK_ACTIONS.map((preset) => {
-                  const isActive =
-                    stripRichFormatting(actionTaken).trim().toLowerCase() === preset.toLowerCase();
+                  const isActive = actionTaken.trim().toLowerCase() === preset.toLowerCase();
                   return (
                     <button
                       key={preset}
@@ -734,7 +718,6 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
               <SmartAutocompleteInput
                 id="bulk-action"
                 domain="action"
-                enableRichFormatting
                 localSuggestions={BULK_QUICK_ACTIONS}
                 value={actionTaken}
                 onValueChange={(val) => {
@@ -758,7 +741,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                   <span className="tabular-nums">
                     Time &amp; Notes ({formatShiftPeriodLabel(effectiveShiftPeriod, true)} ·{' '}
                     {visitDatetime.replace('T', ' ')}
-                    {stripRichFormatting(observations).trim() ? ' · Obs filled' : ''})
+                    {observations.trim() ? ' · Obs filled' : ''})
                   </span>
                 </span>
                 {showOptionalDetails ? (
@@ -821,7 +804,6 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                       <SmartAutocompleteInput
                         id="bulk-obs"
                         domain="observation"
-                        enableRichFormatting
                         value={observations}
                         onValueChange={setObservations}
                         placeholder="e.g. Afebrile, mild nasal congestion"
@@ -835,7 +817,6 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                       <SmartAutocompleteInput
                         id="bulk-notes"
                         domain="notes"
-                        enableRichFormatting
                         value={notes}
                         onValueChange={setNotes}
                         placeholder="Optional batch note"
@@ -851,7 +832,6 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                     <SmartAutocompleteInput
                       id="bulk-nurse"
                       domain="staff"
-                      enableRichFormatting
                       value={recordedBy}
                       onValueChange={setRecordedBy}
                       className="w-full h-10 px-3 text-xs bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900"
@@ -989,21 +969,9 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                             chosen.unit,
                             `${chosen.name} ${chosen.form_strength || ''}`
                           );
-                          const nextUnit = inferred || dosageUnit;
                           if (inferred) setDosageUnit(inferred);
                           setRoute(inferRouteFromInventory(chosen));
-                          const smart = computeSmartStockDeduction({
-                            medicine: chosen,
-                            dosage,
-                            dosageUnit: nextUnit,
-                          });
-                          setMedicineQty(smart.qtyString);
-                          if (!dosage.trim()) {
-                            setDosage(smart.recommendedDosage);
-                            if (!inferred) {
-                              setDosageUnit(smart.recommendedDosageUnit);
-                            }
-                          }
+                          if (!dosage) setDosage(medicineQty || '1');
                         }
                       }}
                       options={[
@@ -1059,7 +1027,6 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                   <SmartAutocompleteInput
                     id="bulk-med-name"
                     domain="medicine"
-                    enableRichFormatting
                     value={medicineName}
                     onValueChange={setMedicineName}
                     placeholder="e.g. Paracetamol 500mg, Cetirizine, ORS"
@@ -1067,41 +1034,37 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                   />
                 </div>
 
-                {/* Qty per student + Smart Fractional Presets */}
-                {selectedMedicineRecord && smartStockMeta && (
+                {/* Qty per student + Fractional Presets */}
+                {selectedMedicineRecord && (
                   <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200/90 space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <label htmlFor="bulk-med-qty" className="text-xs font-medium text-zinc-800">
                         Stock qty per student ({selectedMedicineRecord.unit})
                       </label>
-                      <div className="flex flex-wrap items-center gap-1">
-                        {smartStockMeta.quickChips.map((p) => {
-                          const active = parsedMedQtyPerStudent === Number(p.qty);
-                          return (
-                            <button
-                              key={p.label}
-                              type="button"
-                              onClick={() => {
-                                setMedicineQty(p.qty);
-                                if (p.dose !== undefined) {
+                      {isCountableMedicineUnit(selectedMedicineRecord.unit) && (
+                        <div className="flex items-center gap-1">
+                          {QUICK_QTY_PRESETS.map((p) => {
+                            const active = parseFractionalQuantity(medicineQty) === Number(p.qty);
+                            return (
+                              <button
+                                key={p.label}
+                                type="button"
+                                onClick={() => {
+                                  setMedicineQty(p.qty);
                                   setDosage(p.dose);
-                                }
-                                if (p.unit !== undefined) {
-                                  setDosageUnit(p.unit);
-                                }
-                              }}
-                              title={p.title}
-                              className={`h-7 px-2 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
-                                active
-                                  ? 'bg-zinc-900 text-white border-zinc-900'
-                                  : 'bg-white text-zinc-700 border-zinc-200/90 hover:bg-zinc-100'
-                              }`}
-                            >
-                              {p.label}
-                            </button>
-                          );
-                        })}
-                      </div>
+                                }}
+                                className={`h-7 px-2 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                                  active
+                                    ? 'bg-zinc-900 text-white border-zinc-900'
+                                    : 'bg-white text-zinc-700 border-zinc-200/90 hover:bg-zinc-100'
+                                }`}
+                              >
+                                {p.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex items-center gap-2">
@@ -1111,7 +1074,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                         inputMode="decimal"
                         value={medicineQty}
                         onChange={(e) => setMedicineQty(e.target.value)}
-                        placeholder="e.g. 0.05, 0.5, 1"
+                        placeholder="e.g. 0.5, 1/2, 1"
                         className="w-28 h-9 px-3 text-sm tabular-nums bg-white border border-zinc-200/90 rounded-lg focus:outline-none focus:border-zinc-900"
                       />
                       <span className="text-xs text-zinc-700">
@@ -1125,7 +1088,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                               (Stock: {selectedMedicineRecord.current_stock} →{' '}
                               {Math.max(
                                 0,
-                                roundStockQty(selectedMedicineRecord.current_stock - totalMedToDeduct)
+                                Number((selectedMedicineRecord.current_stock - totalMedToDeduct).toFixed(2))
                               )}
                               )
                             </span>
@@ -1137,15 +1100,6 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                         )}
                       </span>
                     </div>
-
-                    {smartStockMeta.explanation && (
-                      <p
-                        data-testid="bulk-smart-stock-explanation"
-                        className="text-xs text-teal-900/90 leading-snug"
-                      >
-                        {smartStockMeta.explanation}
-                      </p>
-                    )}
 
                     {selectedIds.size > 0 && totalMedToDeduct > selectedMedicineRecord.current_stock && (
                       <p className="text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
@@ -1164,18 +1118,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                       id="bulk-dosage"
                       type="text"
                       value={dosage}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setDosage(val);
-                        if (selectedMedicineRecord) {
-                          const smart = computeSmartStockDeduction({
-                            medicine: selectedMedicineRecord,
-                            dosage: val,
-                            dosageUnit,
-                          });
-                          setMedicineQty(smart.qtyString);
-                        }
-                      }}
+                      onChange={(e) => setDosage(e.target.value)}
                       placeholder="e.g. 1/2, 5"
                       className="w-full h-9 px-2.5 text-xs bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900"
                     />
@@ -1191,17 +1134,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                       variant="subtle"
                       className="w-full"
                       value={dosageUnit}
-                      onChange={(unitVal) => {
-                        setDosageUnit(unitVal);
-                        if (selectedMedicineRecord) {
-                          const smart = computeSmartStockDeduction({
-                            medicine: selectedMedicineRecord,
-                            dosage,
-                            dosageUnit: unitVal,
-                          });
-                          setMedicineQty(smart.qtyString);
-                        }
-                      }}
+                      onChange={setDosageUnit}
                       options={[
                         { value: 'tablet', label: 'tablet' },
                         { value: 'ml', label: 'ml' },
@@ -1282,7 +1215,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                       -{totalItemToDeduct} {selectedItemRecord.unit}
                     </strong>{' '}
                     ({selectedItemRecord.current_stock} →{' '}
-                    {Math.max(0, roundStockQty(selectedItemRecord.current_stock - totalItemToDeduct))})
+                    {Math.max(0, Number((selectedItemRecord.current_stock - totalItemToDeduct).toFixed(2)))})
                   </p>
                 )}
               </div>
@@ -1491,11 +1424,11 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
               <strong className="text-zinc-950 tabular-nums">
                 {selectedIds.size} {selectedIds.size === 1 ? 'student' : 'students'}
               </strong>
-              {stripRichFormatting(reason).trim() && (
+              {reason.trim() && (
                 <>
                   <span className="text-zinc-300">·</span>
                   <span className="text-zinc-800 font-medium truncate max-w-[200px]">
-                    <FormattedClinicalText text={reason.trim()} />
+                    {reason.trim()}
                   </span>
                 </>
               )}
@@ -1513,7 +1446,6 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
 
         <button
           type="submit"
-          data-testid="bulk-visit-submit-btn"
           disabled={isSubmitting || selectedIds.size === 0}
           className="h-11 sm:h-10 px-5 text-xs sm:text-sm font-semibold text-white bg-zinc-900 hover:bg-zinc-800 active:bg-zinc-950 rounded-xl inline-flex items-center justify-center gap-2 disabled:opacity-50 transition-colors cursor-pointer shrink-0"
         >
@@ -1525,11 +1457,6 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                 ? `Save ${selectedIds.size} ${selectedIds.size === 1 ? 'Visit' : 'Visits'}`
                 : 'Save Bulk Visits'}
           </span>
-          {!isSubmitting && (
-            <kbd className="hidden sm:inline-block px-1.5 py-0.5 text-[10px] font-mono font-medium text-zinc-300 bg-zinc-800 border border-zinc-700 rounded-md">
-              Ctrl ↵
-            </kbd>
-          )}
         </button>
       </div>
     </form>

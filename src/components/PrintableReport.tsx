@@ -30,8 +30,6 @@ import {
   downloadPrintReportPdf,
   type PrintReportConfig,
 } from '../utils/pdfExport';
-import { FormattedClinicalText } from './FormattedClinicalText';
-import { stripRichFormatting } from '../utils/richText';
 
 export type { PrintReportConfig };
 
@@ -63,7 +61,7 @@ interface MeasuredMetrics {
 }
 
 function estimateWordWrappedLines(text: string | undefined | null, charsPerLine: number): number {
-  const clean = stripRichFormatting(text).trim();
+  const clean = (text || '').trim();
   if (!clean) return 0;
   let total = 0;
   for (const para of clean.split(/\r?\n/)) {
@@ -627,37 +625,31 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
           {entry.student.section} · #{entry.student.roll_number}
         </td>
         <td className="py-2 px-2 break-words">
-          <div className="font-medium text-zinc-950">
-            <FormattedClinicalText text={entry.visit.reason || '—'} />
-          </div>
+          <div className="font-medium text-zinc-950">{entry.visit.reason || '—'}</div>
           {obsText && (
             <div className="text-[9.5px] text-zinc-500 mt-0.5 leading-[1.35]">
-              Obs: <FormattedClinicalText text={obsText} />
+              Obs: {obsText}
             </div>
           )}
         </td>
         <td className="py-2 px-2 text-zinc-800 break-words">
           {actionText ? (
             <>
-              <div>
-                <FormattedClinicalText text={actionText} />
-              </div>
+              <div>{actionText}</div>
               {noteText && (
                 <div className="text-[9.5px] text-zinc-500 mt-0.5 leading-[1.35]">
-                  Note: <FormattedClinicalText text={noteText} />
+                  Note: {noteText}
                 </div>
               )}
             </>
           ) : noteText ? (
-            <div className="text-[10px] text-zinc-600">
-              <FormattedClinicalText text={noteText} />
-            </div>
+            <div className="text-[10px] text-zinc-600">{noteText}</div>
           ) : (
             <span className="text-zinc-400">—</span>
           )}
         </td>
         <td className="py-2 px-2 text-zinc-900 font-medium break-words">
-          <FormattedClinicalText text={entry.medicineSummary || '—'} />
+          {entry.medicineSummary || '—'}
         </td>
       </tr>
     );
@@ -698,37 +690,31 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
           <div className="text-zinc-500">{formatTimeFromDatetime(v.visit_datetime)}</div>
         </td>
         <td className="py-2 px-2 break-words">
-          <div className="font-medium text-zinc-950">
-            <FormattedClinicalText text={v.reason || '—'} />
-          </div>
+          <div className="font-medium text-zinc-950">{v.reason || '—'}</div>
           {obsText && (
             <div className="text-[9.5px] text-zinc-500 mt-0.5 leading-[1.35]">
-              Obs: <FormattedClinicalText text={obsText} />
+              Obs: {obsText}
             </div>
           )}
         </td>
         <td className="py-2 px-2 text-zinc-800 break-words">
           {actionText ? (
             <>
-              <div>
-                <FormattedClinicalText text={actionText} />
-              </div>
+              <div>{actionText}</div>
               {noteText && (
                 <div className="text-[9.5px] text-zinc-500 mt-0.5 leading-[1.35]">
-                  Note: <FormattedClinicalText text={noteText} />
+                  Note: {noteText}
                 </div>
               )}
             </>
           ) : noteText ? (
-            <div className="text-[10px] text-zinc-600">
-              <FormattedClinicalText text={noteText} />
-            </div>
+            <div className="text-[10px] text-zinc-600">{noteText}</div>
           ) : (
             <span className="text-zinc-400">—</span>
           )}
         </td>
         <td className="py-2 px-2 font-medium text-zinc-900 break-words">
-          <FormattedClinicalText text={formatMedicineDisplay(v)} />
+          {formatMedicineDisplay(v)}
         </td>
       </tr>
     );
@@ -1212,31 +1198,21 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
                     <span className="text-zinc-500 block text-[11px] mb-0.5">
                       Reason for Visit / Health Concern
                     </span>
-                    <p className="font-bold text-zinc-900 text-sm">
-                      <FormattedClinicalText text={config.visit.reason} />
-                    </p>
+                    <p className="font-bold text-zinc-900 text-sm">{config.visit.reason}</p>
                   </div>
 
                   <div className="p-3">
                     <span className="text-zinc-500 block text-[11px] mb-0.5">
                       Clinical Observations
                     </span>
-                    <p className="text-zinc-800">
-                      {config.visit.observations ? (
-                        <FormattedClinicalText text={config.visit.observations} />
-                      ) : (
-                        'None recorded'
-                      )}
-                    </p>
+                    <p className="text-zinc-800">{config.visit.observations || 'None recorded'}</p>
                   </div>
 
                   <div className="p-3">
                     <span className="text-zinc-500 block text-[11px] mb-0.5">
                       Care Provided / Action Taken
                     </span>
-                    <p className="text-zinc-900 font-semibold">
-                      <FormattedClinicalText text={config.visit.action_taken} />
-                    </p>
+                    <p className="text-zinc-900 font-semibold">{config.visit.action_taken}</p>
                   </div>
 
                   <div className="p-3">
@@ -1244,7 +1220,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
                       Medication Administered
                     </span>
                     <p className="font-bold text-zinc-900">
-                      <FormattedClinicalText text={formatMedicineDisplay(config.visit)} />
+                      {formatMedicineDisplay(config.visit)}
                     </p>
                   </div>
 
@@ -1253,9 +1229,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
                       <span className="text-zinc-500 block text-[11px] mb-0.5">
                         Additional Clinical Notes
                       </span>
-                      <p className="text-zinc-700">
-                        <FormattedClinicalText text={config.visit.notes} />
-                      </p>
+                      <p className="text-zinc-700">{config.visit.notes}</p>
                     </div>
                   )}
                 </div>
@@ -1282,9 +1256,9 @@ function generateTextSummary(
       .map(
         (e) =>
           `[#${e.visitNumber}] ${e.visitTimeFormatted} | ${formatStudentName(e.student.full_name) || e.student.full_name} (${e.student.section} #${e.student.roll_number})\n` +
-          `  Reason: ${stripRichFormatting(e.visit.reason)}${e.visit.observations ? ` (Obs: ${stripRichFormatting(e.visit.observations)})` : ''}\n` +
-          `  Action: ${stripRichFormatting(e.visit.action_taken)}\n` +
-          `  Medicine: ${stripRichFormatting(e.medicineSummary)}\n`
+          `  Reason: ${e.visit.reason}${e.visit.observations ? ` (Obs: ${e.visit.observations})` : ''}\n` +
+          `  Action: ${e.visit.action_taken}\n` +
+          `  Medicine: ${e.medicineSummary}\n`
       )
       .join('\n');
     return `${header}DAILY STUDENT VISIT LOG\nLog Date: ${config.date}\nTotal Visits: ${config.entries.length}\nRecorded by: ${staffName}\n\n${list || 'No visits recorded.'}\n`;
@@ -1305,9 +1279,9 @@ function generateTextSummary(
       .map(
         (v) =>
           `• ${extractDatePart(v.visit_datetime)} ${formatTimeFromDatetime(v.visit_datetime)}:\n` +
-          `  Reason: ${stripRichFormatting(v.reason)}${v.observations ? ` (Obs: ${stripRichFormatting(v.observations)})` : ''}\n` +
-          `  Care Provided: ${stripRichFormatting(v.action_taken)}\n` +
-          `  Medicine: ${stripRichFormatting(formatMedicineDisplay(v))}\n`
+          `  Reason: ${v.reason}${v.observations ? ` (Obs: ${v.observations})` : ''}\n` +
+          `  Care Provided: ${v.action_taken}\n` +
+          `  Medicine: ${formatMedicineDisplay(v)}\n`
       )
       .join('\n');
     return (
@@ -1327,11 +1301,11 @@ function generateTextSummary(
     `Student: ${formatStudentName(config.student.full_name) || config.student.full_name} (${config.student.section} · Roll #${config.student.roll_number}${grPart})\n` +
     `Visit ID: ${config.visit.visit_id}\n` +
     `Date & Time: ${extractDatePart(config.visit.visit_datetime)} at ${formatTimeFromDatetime(config.visit.visit_datetime)}\n` +
-    `Reason for Visit: ${stripRichFormatting(config.visit.reason)}\n` +
-    `Clinical Observations: ${stripRichFormatting(config.visit.observations) || 'None recorded'}\n` +
-    `Care Provided: ${stripRichFormatting(config.visit.action_taken)}\n` +
-    `Medicine Administered: ${stripRichFormatting(formatMedicineDisplay(config.visit))}\n` +
-    (config.visit.notes ? `Additional Notes: ${stripRichFormatting(config.visit.notes)}\n` : '') +
-    `Recorded by: ${stripRichFormatting(staffName)}\n`
+    `Reason for Visit: ${config.visit.reason}\n` +
+    `Clinical Observations: ${config.visit.observations || 'None recorded'}\n` +
+    `Care Provided: ${config.visit.action_taken}\n` +
+    `Medicine Administered: ${formatMedicineDisplay(config.visit)}\n` +
+    (config.visit.notes ? `Additional Notes: ${config.visit.notes}\n` : '') +
+    `Recorded by: ${staffName}\n`
   );
 }
