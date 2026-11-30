@@ -12,8 +12,41 @@ import type {
   AppUserRecord,
 } from './src/utils/nurseLogic.ts';
 
-export const RUNTIME_DATA_DIR =
-  (process.env.DATA_DIR || '').trim() || path.join(os.tmpdir(), 'sva-infirmary-data');
+function resolvePersistentDataDir(): string {
+  const envDir = (process.env.DATA_DIR || '').trim();
+  if (envDir) return envDir;
+
+  const preferredDir = path.join(process.cwd(), '.sva-infirmary-data');
+  const legacyTmpDir = path.join(os.tmpdir(), 'sva-infirmary-data');
+  try {
+    if (!fs.existsSync(preferredDir)) {
+      fs.mkdirSync(preferredDir, { recursive: true, mode: 0o700 });
+    }
+    // Verify writability
+    fs.accessSync(preferredDir, fs.constants.W_OK);
+
+    // One-time safe migration from legacy /tmp/sva-infirmary-data so unsynced local records survive
+    if (preferredDir !== legacyTmpDir && fs.existsSync(legacyTmpDir)) {
+      for (const fileName of ['.master.key', 'school-nurse-state.json']) {
+        const src = path.join(legacyTmpDir, fileName);
+        const dest = path.join(preferredDir, fileName);
+        if (fs.existsSync(src) && !fs.existsSync(dest)) {
+          fs.copyFileSync(src, dest);
+          try {
+            fs.chmodSync(dest, 0o600);
+          } catch {
+            // Ignore chmod on non-POSIX filesystems
+          }
+        }
+      }
+    }
+    return preferredDir;
+  } catch {
+    return legacyTmpDir;
+  }
+}
+
+export const RUNTIME_DATA_DIR = resolvePersistentDataDir();
 const DATA_DIR = RUNTIME_DATA_DIR;
 const LOCAL_KEY_FILE = path.join(DATA_DIR, '.master.key');
 

@@ -9,4 +9,5 @@ coverage/
 bun.lock
 .playwright-cli/
 data/
+.sva-infirmary-data/
 public/assets/aistudio/

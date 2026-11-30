@@ -44,7 +44,8 @@ export interface SecurityAuditEvent {
     | 'user_deleted'
     | 'config_changed'
     | 'rate_limited'
-    | 'excel_exported';
+    | 'excel_exported'
+    | 'pdf_exported';
   actor: string;
   detail: string;
   ipMasked: string;
@@ -52,7 +53,7 @@ export interface SecurityAuditEvent {
 
 const SESSION_ABSOLUTE_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours
 const SESSION_IDLE_TTL_MS = 60 * 60 * 1000; // 60 minutes
-const MAX_SESSIONS_PER_USER = 5;
+const MAX_SESSIONS_PER_USER = 25;
 const STREAM_TICKET_TTL_MS = 30 * 1000; // 30 seconds, single-use
 const RATE_LIMIT_WINDOW_MS = 5 * 60 * 1000; // 5 minutes
 const RATE_LIMIT_LOCKOUT_MS = 5 * 60 * 1000; // 5 minutes lockout
@@ -414,6 +415,7 @@ export function sanitizeDbForRole(db: NurseDatabase, role: AuthRole): NurseDatab
       campScreenings: db.campScreenings || [],
       annualCheckups: db.annualCheckups || [],
       menstrualLogs: db.menstrualLogs || [],
+      medicalReports: db.medicalReports || [],
       settings: db.settings,
       users: (db.users || []).map((u) => ({
         ...u,
@@ -440,11 +442,12 @@ export function sanitizeDbForRole(db: NurseDatabase, role: AuthRole): NurseDatab
       campScreenings: db.campScreenings || [],
       annualCheckups: db.annualCheckups || [],
       menstrualLogs: db.menstrualLogs || [],
+      medicalReports: db.medicalReports || [],
       settings: db.settings,
       users: [],
     };
   }
-  // Hostel Warden: strictly excluded from Inventory, Stock Transactions, Bills, Clinical Programs (Doctor Visits, OPD, Camps, Annual Checkups, Menstrual Log), and Staff Users
+  // Hostel Warden: strictly excluded from Inventory, Stock Transactions, Bills, Clinical Programs (Doctor Visits, OPD, Camps, Annual Checkups, Menstrual Log, Student Medical Reports), and Staff Users
   return {
     students: db.students,
     classes: db.classes,
@@ -463,6 +466,7 @@ export function sanitizeDbForRole(db: NurseDatabase, role: AuthRole): NurseDatab
     campScreenings: [],
     annualCheckups: [],
     menstrualLogs: [],
+    medicalReports: [],
     settings: db.settings,
     users: [],
   };
@@ -506,9 +510,12 @@ export function sanitizeStateForRole(
 const NURSE_ALLOWED_MUTATIONS = new Set([
   'recordVisit',
   'createVisit',
+  'updateVisitOutcome',
   'recordBulkVisits',
+  'saveVisitPresets',
   'createStudent',
   'bulkImportStudents',
+  'bulkUpdateStudentSheet',
   'addMeasurement',
   'addHealthProfile',
   'updateDispatchStatus',
@@ -535,6 +542,9 @@ const NURSE_ALLOWED_MUTATIONS = new Set([
   'deleteAnnualCheckup',
   'upsertMenstrualLog',
   'deleteMenstrualLog',
+  'createMedicalReport',
+  'updateMedicalReport',
+  'deleteMedicalReport',
 ]);
 
 const WARDEN_ALLOWED_MUTATIONS = new Set([
@@ -545,6 +555,7 @@ const WARDEN_ALLOWED_MUTATIONS = new Set([
 const ADMIN_ALLOWED_MUTATIONS = new Set([
   ...NURSE_ALLOWED_MUTATIONS,
   ...WARDEN_ALLOWED_MUTATIONS,
+  'updateVisit',
   'updateStudent',
   'createClass',
   'renameClass',

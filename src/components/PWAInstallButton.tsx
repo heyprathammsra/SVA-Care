@@ -20,9 +20,9 @@ export function PWAInstallButton({ variant = 'desktop' }: { variant?: 'desktop' 
           type="button"
           onClick={install}
           aria-label="Install App"
-          className="h-8 px-2.5 rounded-lg bg-white border border-slate-200/80 text-slate-700 hover:text-teal-700 hover:border-teal-200 hover:bg-teal-50/40 text-xs font-medium flex items-center gap-1 transition-colors"
+          className="h-8 px-2.5 rounded-lg bg-white border border-zinc-200/90 text-zinc-700 hover:text-zinc-950 hover:bg-zinc-50 text-xs font-medium flex items-center gap-1 transition-colors"
         >
-          <Download className="w-3.5 h-3.5 text-teal-700" />
+          <Download className="w-3.5 h-3.5 text-zinc-500" />
           <span>Install</span>
         </button>
       );
@@ -33,9 +33,9 @@ export function PWAInstallButton({ variant = 'desktop' }: { variant?: 'desktop' 
         type="button"
         onClick={install}
         aria-label="Install Infirmary App"
-        className="h-9 px-3 rounded-xl bg-white hover:bg-teal-50/40 border border-slate-200/80 hover:border-teal-200 text-slate-700 hover:text-teal-800 text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
+        className="h-9 px-3 rounded-xl bg-white hover:bg-zinc-50 border border-zinc-200/90 text-zinc-700 hover:text-zinc-950 text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
       >
-        <Smartphone className="w-3.5 h-3.5 text-teal-700" />
+        <Smartphone className="w-3.5 h-3.5 text-zinc-500" />
         <span>Install App</span>
       </button>
     );
@@ -51,11 +51,11 @@ export function PWAInstallButton({ variant = 'desktop' }: { variant?: 'desktop' 
           aria-label="Add to Home Screen"
           className={
             variant === 'mobile'
-              ? 'h-8 px-2 rounded-lg bg-white border border-slate-200/80 text-slate-700 text-xs font-medium flex items-center gap-1'
-              : 'h-9 px-3 rounded-xl bg-white hover:bg-slate-50 border border-slate-200/80 text-slate-700 text-xs font-medium flex items-center gap-1.5 transition-colors'
+              ? 'h-8 px-2 rounded-lg bg-white border border-zinc-200/90 text-zinc-700 text-xs font-medium flex items-center gap-1'
+              : 'h-9 px-3 rounded-xl bg-white hover:bg-zinc-50 border border-zinc-200/90 text-zinc-700 text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer'
           }
         >
-          <Smartphone className="w-3.5 h-3.5 text-slate-500" />
+          <Smartphone className="w-3.5 h-3.5 text-zinc-500" />
           <span>{variant === 'mobile' ? 'App' : 'Add to Home'}</span>
         </button>
 
@@ -70,22 +70,22 @@ export function PWAInstallButton({ variant = 'desktop' }: { variant?: 'desktop' 
             <button
               type="button"
               onClick={() => setShowIOSGuide(false)}
-              className="w-full h-9 px-4 bg-slate-900 text-white rounded-xl text-xs font-semibold hover:bg-slate-800 transition-colors cursor-pointer"
+              className="w-full h-9 px-4 bg-zinc-900 text-white rounded-xl text-xs font-semibold hover:bg-zinc-800 transition-colors cursor-pointer"
             >
               Got it
             </button>
           }
         >
-          <div className="space-y-3 text-xs text-slate-700 bg-slate-50/70 p-4 rounded-xl border border-slate-200/80">
+          <div className="space-y-3 text-xs text-zinc-700 bg-zinc-50/70 p-4 rounded-xl border border-zinc-200/80">
             <div className="flex items-start gap-2.5">
-              <span className="font-semibold text-teal-700">1.</span>
+              <span className="font-semibold text-teal-700 tabular-nums">1.</span>
               <span className="leading-relaxed">
                 Tap the <Share className="w-3.5 h-3.5 inline mx-1 text-teal-700" />{' '}
                 <strong>Share</strong> button in the Safari bottom bar.
               </span>
             </div>
             <div className="flex items-start gap-2.5">
-              <span className="font-semibold text-teal-700">2.</span>
+              <span className="font-semibold text-teal-700 tabular-nums">2.</span>
               <span className="leading-relaxed">
                 Scroll down and tap <PlusSquare className="w-3.5 h-3.5 inline mx-1 text-teal-700" />{' '}
                 <strong>Add to Home Screen</strong>.

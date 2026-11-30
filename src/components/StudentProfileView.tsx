@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useDeferredValue } from 'react';
+import React, { useState, useMemo, useDeferredValue, useEffect } from 'react';
 import {
   Search,
   Printer,
@@ -13,6 +13,7 @@ import {
   UserCheck,
   Send,
   Pencil,
+  Table2,
 } from 'lucide-react';
 import {
   searchStudents,
@@ -24,14 +25,22 @@ import {
   parseStudentImportText,
   getAllClassSections,
   sanitizeClassSectionName,
+  formatStudentName,
   type StudentRecord,
   type VisitRecord,
   type MeasurementRecord,
   type HealthProfileRecord,
+  type MedicalReportRecord,
 } from '../utils/nurseLogic';
 import { getTodayLocalDateString, DEFAULT_STAFF_NAME } from '../utils/seedData';
 import { CustomSelect } from './CustomSelect';
 import { ModalDialog } from './ModalDialog';
+import {
+  StudentMedicalReportsSection,
+  type MedicalReportActionResult,
+} from './StudentMedicalReportsSection';
+import { SmartAutocompleteInput } from './SmartAutocomplete';
+import { FormattedClinicalText } from './FormattedClinicalText';
 
 interface StudentProfileViewProps {
   students: StudentRecord[];
@@ -42,7 +51,7 @@ interface StudentProfileViewProps {
   healthProfiles: HealthProfileRecord[];
   selectedStudentId: string | null;
   onSelectStudentId: (studentId: string | null) => void;
-  onStartVisitForStudent: (studentId: string) => void;
+  onStartVisitForStudent: (studentId: string, initialReason?: string) => void;
   onIssuePassForStudent?: (studentId: string) => void;
   onAddMeasurement: (input: {
     student_id: string;
@@ -75,9 +84,52 @@ interface StudentProfileViewProps {
     visits: VisitRecord[],
     dateRange?: { startDate?: string; endDate?: string }
   ) => void;
+  medicalReports?: MedicalReportRecord[];
+  canAccessMedicalReports?: boolean;
+  authToken?: string | null;
+  onCreateMedicalReport?: (
+    report: Partial<MedicalReportRecord>
+  ) => Promise<MedicalReportActionResult>;
+  onUpdateMedicalReport?: (
+    report: Partial<MedicalReportRecord>
+  ) => Promise<MedicalReportActionResult>;
+  onDeleteMedicalReport?: (reportId: string) => Promise<MedicalReportActionResult>;
+  onOpenBulkSheet?: (section?: string) => void;
 }
 
-type ProfileSectionTab = 'all' | 'visit-history' | 'overview' | 'medical-conditions' | 'height-weight';
+type ProfileSectionTab =
+  | 'all'
+  | 'visit-history'
+  | 'medical-conditions'
+  | 'height-weight'
+  | 'medical-reports';
+
+function formatBmiValue(heightCm?: number | null, weightKg?: number | null): string | null {
+  const h = Number(heightCm);
+  const w = Number(weightKg);
+  if (!Number.isFinite(h) || !Number.isFinite(w) || h <= 30 || w <= 2) return null;
+  const bmi = w / Math.pow(h / 100, 2);
+  return Number.isFinite(bmi) && bmi > 5 && bmi < 80 ? bmi.toFixed(1) : null;
+}
+
+function hasValidHeightWeight(m?: MeasurementRecord | null): boolean {
+  return Boolean(m && Number(m.height_cm) > 0 && Number(m.weight_kg) > 0);
+}
+
+function formatMeasurementVitalsLine(m?: MeasurementRecord | null): string {
+  if (!m) return 'Not recorded';
+  const parts: string[] = [];
+  if (hasValidHeightWeight(m)) {
+    const bmi = formatBmiValue(m.height_cm, m.weight_kg);
+    parts.push(`${m.height_cm} cm · ${m.weight_kg} kg${bmi ? ` · BMI ${bmi}` : ''}`);
+  }
+  if (m.temperature) parts.push(`Temp ${m.temperature}`);
+  if (typeof m.hb_g_dl === 'number' && Number.isFinite(m.hb_g_dl) && m.hb_g_dl > 0) {
+    parts.push(`HB ${m.hb_g_dl} g/dl`);
+  }
+  if (m.skin_problem) parts.push(`Skin: ${m.skin_problem}`);
+  return parts.length > 0 ? parts.join(' · ') : 'Not recorded';
+}
 
 export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
   students,
@@ -97,6 +149,13 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
   onBulkImportStudents,
   onPrintSingleVisit,
   onPrintStudentHistory,
+  medicalReports = [],
+  canAccessMedicalReports = false,
+  authToken,
+  onCreateMedicalReport,
+  onUpdateMedicalReport,
+  onDeleteMedicalReport,
+  onOpenBulkSheet,
 }) => {
   const [directorySearch, setDirectorySearch] = useState('');
   const [activeTab, setActiveTab] = useState<ProfileSectionTab>('all');
@@ -145,6 +204,7 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
   const [editStuSaving, setEditStuSaving] = useState(false);
 
   const [selectedSectionFilter, setSelectedSectionFilter] = useState<string>('All');
+  const [visibleDirectoryCount, setVisibleDirectoryCount] = useState<number>(50);
 
   const availableSections = useMemo(
     () => getAllClassSections(students, availableClasses),
@@ -152,6 +212,10 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
   );
 
   const deferredDirectorySearch = useDeferredValue(directorySearch);
+
+  useEffect(() => {
+    setVisibleDirectoryCount(50);
+  }, [deferredDirectorySearch, selectedSectionFilter]);
 
   const filteredDirectory = useMemo(() => {
     let list = searchStudents(students, deferredDirectorySearch);
@@ -247,6 +311,11 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
     if (!selectedStudent) return [];
     return healthProfiles.filter((h) => h.student_id === selectedStudent.student_id);
   }, [healthProfiles, selectedStudent]);
+
+  const studentMedicalReportsCount = useMemo(() => {
+    if (!selectedStudent || !canAccessMedicalReports) return 0;
+    return medicalReports.filter((r) => r.student_id === selectedStudent.student_id).length;
+  }, [medicalReports, selectedStudent, canAccessMedicalReports]);
 
   const handleCreateStudentSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -350,19 +419,28 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
   // ============================================================================
   if (selectedStudent) {
     const latestMeas = studentMeasurements[0] || null;
-    const showOverview = activeTab === 'all' || activeTab === 'overview';
+    const latestBmi = latestMeas ? formatBmiValue(latestMeas.height_cm, latestMeas.weight_kg) : null;
+    const activeStudentConditions = studentConditions.filter((c) => c.status !== 'Resolved');
+    const medicalReportsEnabled = Boolean(
+      canAccessMedicalReports &&
+        onCreateMedicalReport &&
+        onUpdateMedicalReport &&
+        onDeleteMedicalReport
+    );
     const showVisitHistory = activeTab === 'all' || activeTab === 'visit-history';
     const showConditions = activeTab === 'all' || activeTab === 'medical-conditions';
     const showMeasurements = activeTab === 'all' || activeTab === 'height-weight';
+    const showMedicalReports =
+      medicalReportsEnabled && (activeTab === 'all' || activeTab === 'medical-reports');
 
     return (
       <div className="max-w-5xl mx-auto space-y-4 sm:space-y-6">
-        {/* Top Action Bar (Preserved for desktop PC) */}
-        <div className="hidden sm:flex items-center justify-between gap-2">
+        {/* Top Action Bar (Sticky on desktop PC so Back & Log Visit remain accessible while scrolling) */}
+        <div className="hidden sm:flex sticky top-16 z-20 bg-[#FAFAFA]/95 backdrop-blur-md border-b border-zinc-200/70 py-2.5 -mx-4 px-4 sm:-mx-6 sm:px-6 items-center justify-between gap-2">
           <button
             type="button"
             onClick={() => onSelectStudentId(null)}
-            className="h-9 px-3 text-xs font-medium text-zinc-600 hover:text-zinc-900 bg-white border border-stone-200/80 rounded-xl flex items-center gap-1.5 transition-colors shadow-2xs shrink-0"
+            className="h-9 px-3 text-xs font-medium text-zinc-600 hover:text-zinc-950 bg-white border border-zinc-200/80 rounded-xl flex items-center gap-1.5 transition-colors shrink-0 cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
             <span>All Students</span>
@@ -373,7 +451,7 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
               <button
                 type="button"
                 onClick={() => openEditSelectedStudent(selectedStudent)}
-                className="h-9 px-3 text-xs font-medium text-zinc-700 bg-white border border-stone-200 rounded-xl hover:bg-stone-50 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                className="h-9 px-3 text-xs font-medium text-zinc-700 bg-white border border-zinc-200/90 rounded-xl hover:bg-zinc-50 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Pencil className="w-3.5 h-3.5" />
                 <span>Edit Student</span>
@@ -385,7 +463,7 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
                 const allVisits = getStudentVisitHistory(visits, selectedStudent.student_id);
                 onPrintStudentHistory(selectedStudent, allVisits);
               }}
-              className="h-9 px-3 text-xs font-medium text-zinc-700 bg-white border border-stone-200 rounded-xl hover:bg-stone-50 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              className="h-9 px-3 text-xs font-medium text-zinc-700 bg-white border border-zinc-200/90 rounded-xl hover:bg-zinc-50 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" />
               <span>Print Complete History</span>
@@ -394,7 +472,7 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
               <button
                 type="button"
                 onClick={() => onIssuePassForStudent(selectedStudent.student_id)}
-                className="h-9 px-3 text-xs font-semibold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-300 rounded-xl transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 shadow-2xs cursor-pointer"
+                className="h-9 px-3 text-xs font-semibold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-300 rounded-xl transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                 title="Issue infirmary visit pass (Principal / Vice Principal / Warden)"
               >
                 <Send className="w-3.5 h-3.5 text-amber-700" />
@@ -404,70 +482,106 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
             <button
               type="button"
               onClick={() => onStartVisitForStudent(selectedStudent.student_id)}
-              className="h-9 px-3.5 text-xs font-semibold text-white bg-zinc-900 rounded-xl hover:bg-zinc-800 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 shadow-xs"
+              className="h-9 px-3.5 text-xs font-semibold text-white bg-zinc-900 rounded-xl hover:bg-zinc-800 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>Log Visit for {selectedStudent.full_name.split(' ')[0]}</span>
+              <span>Log Visit for {(formatStudentName(selectedStudent.full_name) || selectedStudent.full_name).split(' ')[0]}</span>
             </button>
           </div>
         </div>
 
         {/* SECTION 1: STUDENT OVERVIEW BANNER */}
-        <div className="bg-white border border-stone-200/80 rounded-2xl p-4 sm:p-7 shadow-[0_4px_24px_rgb(0,0,0,0.02)] space-y-4">
+        <div className="bg-white border border-zinc-200/80 rounded-2xl p-4 sm:p-6 space-y-4">
           <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4 sm:gap-6">
             <div className="flex items-start gap-3.5">
-              <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-teal-50 border border-teal-200/60 text-teal-800 font-mono text-sm sm:text-base font-bold flex items-center justify-center shrink-0">
+              <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-zinc-100 text-zinc-700 tabular-nums text-sm sm:text-base font-semibold flex items-center justify-center shrink-0">
                 {selectedStudent.roll_number}
               </div>
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-zinc-500">
-                  <span className="font-semibold text-teal-700">{selectedStudent.section}</span>
+                  <span className="font-medium text-zinc-800">{selectedStudent.section}</span>
                   <span className="text-zinc-300" aria-hidden="true">·</span>
-                  <span className="font-mono">Roll #{selectedStudent.roll_number}</span>
+                  <span className="tabular-nums">Roll #{selectedStudent.roll_number}</span>
                   {selectedStudent.gr_number && (
                     <>
-                      <span className="text-zinc-300 hidden sm:inline" aria-hidden="true">·</span>
-                      <span className="font-mono text-zinc-500 hidden sm:inline">
-                        GR No: {selectedStudent.gr_number}
+                      <span className="text-zinc-300" aria-hidden="true">·</span>
+                      <span className="tabular-nums text-zinc-500">
+                        GR #{selectedStudent.gr_number}
                       </span>
                     </>
                   )}
+                  <span className="text-zinc-300" aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1 font-medium text-teal-700">
+                    <UserCheck className="w-3 h-3" />
+                    {selectedStudent.active_status}
+                  </span>
                 </div>
-                <h1 className="text-xl sm:text-3xl font-semibold text-zinc-900 font-display tracking-tight mt-0.5 leading-snug">
-                  {selectedStudent.full_name}
+                <h1 className="text-xl sm:text-2xl font-semibold text-zinc-950 font-display tracking-tight mt-0.5 leading-snug">
+                  {formatStudentName(selectedStudent.full_name) || selectedStudent.full_name}
                 </h1>
+                {activeStudentConditions.length > 0 && (
+                  <div className="mt-1.5 inline-flex flex-wrap items-center gap-1.5 px-2.5 py-1 bg-amber-50/90 border border-amber-200/90 rounded-lg text-xs text-amber-950">
+                    <HeartPulse className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                    <span className="font-semibold text-amber-900">Medical Alert:</span>
+                    <span>
+                      {activeStudentConditions.map((c) => c.condition_or_note).join(' · ')}
+                    </span>
+                  </div>
+                )}
               </div>
             </div>
 
             {/* Key Vital Summary Strip (3-col grid on mobile, inline flex on sm+) */}
-            <div className="grid grid-cols-3 sm:flex sm:flex-wrap items-center gap-2 sm:gap-6 text-xs bg-stone-50/90 border border-stone-200/70 rounded-xl px-3 sm:px-4 py-2.5 sm:py-3">
+            <div className="grid grid-cols-3 sm:flex sm:flex-wrap items-center gap-2 sm:gap-6 text-xs bg-zinc-50/80 border border-zinc-200/80 rounded-xl px-3 sm:px-4 py-2.5 sm:py-3">
               <div className="min-w-0">
-                <span className="block text-[10px] sm:text-[11px] text-zinc-400 truncate">Height / Weight</span>
-                <span className="font-mono text-[11px] sm:text-xs font-semibold text-zinc-900 mt-0.5 block">
+                <span className="block text-xs text-zinc-500 truncate">
+                  {hasValidHeightWeight(latestMeas)
+                    ? latestBmi
+                      ? 'Height / Weight / BMI'
+                      : 'Height / Weight'
+                    : 'Latest Vitals'}
+                </span>
+                <span className="tabular-nums text-xs font-semibold text-zinc-900 mt-0.5 block">
                   {latestMeas ? (
-                    <>
-                      <span className="sm:hidden">{`${latestMeas.height_cm}cm/${latestMeas.weight_kg}kg`}</span>
-                      <span className="hidden sm:inline">{`${latestMeas.height_cm} cm · ${latestMeas.weight_kg} kg`}</span>
-                    </>
+                    hasValidHeightWeight(latestMeas) ? (
+                      <>
+                        <span className="sm:hidden">
+                          {`${latestMeas.height_cm}cm/${latestMeas.weight_kg}kg${latestBmi ? ` (${latestBmi})` : ''}`}
+                        </span>
+                        <span className="hidden sm:inline">
+                          {`${latestMeas.height_cm} cm · ${latestMeas.weight_kg} kg${latestBmi ? ` · BMI ${latestBmi}` : ''}`}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="truncate block">
+                        {formatMeasurementVitalsLine(latestMeas)}
+                      </span>
+                    )
                   ) : (
                     'Not recorded'
                   )}
                 </span>
               </div>
-              <div className="h-7 w-px bg-stone-200 hidden sm:block" />
-              <div className="min-w-0 border-l sm:border-l-0 border-stone-200/80 pl-2 sm:pl-0">
-                <span className="block text-[10px] sm:text-[11px] text-zinc-400 truncate">Visits</span>
-                <span className="font-mono text-[11px] sm:text-xs font-semibold text-zinc-900 mt-0.5 block truncate">
+              <div className="h-7 w-px bg-zinc-200 hidden sm:block" />
+              <div className="min-w-0 border-l sm:border-l-0 border-zinc-200/80 pl-2 sm:pl-0">
+                <span className="block text-xs text-zinc-500 truncate">Visits</span>
+                <span className="tabular-nums text-xs font-semibold text-zinc-900 mt-0.5 block truncate">
                   {allStudentVisitsCount} {allStudentVisitsCount === 1 ? 'visit' : 'visits'}
                 </span>
               </div>
-              <div className="h-7 w-px bg-stone-200 hidden sm:block" />
-              <div className="min-w-0 border-l sm:border-l-0 border-stone-200/80 pl-2 sm:pl-0">
-                <span className="block text-[10px] sm:text-[11px] text-zinc-400 truncate">Health Profile</span>
-                <span className="text-[11px] sm:text-xs font-medium text-zinc-900 mt-0.5 block truncate">
-                  {studentConditions.length > 0
-                    ? `${studentConditions.length} note${studentConditions.length === 1 ? '' : 's'}`
-                    : 'No allergies'}
+              <div className="h-7 w-px bg-zinc-200 hidden sm:block" />
+              <div className="min-w-0 border-l sm:border-l-0 border-zinc-200/80 pl-2 sm:pl-0">
+                <span className="block text-xs text-zinc-500 truncate">Health Profile</span>
+                <span
+                  className={`text-xs font-medium mt-0.5 block truncate ${
+                    activeStudentConditions.length > 0 ? 'text-amber-800 font-semibold' : 'text-zinc-900'
+                  }`}
+                >
+                  {activeStudentConditions.length > 0
+                    ? `${activeStudentConditions.length} active note${activeStudentConditions.length === 1 ? '' : 's'}`
+                    : studentConditions.length > 0
+                      ? `${studentConditions.length} resolved`
+                      : 'No allergies'}
                 </span>
               </div>
             </div>
@@ -481,7 +595,7 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
                 const allVisits = getStudentVisitHistory(visits, selectedStudent.student_id);
                 onPrintStudentHistory(selectedStudent, allVisits);
               }}
-              className="w-full h-10 px-3 text-xs font-semibold text-zinc-700 bg-white border border-stone-200/90 rounded-xl active:bg-stone-50 flex items-center justify-center gap-1.5 shadow-2xs"
+              className="w-full h-10 px-3 text-xs font-semibold text-zinc-700 bg-white border border-zinc-200/90 rounded-xl active:bg-zinc-50 flex items-center justify-center gap-1.5"
             >
               <Printer className="w-3.5 h-3.5 text-zinc-500" />
               <span>Print Complete History &amp; Slip</span>
@@ -490,7 +604,7 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
               <button
                 type="button"
                 onClick={() => onIssuePassForStudent(selectedStudent.student_id)}
-                className="w-full h-10 px-3 text-xs font-semibold text-amber-900 bg-amber-50 active:bg-amber-100 border border-amber-300 rounded-xl flex items-center justify-center gap-1.5 shadow-2xs"
+                className="w-full h-10 px-3 text-xs font-semibold text-amber-900 bg-amber-50 active:bg-amber-100 border border-amber-300 rounded-xl flex items-center justify-center gap-1.5"
               >
                 <Send className="w-3.5 h-3.5 text-amber-700" />
                 <span>Issue Infirmary Pass</span>
@@ -498,98 +612,67 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
             )}
           </div>
 
-          {/* Section Filter Tabs (Single-line horizontal scroller on mobile) */}
-          <div
-            role="tablist"
-            aria-label="Student profile sections"
-            className="flex items-center gap-1.5 pt-4 mt-4 border-t border-stone-100 overflow-x-auto no-scrollbar pb-1 -mx-1 px-1"
-          >
-            {(
-              [
-                { id: 'all', label: 'Complete Profile' },
-                { id: 'visit-history', label: `Visit History (${allStudentVisitsCount})` },
-                { id: 'overview', label: 'Overview' },
-                { id: 'medical-conditions', label: `Medical Conditions (${studentConditions.length})` },
-                { id: 'height-weight', label: `Height & Weight (${studentMeasurements.length})` },
-              ] as const
-            ).map((tab) => {
-              const active = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  role="tab"
-                  aria-selected={active}
-                  type="button"
-                  onClick={() => setActiveTab(tab.id)}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                    active
-                      ? 'bg-zinc-900 text-white'
-                      : 'text-zinc-500 hover:text-zinc-900 hover:bg-stone-100'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
+          {/* Section Filter Tabs (Clean underline tabs) */}
+          <div className="-mx-4 sm:-mx-6 px-4 sm:px-6 pt-2 mt-2 border-t border-zinc-100 overflow-x-auto no-scrollbar">
+            <div
+              role="tablist"
+              aria-label="Student profile sections"
+              className="flex items-center gap-1"
+            >
+              {(
+                [
+                  { id: 'all', label: 'Complete Profile' },
+                  { id: 'visit-history', label: `Visit History (${allStudentVisitsCount})` },
+                  { id: 'medical-conditions', label: `Health Notes (${studentConditions.length})` },
+                  { id: 'height-weight', label: `Growth & Vitals (${studentMeasurements.length})` },
+                  ...(medicalReportsEnabled
+                    ? [
+                        {
+                          id: 'medical-reports' as const,
+                          label: `Medical Reports (${studentMedicalReportsCount})`,
+                        },
+                      ]
+                    : []),
+                ] as const
+              ).map((tab) => {
+                const active = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    role="tab"
+                    aria-selected={active}
+                    type="button"
+                    onClick={() => setActiveTab(tab.id)}
+                    className={`h-9 px-3 text-xs border-b-2 transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
+                      active
+                        ? 'border-zinc-950 text-zinc-950 font-semibold'
+                        : 'border-transparent font-medium text-zinc-500 hover:text-zinc-900'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
-
-          {/* Dedicated Overview details when Overview tab is explicitly selected */}
-          {activeTab === 'overview' && showOverview && (
-            <dl className="grid grid-cols-1 sm:grid-cols-3 gap-4 sm:gap-6 text-xs pt-5 mt-4 border-t border-stone-100">
-              <div>
-                <dt className="text-zinc-400">Student Name</dt>
-                <dd className="text-sm font-semibold text-zinc-900 mt-1">{selectedStudent.full_name}</dd>
-              </div>
-              <div>
-                <dt className="text-zinc-400">Section &amp; Roll Number</dt>
-                <dd className="text-sm font-mono font-medium text-zinc-900 mt-1">
-                  {selectedStudent.section} · Roll {selectedStudent.roll_number}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-zinc-400">GR Number</dt>
-                <dd className="text-sm font-mono text-zinc-600 mt-1">
-                  {selectedStudent.gr_number || 'Not uploaded'}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-zinc-400">Latest Height &amp; Weight</dt>
-                <dd className="text-sm font-mono text-zinc-900 mt-1">
-                  {latestMeas
-                    ? `${latestMeas.height_cm} cm · ${latestMeas.weight_kg} kg (${latestMeas.measurement_date})`
-                    : 'Not recorded'}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-zinc-400">Total Infirmary Visits</dt>
-                <dd className="text-sm font-mono font-semibold text-zinc-900 mt-1">
-                  {allStudentVisitsCount}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-zinc-400">Enrollment Status</dt>
-                <dd className="text-sm font-medium text-teal-700 mt-1 flex items-center gap-1">
-                  <UserCheck className="w-3.5 h-3.5" />
-                  {selectedStudent.active_status}
-                </dd>
-              </div>
-            </dl>
-          )}
         </div>
 
         {/* UNIFIED 2-COLUMN WORKSPACE: VISIT HISTORY + HEALTH & GROWTH SIDEBAR */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 items-start">
+        <div
+          key={activeTab}
+          className="panel-enter grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 items-start"
+        >
           {/* LEFT / MAIN COLUMN: VISIT HISTORY */}
           {showVisitHistory && (
             <div
               className={`${
                 activeTab === 'all' ? 'lg:col-span-7' : 'lg:col-span-12'
-              } bg-white border border-stone-200/80 rounded-2xl p-4 sm:p-6 shadow-[0_4px_24px_rgb(0,0,0,0.02)] space-y-4 sm:space-y-5`}
+              } bg-white border border-zinc-200/80 rounded-2xl p-4 sm:p-6 space-y-4 sm:space-y-5`}
             >
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 border-b border-stone-100">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 border-b border-zinc-100">
                 <div className="flex items-center gap-2">
                   <Clock className="w-4 h-4 text-teal-700" />
-                  <h2 className="text-base font-semibold text-zinc-900 font-display">
+                  <h2 className="text-base font-semibold text-zinc-950 font-display">
                     Visit History ({studentVisits.length})
                   </h2>
                 </div>
@@ -602,7 +685,7 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
                     aria-label="Filter from date"
                     value={startDate}
                     onChange={(e) => setStartDate(e.target.value)}
-                    className="h-8 px-2 text-xs font-mono bg-stone-50 border border-stone-200 rounded-lg flex-1 sm:flex-initial min-w-[118px]"
+                    className="h-9 px-2.5 text-xs tabular-nums bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900 flex-1 sm:flex-initial min-w-[118px]"
                   />
                   <span className="text-zinc-400">to</span>
                   <input
@@ -611,7 +694,7 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
                     aria-label="Filter to date"
                     value={endDate}
                     onChange={(e) => setEndDate(e.target.value)}
-                    className="h-8 px-2 text-xs font-mono bg-stone-50 border border-stone-200 rounded-lg flex-1 sm:flex-initial min-w-[118px]"
+                    className="h-9 px-2.5 text-xs tabular-nums bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900 flex-1 sm:flex-initial min-w-[118px]"
                   />
                   {(startDate || endDate) && (
                     <>
@@ -633,7 +716,7 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
                             endDate: endDate || undefined,
                           })
                         }
-                        className="px-2.5 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 rounded-lg flex items-center gap-1 whitespace-nowrap shrink-0"
+                        className="px-2.5 py-1.5 text-xs font-medium text-zinc-700 bg-white border border-zinc-200/90 hover:bg-zinc-50 rounded-lg flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
                       >
                         <Printer className="w-3 h-3" />
                         Print Range
@@ -646,19 +729,19 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
               {studentVisits.length === 0 ? (
                 <div className="py-10 text-center space-y-2">
                   <p className="text-xs text-zinc-500">
-                    No infirmary visits recorded for {selectedStudent.full_name} in this period.
+                    No infirmary visits recorded for {formatStudentName(selectedStudent.full_name) || selectedStudent.full_name} in this period.
                   </p>
                   <button
                     type="button"
                     onClick={() => onStartVisitForStudent(selectedStudent.student_id)}
-                    className="px-3.5 py-2 text-xs font-semibold text-teal-800 bg-teal-50 hover:bg-teal-100 rounded-xl inline-flex items-center gap-1.5"
+                    className="px-3.5 py-2 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     Log First Visit
                   </button>
                 </div>
               ) : (
-                <div className="divide-y divide-stone-100">
+                <div className="divide-y divide-zinc-100">
                   {studentVisits.map((visit) => (
                     <div
                       key={visit.visit_id}
@@ -671,36 +754,52 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
                           setInspectedVisit(visit);
                         }
                       }}
-                      className="group py-3.5 px-2 -mx-2 rounded-xl flex items-start justify-between gap-3 hover:bg-stone-50/80 active:bg-stone-100/60 transition-colors cursor-pointer select-none"
+                      className="group py-3.5 px-2 -mx-2 rounded-xl flex items-start justify-between gap-3 hover:bg-zinc-50/80 active:bg-zinc-100/60 transition-colors cursor-pointer select-none"
                     >
                       <div className="space-y-1 min-w-0 flex-1">
-                        <div className="flex items-center gap-2 text-xs">
-                          <span className="font-mono font-medium text-zinc-700">
+                        <div className="flex items-center gap-2 text-xs tabular-nums">
+                          <span className="font-medium text-zinc-700">
                             {extractDatePart(visit.visit_datetime)}
                           </span>
-                          <span className="font-mono text-zinc-400">
+                          <span className="text-zinc-400">
                             {formatTimeFromDatetime(visit.visit_datetime)}
                           </span>
                         </div>
                         <p className="text-sm font-semibold text-zinc-900 group-hover:text-teal-700 transition-colors leading-snug">
-                          {visit.reason}
+                          <FormattedClinicalText text={visit.reason} />
                         </p>
                         <p className="text-xs text-zinc-600 leading-relaxed">
-                          {visit.action_taken}
+                          <FormattedClinicalText text={visit.action_taken} />
                         </p>
                         <p className="text-xs text-zinc-500">
-                          Medicine: <span className="text-zinc-700 font-medium">{formatMedicineDisplay(visit)}</span>
+                          Medicine:{' '}
+                          <span className="text-zinc-700 font-medium">
+                            <FormattedClinicalText text={formatMedicineDisplay(visit)} />
+                          </span>
                         </p>
                       </div>
 
                       <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
+                          data-testid="profile-repeat-visit-btn"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onStartVisitForStudent(selectedStudent.student_id, visit.reason);
+                          }}
+                          title="Log a repeat/follow-up visit pre-filled with this symptom"
+                          className="px-2.5 py-1.5 text-xs font-medium text-teal-800 hover:text-teal-950 border border-teal-200/90 bg-teal-50/80 hover:bg-teal-100/80 rounded-lg transition-colors flex items-center gap-1 cursor-pointer"
+                        >
+                          <Plus className="w-3 h-3" />
+                          Repeat
+                        </button>
+                        <button
+                          type="button"
                           onClick={(e) => {
                             e.stopPropagation();
                             onPrintSingleVisit(selectedStudent, visit);
                           }}
-                          className="px-2.5 py-1.5 text-xs font-medium text-zinc-600 hover:text-zinc-900 border border-stone-200/80 bg-white hover:bg-stone-100 rounded-lg transition-colors flex items-center gap-1"
+                          className="px-2.5 py-1.5 text-xs font-medium text-zinc-600 hover:text-zinc-900 border border-zinc-200/80 bg-white hover:bg-zinc-100 rounded-lg transition-colors flex items-center gap-1 cursor-pointer"
                         >
                           <Printer className="w-3 h-3" />
                           Slip
@@ -713,8 +812,8 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
             </div>
           )}
 
-          {/* RIGHT SIDEBAR COLUMN: MEDICAL CONDITIONS + HEIGHT & WEIGHT */}
-          {(showConditions || showMeasurements) && (
+          {/* RIGHT SIDEBAR COLUMN: MEDICAL CONDITIONS + HEIGHT & WEIGHT + MEDICAL REPORTS */}
+          {(showConditions || showMeasurements || showMedicalReports) && (
             <div
               className={`${
                 activeTab === 'all' ? 'lg:col-span-5' : 'lg:col-span-12'
@@ -722,20 +821,20 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
             >
               {/* SECTION 3: MEDICAL CONDITIONS & ALLERGIES */}
               {showConditions && (
-                <div className="bg-white border border-stone-200/80 rounded-2xl p-5 sm:p-6 shadow-[0_4px_24px_rgb(0,0,0,0.02)] space-y-4">
-                  <div className="flex items-center justify-between gap-2 pb-3 border-b border-stone-100">
+                <div className="bg-white border border-zinc-200/80 rounded-2xl p-5 sm:p-6 space-y-4">
+                  <div className="flex items-center justify-between gap-2 pb-3 border-b border-zinc-100">
                     <div className="flex items-center gap-2">
                       <HeartPulse className="w-4 h-4 text-teal-700" />
-                      <h2 className="text-base font-semibold text-zinc-900 font-display">
+                      <h2 className="text-base font-semibold text-zinc-950 font-display">
                         Medical Conditions
                       </h2>
                     </div>
                     <button
                       type="button"
                       onClick={() => setShowConditionForm((v) => !v)}
-                      className="text-xs font-medium text-teal-700 hover:text-teal-800 flex items-center gap-1"
+                      className="text-xs font-medium text-teal-700 hover:text-teal-800 flex items-center gap-1 cursor-pointer"
                     >
-                      <Plus className="w-3.5 h-3.5" />
+                      {showConditionForm ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
                       {showConditionForm ? 'Cancel' : 'Add Note'}
                     </button>
                   </div>
@@ -745,11 +844,11 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
                       No pre-existing medical conditions or allergies recorded.
                     </p>
                   ) : (
-                    <div className="divide-y divide-stone-100">
+                    <div className="divide-y divide-zinc-100">
                       {studentConditions.map((item) => (
                         <div key={item.health_record_id} className="py-2.5 first:pt-0 last:pb-0 space-y-1 text-xs">
                           <p className="font-medium text-zinc-900">{item.condition_or_note}</p>
-                          <p className="text-[11px] text-zinc-400 font-mono">
+                          <p className="text-xs text-zinc-400 tabular-nums">
                             {item.status} · Reviewed {item.last_reviewed}
                           </p>
                         </div>
@@ -758,17 +857,17 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
                   )}
 
                   {(showConditionForm || activeTab === 'medical-conditions') && (
-                    <form onSubmit={handleSaveCondition} className="p-3.5 bg-stone-50 rounded-xl space-y-2.5 border border-stone-200/60">
+                    <form onSubmit={handleSaveCondition} className="p-3.5 bg-zinc-50 rounded-xl space-y-2.5 border border-zinc-200/70">
                       <label htmlFor="condition-note-input" className="block text-xs font-semibold text-zinc-700">
                         Add Condition, Allergy, or Care Note
                       </label>
-                      <input
+                      <SmartAutocompleteInput
                         id="condition-note-input"
-                        type="text"
+                        domain="health_condition"
                         value={conditionInput}
-                        onChange={(e) => setConditionInput(e.target.value)}
+                        onValueChange={setConditionInput}
                         placeholder="e.g. Mild dust allergy; parent authorized Cetirizine"
-                        className="w-full h-9 px-3 text-xs bg-white border border-stone-200 rounded-lg focus:outline-none focus:border-zinc-900"
+                        className="w-full h-10 px-3 text-sm bg-white border border-zinc-200/90 rounded-xl focus:outline-none focus:border-zinc-900"
                       />
                       <div className="flex items-center gap-2">
                         <CustomSelect
@@ -788,7 +887,7 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
                         />
                         <button
                           type="submit"
-                          className="px-3.5 h-8 text-xs font-semibold text-white bg-zinc-900 rounded-lg hover:bg-zinc-800 whitespace-nowrap"
+                          className="px-3.5 h-9 text-xs font-semibold text-white bg-zinc-900 rounded-xl hover:bg-zinc-800 whitespace-nowrap cursor-pointer"
                         >
                           Save Note
                         </button>
@@ -800,20 +899,20 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
 
               {/* SECTION 4: HEIGHT & WEIGHT LOG */}
               {showMeasurements && (
-                <div className="bg-white border border-stone-200/80 rounded-2xl p-5 sm:p-6 shadow-[0_4px_24px_rgb(0,0,0,0.02)] space-y-4">
-                  <div className="flex items-center justify-between gap-2 pb-3 border-b border-stone-100">
+                <div className="bg-white border border-zinc-200/80 rounded-2xl p-5 sm:p-6 space-y-4">
+                  <div className="flex items-center justify-between gap-2 pb-3 border-b border-zinc-100">
                     <div className="flex items-center gap-2">
                       <Ruler className="w-4 h-4 text-teal-700" />
-                      <h2 className="text-base font-semibold text-zinc-900 font-display">
+                      <h2 className="text-base font-semibold text-zinc-950 font-display">
                         Height &amp; Weight
                       </h2>
                     </div>
                     <button
                       type="button"
                       onClick={() => setShowMeasForm((v) => !v)}
-                      className="text-xs font-medium text-teal-700 hover:text-teal-800 flex items-center gap-1"
+                      className="text-xs font-medium text-teal-700 hover:text-teal-800 flex items-center gap-1 cursor-pointer"
                     >
-                      <Plus className="w-3.5 h-3.5" />
+                      {showMeasForm ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
                       {showMeasForm ? 'Cancel' : 'Add Entry'}
                     </button>
                   </div>
@@ -823,34 +922,62 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
                       No height or weight measurements recorded yet.
                     </p>
                   ) : (
-                    <div className="divide-y divide-stone-100">
-                      {studentMeasurements.map((m, idx) => (
-                        <div key={m.measurement_id} className="py-2.5 first:pt-0 last:pb-0 space-y-1 text-xs">
-                          <div className="flex items-center justify-between gap-2 font-mono">
-                            <span className="text-zinc-900 font-semibold">
-                              {m.height_cm} cm · {m.weight_kg} kg
-                            </span>
-                            <span className="text-zinc-400">{m.measurement_date}</span>
+                    <div className="divide-y divide-zinc-100">
+                      {studentMeasurements.map((m, idx) => {
+                        const rowBmi = formatBmiValue(m.height_cm, m.weight_kg);
+                        const hasHw = hasValidHeightWeight(m);
+                        const hasVitals =
+                          Boolean(m.temperature) ||
+                          (typeof m.hb_g_dl === 'number' && m.hb_g_dl > 0) ||
+                          Boolean(m.skin_problem);
+                        return (
+                          <div key={m.measurement_id} className="py-2.5 first:pt-0 last:pb-0 space-y-1 text-xs">
+                            <div className="flex items-center justify-between gap-2 tabular-nums">
+                              <span className="text-zinc-900 font-semibold">
+                                {hasHw ? (
+                                  <>
+                                    {m.height_cm} cm · {m.weight_kg} kg
+                                    {rowBmi && (
+                                      <span className="text-zinc-500 font-medium"> · BMI {rowBmi}</span>
+                                    )}
+                                  </>
+                                ) : (
+                                  <span>Vitals Checkup</span>
+                                )}
+                              </span>
+                              <span className="text-zinc-400">{m.measurement_date}</span>
+                            </div>
+                            {hasVitals && (
+                              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-zinc-600 tabular-nums">
+                                {m.temperature && <span>Temp: <strong className="font-medium text-zinc-800">{m.temperature}</strong></span>}
+                                {typeof m.hb_g_dl === 'number' && m.hb_g_dl > 0 && (
+                                  <span>HB: <strong className="font-medium text-zinc-800">{m.hb_g_dl} g/dl</strong></span>
+                                )}
+                                {m.skin_problem && (
+                                  <span>Skin: <strong className="font-medium text-zinc-800">{m.skin_problem}</strong></span>
+                                )}
+                              </div>
+                            )}
+                            {(m.notes || idx === 0) && (
+                              <p className="text-xs text-zinc-500">
+                                {m.notes || 'Latest recorded checkup'}
+                              </p>
+                            )}
                           </div>
-                          {(m.notes || idx === 0) && (
-                            <p className="text-[11px] text-zinc-500">
-                              {m.notes || 'Latest recorded measurement'}
-                            </p>
-                          )}
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
 
                   {(showMeasForm || activeTab === 'height-weight') && (
-                    <form onSubmit={handleSaveMeasurement} className="p-3.5 bg-stone-50 rounded-xl space-y-3 border border-stone-200/60">
+                    <form onSubmit={handleSaveMeasurement} className="p-3.5 bg-zinc-50 rounded-xl space-y-3 border border-zinc-200/70">
                       <p className="text-xs font-semibold text-zinc-700">
                         Add Dated Measurement
                       </p>
                       {measError && <p className="text-xs text-red-600">{measError}</p>}
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                         <div>
-                          <label htmlFor="meas-date" className="block text-[11px] text-zinc-500 mb-1">
+                          <label htmlFor="meas-date" className="block text-xs text-zinc-500 mb-1">
                             Date *
                           </label>
                           <input
@@ -858,11 +985,11 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
                             type="date"
                             value={measDate}
                             onChange={(e) => setMeasDate(e.target.value)}
-                            className="w-full h-8 px-2 text-xs font-mono bg-white border border-stone-200 rounded-lg"
+                            className="w-full h-9 px-2.5 text-xs tabular-nums bg-white border border-zinc-200/90 rounded-xl focus:outline-none focus:border-zinc-900"
                           />
                         </div>
                         <div>
-                          <label htmlFor="meas-height" className="block text-[11px] text-zinc-500 mb-1">
+                          <label htmlFor="meas-height" className="block text-xs text-zinc-500 mb-1">
                             Height (cm) *
                           </label>
                           <input
@@ -872,11 +999,11 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
                             value={heightCm}
                             onChange={(e) => setHeightCm(e.target.value)}
                             placeholder="144.5"
-                            className="w-full h-8 px-2.5 text-xs font-mono bg-white border border-stone-200 rounded-lg"
+                            className="w-full h-9 px-2.5 text-xs tabular-nums bg-white border border-zinc-200/90 rounded-xl focus:outline-none focus:border-zinc-900"
                           />
                         </div>
                         <div>
-                          <label htmlFor="meas-weight" className="block text-[11px] text-zinc-500 mb-1">
+                          <label htmlFor="meas-weight" className="block text-xs text-zinc-500 mb-1">
                             Weight (kg) *
                           </label>
                           <input
@@ -886,13 +1013,13 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
                             value={weightKg}
                             onChange={(e) => setWeightKg(e.target.value)}
                             placeholder="36.0"
-                            className="w-full h-8 px-2.5 text-xs font-mono bg-white border border-stone-200 rounded-lg"
+                            className="w-full h-9 px-2.5 text-xs tabular-nums bg-white border border-zinc-200/90 rounded-xl focus:outline-none focus:border-zinc-900"
                           />
                         </div>
                       </div>
                       <button
                         type="submit"
-                        className="w-full h-8 px-4 text-xs font-semibold text-white bg-zinc-900 rounded-lg hover:bg-zinc-800 whitespace-nowrap"
+                        className="w-full h-9 px-4 text-xs font-semibold text-white bg-zinc-900 rounded-xl hover:bg-zinc-800 whitespace-nowrap cursor-pointer"
                       >
                         Save Entry
                       </button>
@@ -900,6 +1027,22 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
                   )}
                 </div>
               )}
+
+              {/* SECTION 5: STUDENT MEDICAL REPORTS (NURSE & ADMIN ONLY) */}
+              {showMedicalReports &&
+                onCreateMedicalReport &&
+                onUpdateMedicalReport &&
+                onDeleteMedicalReport && (
+                  <StudentMedicalReportsSection
+                    student={selectedStudent}
+                    reports={medicalReports}
+                    expanded={activeTab === 'medical-reports'}
+                    authToken={authToken}
+                    onCreateMedicalReport={onCreateMedicalReport}
+                    onUpdateMedicalReport={onUpdateMedicalReport}
+                    onDeleteMedicalReport={onDeleteMedicalReport}
+                  />
+                )}
             </div>
           )}
         </div>
@@ -923,7 +1066,7 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setInspectedVisit(null)}
-                  className="h-9 px-3.5 text-xs font-medium text-zinc-600 bg-white border border-stone-200/90 hover:bg-stone-100 rounded-xl transition-colors cursor-pointer"
+                  className="h-9 px-3.5 text-xs font-medium text-zinc-600 bg-white border border-zinc-200/90 hover:bg-zinc-100 rounded-xl transition-colors cursor-pointer"
                 >
                   Close
                 </button>
@@ -934,7 +1077,7 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
                     setInspectedVisit(null);
                     onPrintSingleVisit(selectedStudent, v);
                   }}
-                  className="h-9 px-4 text-xs font-semibold text-white bg-zinc-900 rounded-xl hover:bg-zinc-800 flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+                  className="h-9 px-4 text-xs font-semibold text-white bg-zinc-900 rounded-xl hover:bg-zinc-800 flex items-center gap-1.5 transition-colors cursor-pointer"
                 >
                   <Printer className="w-3.5 h-3.5" />
                   Print Slip
@@ -944,27 +1087,41 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
           }
         >
           {inspectedVisit && (
-            <dl className="divide-y divide-stone-100 text-xs">
+            <dl className="divide-y divide-zinc-100 text-xs">
               <div className="pb-3">
-                <dt className="text-[11px] font-medium text-zinc-400">Reason for Visit</dt>
-                <dd className="font-semibold text-sm text-zinc-900 mt-1">{inspectedVisit.reason}</dd>
+                <dt className="text-xs font-medium text-zinc-500">Reason for Visit</dt>
+                <dd className="font-semibold text-sm text-zinc-900 mt-1">
+                  <FormattedClinicalText text={inspectedVisit.reason} />
+                </dd>
               </div>
               <div className="py-3">
-                <dt className="text-[11px] font-medium text-zinc-400">Observations</dt>
-                <dd className="text-zinc-800 mt-1 leading-relaxed">{inspectedVisit.observations || 'None recorded'}</dd>
+                <dt className="text-xs font-medium text-zinc-500">Observations</dt>
+                <dd className="text-zinc-800 mt-1 leading-relaxed">
+                  {inspectedVisit.observations ? (
+                    <FormattedClinicalText text={inspectedVisit.observations} />
+                  ) : (
+                    'None recorded'
+                  )}
+                </dd>
               </div>
               <div className="py-3">
-                <dt className="text-[11px] font-medium text-zinc-400">Action Taken</dt>
-                <dd className="text-zinc-800 mt-1 leading-relaxed">{inspectedVisit.action_taken}</dd>
+                <dt className="text-xs font-medium text-zinc-500">Action Taken</dt>
+                <dd className="text-zinc-800 mt-1 leading-relaxed">
+                  <FormattedClinicalText text={inspectedVisit.action_taken} />
+                </dd>
               </div>
               <div className="py-3">
-                <dt className="text-[11px] font-medium text-zinc-400">Medicine</dt>
-                <dd className="font-medium text-zinc-900 mt-1">{formatMedicineDisplay(inspectedVisit)}</dd>
+                <dt className="text-xs font-medium text-zinc-500">Medicine</dt>
+                <dd className="font-medium text-zinc-900 mt-1">
+                  <FormattedClinicalText text={formatMedicineDisplay(inspectedVisit)} />
+                </dd>
               </div>
               {inspectedVisit.notes && (
                 <div className="pt-3">
-                  <dt className="text-[11px] font-medium text-zinc-400">Notes</dt>
-                  <dd className="text-zinc-800 mt-1 leading-relaxed">{inspectedVisit.notes}</dd>
+                  <dt className="text-xs font-medium text-zinc-500">Notes</dt>
+                  <dd className="text-zinc-800 mt-1 leading-relaxed">
+                    <FormattedClinicalText text={inspectedVisit.notes} />
+                  </dd>
                 </div>
               )}
             </dl>
@@ -989,7 +1146,7 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
               <button
                 type="button"
                 onClick={() => setShowEditStudentModal(false)}
-                className="h-9 px-3.5 text-xs font-medium text-zinc-600 bg-white border border-stone-200/90 hover:bg-stone-100 rounded-xl transition-colors cursor-pointer"
+                className="h-9 px-3.5 text-xs font-medium text-zinc-600 bg-white border border-zinc-200/90 hover:bg-zinc-100 rounded-xl transition-colors cursor-pointer"
               >
                 Cancel
               </button>
@@ -997,7 +1154,7 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
                 type="submit"
                 form="profile-edit-student-form"
                 disabled={editStuSaving}
-                className="h-9 px-4 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 rounded-xl disabled:opacity-60 shadow-xs transition-colors cursor-pointer"
+                className="h-9 px-4 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 rounded-xl disabled:opacity-60 transition-colors cursor-pointer"
               >
                 {editStuSaving ? 'Saving...' : 'Save Changes'}
               </button>
@@ -1018,7 +1175,7 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
                 type="text"
                 value={editStuName}
                 onChange={(e) => setEditStuName(e.target.value)}
-                className="w-full h-10 px-3 text-sm bg-stone-50/80 border border-stone-200 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900 transition-colors"
+                className="w-full h-10 px-3 text-sm bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900 transition-colors"
               />
             </div>
             <div className="grid grid-cols-2 gap-3">
@@ -1050,7 +1207,7 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
                   type="text"
                   value={editStuRoll}
                   onChange={(e) => setEditStuRoll(e.target.value)}
-                  className="w-full h-10 px-3 text-sm font-mono bg-stone-50/80 border border-stone-200 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900 transition-colors"
+                  className="w-full h-10 px-3 text-sm tabular-nums bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900 transition-colors"
                 />
               </div>
             </div>
@@ -1064,7 +1221,7 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
                 value={editStuGrNumber}
                 onChange={(e) => setEditStuGrNumber(e.target.value)}
                 placeholder="Optional — enter or upload later"
-                className="w-full h-10 px-3 text-sm font-mono bg-stone-50/80 border border-stone-200 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900 transition-colors"
+                className="w-full h-10 px-3 text-sm tabular-nums bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900 transition-colors"
               />
             </div>
             <div>
@@ -1094,25 +1251,39 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
   // DIRECTORY VIEW (ALL CLASS SECTIONS)
   // ============================================================================
   return (
-    <div className="max-w-4xl mx-auto space-y-5 sm:space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
-        <div>
+    <div className="max-w-4xl mx-auto space-y-4">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-baseline gap-2.5">
           <h1 className="text-xl sm:text-2xl font-semibold text-zinc-950 font-display tracking-tight">
-            Student Directory ({students.length})
+            Students
           </h1>
-          <p className="text-xs text-zinc-500 mt-1">
-            Select any student to view their health profile or record an infirmary visit.
-          </p>
+          <span className="text-xs text-zinc-500 tabular-nums">
+            {students.length} enrolled · {availableSections.length} classes
+          </span>
         </div>
 
-        <div className="grid grid-cols-2 sm:flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onOpenBulkSheet && (
+            <button
+              type="button"
+              onClick={() =>
+                onOpenBulkSheet(
+                  selectedSectionFilter === 'All' ? undefined : selectedSectionFilter
+                )
+              }
+              className="h-9 px-3.5 text-xs font-medium text-zinc-700 bg-white border border-zinc-200/90 rounded-xl hover:bg-zinc-50 transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <HeartPulse className="w-3.5 h-3.5 text-zinc-500" />
+              <span>Vitals</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {
               setShowBulkImportModal((v) => !v);
               setShowAddStudentForm(false);
             }}
-            className="h-9 px-3.5 text-xs font-medium text-zinc-700 bg-white border border-zinc-200/90 rounded-xl hover:bg-zinc-50 transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+            className="h-9 px-3.5 text-xs font-medium text-zinc-700 bg-white border border-zinc-200/90 rounded-xl hover:bg-zinc-50 transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Upload className="w-3.5 h-3.5" />
             <span>Import List</span>
@@ -1123,7 +1294,7 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
               setShowAddStudentForm((v) => !v);
               setShowBulkImportModal(false);
             }}
-            className="h-9 px-3.5 text-xs font-semibold text-white bg-zinc-900 rounded-xl hover:bg-zinc-800 transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+            className="h-9 px-3.5 text-xs font-semibold text-white bg-zinc-900 rounded-xl hover:bg-zinc-800 transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>Add Student</span>
@@ -1132,15 +1303,15 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
       </div>
 
       {importFeedback && (
-        <div className="p-3.5 bg-teal-50/80 border border-teal-200 rounded-xl flex items-center justify-between text-xs text-teal-900">
+        <div className="px-4 py-3 bg-white border border-zinc-200/90 rounded-xl flex items-center justify-between text-xs text-zinc-800">
           <span className="flex items-center gap-2">
-            <Check className="w-4 h-4 text-teal-700" />
+            <Check className="w-4 h-4 text-emerald-600" />
             {importFeedback}
           </span>
           <button
             type="button"
             onClick={() => setImportFeedback(null)}
-            className="text-teal-700 font-semibold"
+            className="text-zinc-500 hover:text-zinc-900 font-medium cursor-pointer"
           >
             Dismiss
           </button>
@@ -1169,13 +1340,16 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
               <label htmlFor="bulk-section-input" className="block text-xs text-zinc-600 mb-1">
                 Class / Section Name
               </label>
-              <input
+              <CustomSelect
                 id="bulk-section-input"
-                type="text"
-                list="school-classes-datalist"
+                ariaLabel="Class or section name"
                 value={bulkSection}
-                onChange={(e) => setBulkSection(e.target.value)}
-                className="w-full h-9 px-3 text-xs bg-zinc-50 border border-zinc-200 rounded-lg"
+                onChange={(val) => setBulkSection(val)}
+                options={Array.from(new Set([...(bulkSection ? [bulkSection] : []), ...availableSections])).map((sec) => ({
+                  value: sec,
+                  label: sec,
+                }))}
+                className="w-full h-9 text-xs bg-zinc-50 border-zinc-200 rounded-lg"
               />
             </div>
             <div className="flex items-end pb-1.5">
@@ -1199,7 +1373,7 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
               value={bulkRawText}
               onChange={(e) => setBulkRawText(e.target.value)}
               placeholder={`01 Aarav Sharma\n02 Diya Patel\n03 Rohan Deshmukh`}
-              className="w-full p-3 text-xs font-mono bg-zinc-50 border border-zinc-200 rounded-xl focus:bg-white focus:outline-none"
+              className="w-full p-3 text-xs tabular-nums bg-zinc-50 border border-zinc-200 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900"
             />
           </div>
           <div className="flex items-center justify-between">
@@ -1242,17 +1416,19 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
               value={newStudentName}
               onChange={(e) => setNewStudentName(e.target.value)}
               placeholder="Student Full Name *"
-              className="sm:col-span-2 h-9 px-3 text-xs bg-zinc-50 border border-zinc-200 rounded-lg"
+              className="sm:col-span-2 h-10 px-3 text-sm bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900"
             />
-            <input
+            <CustomSelect
               id="dir-student-section"
-              type="text"
-              list="school-classes-datalist"
-              aria-label="Section"
+              ariaLabel="Section"
               value={newStudentSection}
-              onChange={(e) => setNewStudentSection(e.target.value)}
+              onChange={(val) => setNewStudentSection(val)}
               placeholder="Class (e.g. Sparkle)"
-              className="h-9 px-3 text-xs bg-zinc-50 border border-zinc-200 rounded-lg"
+              options={Array.from(new Set([...(newStudentSection ? [newStudentSection] : []), ...availableSections])).map((sec) => ({
+                value: sec,
+                label: sec,
+              }))}
+              className="w-full h-10 text-sm bg-zinc-50/70 border-zinc-200/90 rounded-xl"
             />
             <input
               id="dir-student-gr"
@@ -1261,7 +1437,7 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
               value={newStudentGrNumber}
               onChange={(e) => setNewStudentGrNumber(e.target.value)}
               placeholder="GR No. (optional)"
-              className="h-9 px-3 text-xs font-mono bg-zinc-50 border border-zinc-200 rounded-lg"
+              className="h-10 px-3 text-sm tabular-nums bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900"
             />
             <div className="flex gap-2">
               <input
@@ -1271,11 +1447,11 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
                 value={newStudentRoll}
                 onChange={(e) => setNewStudentRoll(e.target.value)}
                 placeholder="Roll #"
-                className="w-20 h-9 px-2.5 text-xs font-mono bg-zinc-50 border border-zinc-200 rounded-lg"
+                className="w-20 h-10 px-2.5 text-sm tabular-nums bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900"
               />
               <button
                 type="submit"
-                className="flex-1 h-9 px-3 text-xs font-semibold text-white bg-zinc-900 rounded-lg hover:bg-zinc-800 whitespace-nowrap"
+                className="flex-1 h-10 px-3 text-xs font-semibold text-white bg-zinc-900 rounded-xl hover:bg-zinc-800 whitespace-nowrap"
               >
                 Save
               </button>
@@ -1284,26 +1460,21 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
         </form>
       )}
 
-      <datalist id="school-classes-datalist">
-        {availableSections.map((sec) => (
-          <option key={sec} value={sec} />
-        ))}
-      </datalist>
-
-      {/* Search & Class Filters */}
+      {/* Unified Single-Surface Directory Card: Class Underline Tabs + Search Strip + Roster */}
       <div className="bg-white border border-zinc-200/80 rounded-2xl overflow-hidden">
-        {/* Class Filter Pills */}
-        <div className="px-4 py-3 border-b border-zinc-100 flex items-center gap-1.5 overflow-x-auto sm:flex-wrap no-scrollbar">
+        {/* Strip 1: Class Filter Underline Tabs */}
+        <div className="px-3 sm:px-4 border-b border-zinc-200/80 flex items-center gap-1 overflow-x-auto no-scrollbar">
           <button
             type="button"
             onClick={() => setSelectedSectionFilter('All')}
-            className={`px-3 py-1.5 text-xs font-medium rounded-lg whitespace-nowrap transition-colors ${
+            className={`h-10 px-3 text-xs border-b-2 whitespace-nowrap inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 ${
               selectedSectionFilter === 'All'
-                ? 'bg-zinc-900 text-white font-semibold'
-                : 'bg-zinc-100/80 text-zinc-600 hover:bg-zinc-200/70'
+                ? 'border-zinc-950 text-zinc-950 font-semibold'
+                : 'border-transparent text-zinc-500 hover:text-zinc-900 font-medium'
             }`}
           >
-            All Classes ({students.length})
+            <span>All Classes</span>
+            <span className="tabular-nums text-[11px] text-zinc-400">{students.length}</span>
           </button>
           {availableSections.map((cls) => {
             const count = countBySection.get(cls.trim().toLowerCase()) || 0;
@@ -1313,47 +1484,56 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
                 key={cls}
                 type="button"
                 onClick={() => setSelectedSectionFilter(cls)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-lg whitespace-nowrap transition-colors ${
+                className={`h-10 px-3 text-xs border-b-2 whitespace-nowrap inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 ${
                   isSelected
-                    ? 'bg-zinc-900 text-white font-semibold'
-                    : 'bg-zinc-100/80 text-zinc-600 hover:bg-zinc-200/70'
+                    ? 'border-zinc-950 text-zinc-950 font-semibold'
+                    : 'border-transparent text-zinc-500 hover:text-zinc-900 font-medium'
                 }`}
               >
-                {cls} ({count})
+                <span>{cls}</span>
+                <span className={`tabular-nums text-[11px] ${isSelected ? 'text-teal-700 font-semibold' : 'text-zinc-400'}`}>
+                  {count}
+                </span>
               </button>
             );
           })}
         </div>
 
-        <div className="relative border-b border-stone-100">
-          <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 sm:left-4 top-3.5 pointer-events-none" />
-          <input
-            type="text"
-            aria-label="Search students by name, section, or roll number"
-            value={directorySearch}
-            onChange={(e) => setDirectorySearch(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && filteredDirectory.length > 0) {
-                e.preventDefault();
-                onSelectStudentId(filteredDirectory[0].student_id);
-              }
-            }}
-            placeholder="Search name, roll number, or section..."
-            className={`w-full h-11 pl-10 sm:pl-11 ${directorySearch ? 'pr-10' : 'pr-4'} text-sm bg-transparent focus:outline-none`}
-          />
-          {directorySearch && (
-            <button
-              type="button"
-              onClick={() => setDirectorySearch('')}
-              aria-label="Clear student search"
-              className="absolute right-3 top-3 p-0.5 text-zinc-400 hover:text-zinc-700"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          )}
+        {/* Strip 2: Compact Search Bar */}
+        <div className="px-3.5 sm:px-4 py-2.5 bg-zinc-50/50 border-b border-zinc-200/80 flex items-center justify-between gap-3">
+          <div className="relative flex-1 max-w-md">
+            <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              aria-label="Search students by name, section, or roll number"
+              value={directorySearch}
+              onChange={(e) => setDirectorySearch(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && filteredDirectory.length > 0) {
+                  e.preventDefault();
+                  onSelectStudentId(filteredDirectory[0].student_id);
+                }
+              }}
+              placeholder="Search name, roll number, or class..."
+              className={`w-full h-8 pl-8 ${directorySearch ? 'pr-7' : 'pr-3'} text-xs bg-white border border-zinc-200/90 rounded-lg focus:outline-none focus:border-zinc-900 transition-colors`}
+            />
+            {directorySearch && (
+              <button
+                type="button"
+                onClick={() => setDirectorySearch('')}
+                aria-label="Clear student search"
+                className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-zinc-400 hover:text-zinc-700 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+          <span className="text-xs text-zinc-400 tabular-nums shrink-0">
+            {filteredDirectory.length} {filteredDirectory.length === 1 ? 'student' : 'students'}
+          </span>
         </div>
 
-        <div className="divide-y divide-stone-100">
+        <div className="divide-y divide-zinc-100">
           {filteredDirectory.length === 0 ? (
             <div className="py-12 px-6 text-center text-xs text-zinc-500">
               No students match your current search or section filter.{' '}
@@ -1369,17 +1549,18 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
               </button>
             </div>
           ) : (
-            filteredDirectory.map((stu) => {
+            filteredDirectory.slice(0, visibleDirectoryCount).map((stu) => {
               const visitCount = visitCountByStudent.get(stu.student_id) || 0;
               const latestMeas = latestMeasByStudent.get(stu.student_id);
               const condition = conditionByStudent.get(stu.student_id);
+              const displayName = formatStudentName(stu.full_name) || stu.full_name;
 
               return (
                 <div
                   key={stu.student_id}
                   role="button"
                   tabIndex={0}
-                  aria-label={`Open health profile for ${stu.full_name}, Roll ${stu.roll_number}`}
+                  aria-label={`Open health profile for ${displayName}, Roll ${stu.roll_number}`}
                   onClick={() => onSelectStudentId(stu.student_id)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
@@ -1387,31 +1568,40 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
                       onSelectStudentId(stu.student_id);
                     }
                   }}
-                  className="list-row-opt group px-3.5 sm:px-5 py-3 flex items-center justify-between gap-3 hover:bg-stone-50/90 active:bg-stone-100/70 transition-colors cursor-pointer select-none focus:outline-none focus-visible:bg-stone-50"
+                  className="list-row-opt group px-3.5 sm:px-5 py-3 flex items-center justify-between gap-3 hover:bg-zinc-50 active:bg-zinc-100/70 transition-colors duration-75 cursor-pointer select-none focus:outline-none focus-visible:bg-zinc-50"
                 >
                   <div className="flex items-center gap-3 sm:gap-3.5 min-w-0 flex-1 overflow-hidden">
-                    <span className="w-8 h-8 rounded-lg bg-stone-100 text-zinc-700 group-hover:bg-teal-50 group-hover:text-teal-800 font-mono tabular-nums text-xs font-semibold flex items-center justify-center shrink-0 transition-colors">
+                    <span className="w-8 h-8 rounded-lg bg-zinc-100 text-zinc-600 group-hover:bg-zinc-200/80 group-hover:text-zinc-900 tabular-nums text-xs font-medium flex items-center justify-center shrink-0 transition-colors duration-75">
                       {stu.roll_number}
                     </span>
                     <div className="min-w-0 flex-1">
-                      <span className="text-sm font-medium text-zinc-900 group-hover:text-teal-700 truncate block text-left transition-colors">
-                        {stu.full_name}
+                      <span className="text-sm font-medium text-zinc-950 truncate block text-left">
+                        {displayName}
                       </span>
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-zinc-400 mt-0.5">
-                        <span>{stu.section}</span>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-zinc-400 mt-0.5">
+                        <span className="text-zinc-500">{stu.section}</span>
                         {visitCount > 0 && (
                           <>
                             <span aria-hidden="true">·</span>
-                            <span className="font-mono text-zinc-500">
+                            <span className="tabular-nums text-zinc-500">
                               {visitCount} {visitCount === 1 ? 'visit' : 'visits'}
                             </span>
                           </>
                         )}
-                        {latestMeas && (
+                        {latestMeas && (hasValidHeightWeight(latestMeas) || latestMeas.temperature || (typeof latestMeas.hb_g_dl === 'number' && latestMeas.hb_g_dl > 0)) && (
                           <>
                             <span aria-hidden="true">·</span>
-                            <span className="font-mono text-zinc-500">
-                              {latestMeas.height_cm} cm / {latestMeas.weight_kg} kg
+                            <span className="tabular-nums text-zinc-500">
+                              {hasValidHeightWeight(latestMeas)
+                                ? `${latestMeas.height_cm} cm / ${latestMeas.weight_kg} kg`
+                                : [
+                                    latestMeas.temperature ? `Temp ${latestMeas.temperature}` : '',
+                                    typeof latestMeas.hb_g_dl === 'number' && latestMeas.hb_g_dl > 0
+                                      ? `HB ${latestMeas.hb_g_dl} g/dl`
+                                      : '',
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ')}
                             </span>
                           </>
                         )}
@@ -1434,8 +1624,8 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
                         e.stopPropagation();
                         onStartVisitForStudent(stu.student_id);
                       }}
-                      aria-label={`Record visit for ${stu.full_name}`}
-                      className="h-8 px-3 text-xs font-semibold text-teal-800 bg-teal-50/90 hover:bg-teal-100 rounded-lg transition-colors flex items-center gap-1 whitespace-nowrap shrink-0"
+                      aria-label={`Record visit for ${displayName}`}
+                      className="h-8 px-3 text-xs font-medium text-zinc-700 bg-zinc-100 hover:bg-zinc-900 hover:text-white rounded-lg transition-colors duration-75 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       <Plus className="w-3 h-3" />
                       Visit
@@ -1446,6 +1636,30 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
             })
           )}
         </div>
+
+        {filteredDirectory.length > visibleDirectoryCount && (
+          <div className="px-4 sm:px-5 py-3 border-t border-zinc-100 bg-zinc-50/70 flex items-center justify-between gap-3 text-xs">
+            <span className="text-zinc-500 tabular-nums">
+              Showing {visibleDirectoryCount} of {filteredDirectory.length} students
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setVisibleDirectoryCount((c) => c + 60)}
+                className="px-3 py-1.5 text-xs font-medium text-zinc-800 bg-white border border-zinc-200 hover:bg-zinc-100 rounded-lg transition-colors duration-75 cursor-pointer"
+              >
+                Load more
+              </button>
+              <button
+                type="button"
+                onClick={() => setVisibleDirectoryCount(filteredDirectory.length)}
+                className="text-xs font-medium text-zinc-500 hover:text-zinc-900 transition-colors duration-75 cursor-pointer"
+              >
+                Show all
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

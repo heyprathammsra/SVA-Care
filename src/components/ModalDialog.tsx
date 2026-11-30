@@ -33,14 +33,19 @@ export const ModalDialog: React.FC<ModalDialogProps> = ({
       }
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      document.body.style.overflow = prevOverflow;
+    };
   }, [open, onClose]);
 
   if (!open) return null;
 
   return (
     <div
-      className={`fixed inset-0 ${zIndexClass} flex items-end sm:items-center justify-center p-0 sm:p-4 bg-zinc-950/35 backdrop-blur-[2px] animate-in fade-in duration-150`}
+      className={`fixed inset-0 ${zIndexClass} flex items-end sm:items-center justify-center p-0 sm:p-4 bg-zinc-950/40 modal-backdrop-enter`}
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           onClose();
@@ -51,7 +56,7 @@ export const ModalDialog: React.FC<ModalDialogProps> = ({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className={`w-full ${maxWidthClass} max-h-[92dvh] sm:max-h-[86vh] flex flex-col bg-white border-t sm:border border-zinc-200/90 rounded-t-2xl sm:rounded-2xl shadow-[0_20px_60px_-15px_rgba(0,0,0,0.14)] overflow-hidden`}
+        className={`w-full ${maxWidthClass} max-h-[92dvh] sm:max-h-[86vh] flex flex-col bg-white border-t sm:border border-zinc-200/90 rounded-t-2xl sm:rounded-2xl shadow-[0_20px_60px_-15px_rgba(0,0,0,0.14)] overflow-hidden modal-panel-enter`}
       >
         {/* Header */}
         <div className="px-5 py-4 border-b border-zinc-100 flex items-start justify-between gap-4 shrink-0 bg-white">
@@ -72,7 +77,7 @@ export const ModalDialog: React.FC<ModalDialogProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close modal"
-            className="w-8 h-8 rounded-lg text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100/80 flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+            className="w-8 h-8 rounded-lg text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100/80 flex items-center justify-center shrink-0 transition-colors duration-150 cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Download,
   ArrowLeft,
@@ -27,14 +27,27 @@ import {
   FileText,
   History,
   TrendingUp,
+  X,
 } from 'lucide-react';
-import { GOOGLE_APPS_SCRIPT_CODE } from '../utils/appsScriptTemplate';
-import type { NurseDatabase } from '../utils/nurseLogic';
+import {
+  GOOGLE_APPS_SCRIPT_CODE,
+  APPS_SCRIPT_VERSION,
+  APPS_SCRIPT_UPDATED_DATE,
+} from '../utils/appsScriptTemplate';
+import {
+  getAvailableMonths,
+  getCurrentLocalYearMonth,
+  filterDatabaseByMonth,
+  formatYearMonthLabel,
+  type NurseDatabase,
+  type SheetsSyncHealth,
+} from '../utils/nurseLogic';
 import {
   downloadSheetPdf,
   type DownloadableExcelTab,
   type DownloadableSheetTab,
 } from '../utils/pdfExport';
+import { ExportPeriodPicker, type ExportPeriodMode } from './ExportPeriodPicker';
 
 export type { DownloadableExcelTab, DownloadableSheetTab };
 
@@ -54,8 +67,13 @@ interface SheetsSetupViewProps {
     options?: { resetDefault?: boolean; pushBackup?: boolean }
   ) => Promise<SheetsActionResult>;
   onPushFullBackup?: () => Promise<SheetsActionResult>;
-  onDownloadExcelSheet?: (tab: DownloadableExcelTab) => Promise<SheetsActionResult>;
+  onDownloadExcelSheet?: (
+    tab: DownloadableExcelTab,
+    month?: string | null
+  ) => Promise<SheetsActionResult>;
+  onDownloadMenstrualPdf?: (month?: string | null) => Promise<SheetsActionResult>;
   syncStatusMessage?: string | null;
+  sheetsSyncHealth?: SheetsSyncHealth | null;
   onBackToHome?: () => void;
 }
 
@@ -68,14 +86,18 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
   onUpdateAppsScriptUrl,
   onPushFullBackup,
   onDownloadExcelSheet,
+  onDownloadMenstrualPdf,
   syncStatusMessage,
+  sheetsSyncHealth,
   onBackToHome,
 }) => {
   const [isSyncing, setIsSyncing] = useState(false);
   const [isPushing, setIsPushing] = useState(false);
   const [isSavingUrl, setIsSavingUrl] = useState(false);
   const [downloadingExcelTab, setDownloadingExcelTab] = useState<DownloadableExcelTab | null>(null);
-  const [downloadingPdfTab, setDownloadingPdfTab] = useState<DownloadableSheetTab | null>(null);
+  const [downloadingPdfTab, setDownloadingPdfTab] = useState<
+    DownloadableSheetTab | 'Menstrual Log' | null
+  >(null);
   const [downloadFeedback, setDownloadFeedback] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -89,9 +111,37 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
     text: string;
   } | null>(null);
 
+  const [exportPeriodMode, setExportPeriodMode] = useState<ExportPeriodMode>('all');
+  const [exportMonth, setExportMonth] = useState<string>(() => getCurrentLocalYearMonth());
+
+  const availableMonths = useMemo(() => getAvailableMonths(db), [db]);
+  const activeMonth = exportPeriodMode === 'month' ? exportMonth : null;
+  const activeMonthLabel = activeMonth ? formatYearMonthLabel(activeMonth) : null;
+  const activeMonthShortLabel = activeMonth ? formatYearMonthLabel(activeMonth, true) : null;
+  const previewDb = useMemo(
+    () => (activeMonth ? filterDatabaseByMonth(db, activeMonth) : db),
+    [db, activeMonth]
+  );
+
   useEffect(() => {
     setUrlInput(appsScriptUrl);
   }, [appsScriptUrl]);
+
+  useEffect(() => {
+    if (!downloadFeedback || downloadFeedback.type !== 'success') return;
+    const timer = window.setTimeout(() => {
+      setDownloadFeedback(null);
+    }, 3500);
+    return () => window.clearTimeout(timer);
+  }, [downloadFeedback]);
+
+  useEffect(() => {
+    if (!urlFeedback || urlFeedback.type !== 'success') return;
+    const timer = window.setTimeout(() => {
+      setUrlFeedback(null);
+    }, 4000);
+    return () => window.clearTimeout(timer);
+  }, [urlFeedback]);
 
   const isCustomUrl = Boolean(isCustomAppsScriptUrl);
   const isAnyDownloadBusy = downloadingExcelTab !== null || downloadingPdfTab !== null;
@@ -101,7 +151,7 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
     setDownloadingExcelTab(tab);
     setDownloadFeedback(null);
     try {
-      const res = await onDownloadExcelSheet(tab);
+      const res = await onDownloadExcelSheet(tab, activeMonth);
       setDownloadFeedback({
         type: res.ok ? 'success' : 'error',
         text: res.message,
@@ -111,12 +161,27 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
     }
   };
 
-  const handleDownloadTabPdf = (tab: DownloadableSheetTab) => {
+  const handleDownloadTabPdf = async (tab: DownloadableSheetTab | 'Menstrual Log') => {
     if (isAnyDownloadBusy) return;
+    if (tab === 'Menstrual Log') {
+      if (!onDownloadMenstrualPdf) return;
+      setDownloadingPdfTab('Menstrual Log');
+      setDownloadFeedback(null);
+      try {
+        const res = await onDownloadMenstrualPdf(activeMonth);
+        setDownloadFeedback({
+          type: res.ok ? 'success' : 'error',
+          text: res.message,
+        });
+      } finally {
+        setDownloadingPdfTab(null);
+      }
+      return;
+    }
     setDownloadingPdfTab(tab);
     setDownloadFeedback(null);
     try {
-      const res = downloadSheetPdf(tab, db);
+      const res = await downloadSheetPdf(tab, db, { month: activeMonth });
       setDownloadFeedback({
         type: res.ok ? 'success' : 'error',
         text: res.message,
@@ -195,21 +260,33 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
     }
   };
 
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
   const handleCopyCode = async () => {
     try {
       await navigator.clipboard.writeText(GOOGLE_APPS_SCRIPT_CODE);
       setCopiedCode(true);
-      setTimeout(() => setCopiedCode(false), 2500);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopiedCode(false);
+      }, 2500);
     } catch {
       // Fallback ignored if clipboard blocked in iframe
     }
   };
 
   const sheets: Array<{
-    tab: Exclude<DownloadableSheetTab, 'All'>;
+    tab: Exclude<DownloadableSheetTab, 'All'> | 'Menstrual Log';
     title: string;
     description: string;
     countLabel: string;
+    supportsPdf?: boolean;
     supportsExcel: boolean;
     icon: React.ReactNode;
   }> = [
@@ -217,7 +294,7 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
       tab: 'Students',
       title: 'Students Roster',
       description: 'Formatted student roster organized by class section, roll number, GR number, and status.',
-      countLabel: `${db.students.length} ${db.students.length === 1 ? 'student' : 'students'}`,
+      countLabel: `${previewDb.students.length} ${previewDb.students.length === 1 ? 'student' : 'students'}${activeMonth ? ' (current roster)' : ''}`,
       supportsExcel: true,
       icon: <Users className="w-4 h-4 text-teal-700" />,
     },
@@ -225,7 +302,7 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
       tab: 'Visits',
       title: 'Infirmary Visits Register',
       description: 'Complete infirmary visit register with dates, symptoms, observations, care given, and medicines.',
-      countLabel: `${db.visits.length} ${db.visits.length === 1 ? 'visit' : 'visits'}`,
+      countLabel: `${previewDb.visits.length} ${previewDb.visits.length === 1 ? 'visit' : 'visits'}`,
       supportsExcel: true,
       icon: <ClipboardList className="w-4 h-4 text-teal-700" />,
     },
@@ -233,7 +310,7 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
       tab: 'Measurements',
       title: 'Height, Weight & BMI',
       description: 'Student height, weight, and auto-calculated BMI growth history across all classes.',
-      countLabel: `${db.measurements.length} ${db.measurements.length === 1 ? 'record' : 'records'}`,
+      countLabel: `${previewDb.measurements.length} ${previewDb.measurements.length === 1 ? 'record' : 'records'}`,
       supportsExcel: true,
       icon: <Ruler className="w-4 h-4 text-teal-700" />,
     },
@@ -241,15 +318,15 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
       tab: 'Health Profiles',
       title: 'Allergies & Health Profiles',
       description: 'Active and resolved allergies, chronic conditions, and medical notes linked to each student.',
-      countLabel: `${db.healthProfiles.length} ${db.healthProfiles.length === 1 ? 'entry' : 'entries'}`,
+      countLabel: `${previewDb.healthProfiles.length} ${previewDb.healthProfiles.length === 1 ? 'entry' : 'entries'}`,
       supportsExcel: true,
       icon: <HeartPulse className="w-4 h-4 text-teal-700" />,
     },
     {
       tab: 'Medicines',
       title: 'Medicines Stock',
-      description: 'Current infirmary medicines stock, batch numbers, expiry dates, and low-stock status.',
-      countLabel: `${(db.medicines || []).length} ${(db.medicines || []).length === 1 ? 'medicine' : 'medicines'}`,
+      description: 'Current infirmary medicines stock, form & strength, expiry dates, and low-stock status.',
+      countLabel: `${(previewDb.medicines || []).length} ${(previewDb.medicines || []).length === 1 ? 'medicine' : 'medicines'}${activeMonth ? ' (live stock)' : ''}`,
       supportsExcel: true,
       icon: <Pill className="w-4 h-4 text-teal-700" />,
     },
@@ -257,7 +334,7 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
       tab: 'Items',
       title: 'Supplies & Items Stock',
       description: 'Bandages, sterile gauze, cotton, hygiene supplies, and infirmary consumables stock.',
-      countLabel: `${(db.items || []).length} ${(db.items || []).length === 1 ? 'item' : 'items'}`,
+      countLabel: `${(previewDb.items || []).length} ${(previewDb.items || []).length === 1 ? 'item' : 'items'}${activeMonth ? ' (live stock)' : ''}`,
       supportsExcel: true,
       icon: <Package className="w-4 h-4 text-teal-700" />,
     },
@@ -265,99 +342,99 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
       tab: 'Bills',
       title: 'Bills & Pharmacy Receipts',
       description: 'Infirmary purchase bills, pharmacy invoice numbers, amounts, notes, and Drive receipt links.',
-      countLabel: `${(db.bills || []).length} ${(db.bills || []).length === 1 ? 'bill' : 'bills'}`,
+      countLabel: `${(previewDb.bills || []).length} ${(previewDb.bills || []).length === 1 ? 'bill' : 'bills'}`,
       supportsExcel: true,
       icon: <Receipt className="w-4 h-4 text-teal-700" />,
     },
     {
       tab: 'Stock Ledger',
-      title: 'Stock Movement Ledger',
-      description: 'Full audit trail of medicine & item deductions, bill restocks, and manual stock adjustments.',
-      countLabel: `${(db.stockTransactions || []).length} ${(db.stockTransactions || []).length === 1 ? 'movement' : 'movements'}`,
+      title: 'Stock History',
+      description: 'History of medicines used, bills restocked, and manual stock updates.',
+      countLabel: `${(previewDb.stockTransactions || []).length} ${(previewDb.stockTransactions || []).length === 1 ? 'movement' : 'movements'}`,
       supportsExcel: true,
       icon: <History className="w-4 h-4 text-teal-700" />,
     },
     {
       tab: 'Doctor Visits',
       title: 'Weekly Doctor Visits',
-      description: 'Weekly visiting doctor sessions paired with student complaints, clinical findings, and prescriptions.',
+      description: 'Weekly doctor rounds with student complaints and prescriptions.',
       countLabel:
-        (db.doctorVisitCases || []).length > 0
-          ? `${(db.doctorVisitCases || []).length} ${(db.doctorVisitCases || []).length === 1 ? 'consultation' : 'consultations'}`
-          : `${(db.doctorVisits || []).length} ${(db.doctorVisits || []).length === 1 ? 'session' : 'sessions'}`,
+        (previewDb.doctorVisitCases || []).length > 0
+          ? `${(previewDb.doctorVisitCases || []).length} ${(previewDb.doctorVisitCases || []).length === 1 ? 'consultation' : 'consultations'}`
+          : `${(previewDb.doctorVisits || []).length} ${(previewDb.doctorVisits || []).length === 1 ? 'session' : 'sessions'}`,
       supportsExcel: true,
       icon: <Stethoscope className="w-4 h-4 text-teal-700" />,
     },
     {
       tab: 'External OPD',
       title: 'External OPD Referrals',
-      description: 'Outside hospital/clinic referrals, escort details, follow-up dates, status, and OPD slip Drive links.',
-      countLabel: `${(db.opdRecords || []).length} ${(db.opdRecords || []).length === 1 ? 'referral' : 'referrals'}`,
+      description: 'Hospital and clinic visits, escort details, follow-up dates, and OPD slip links.',
+      countLabel: `${(previewDb.opdRecords || []).length} ${(previewDb.opdRecords || []).length === 1 ? 'referral' : 'referrals'}`,
       supportsExcel: true,
       icon: <Building2 className="w-4 h-4 text-teal-700" />,
     },
     {
       tab: 'Medical Camps',
       title: 'Medical Camps & Screenings',
-      description: 'School dental, eye, vaccination, and annual health camps with student screening findings and referrals.',
+      description: 'School dental, eye, vaccination, and general health camps with screening notes.',
       countLabel:
-        (db.campScreenings || []).length > 0
-          ? `${(db.campScreenings || []).length} ${(db.campScreenings || []).length === 1 ? 'screening' : 'screenings'}`
-          : `${(db.medicalCamps || []).length} ${(db.medicalCamps || []).length === 1 ? 'camp' : 'camps'}`,
+        (previewDb.campScreenings || []).length > 0
+          ? `${(previewDb.campScreenings || []).length} ${(previewDb.campScreenings || []).length === 1 ? 'screening' : 'screenings'}`
+          : `${(previewDb.medicalCamps || []).length} ${(previewDb.medicalCamps || []).length === 1 ? 'camp' : 'camps'}`,
       supportsExcel: true,
       icon: <HeartPulse className="w-4 h-4 text-teal-700" />,
     },
     {
       tab: 'Annual Checkups',
       title: 'Annual Health Checkups',
-      description: 'Academic-year physical examination records including height, weight, BMI, vision, dental, ENT, and blood group.',
-      countLabel: `${(db.annualCheckups || []).length} ${(db.annualCheckups || []).length === 1 ? 'checkup' : 'checkups'}`,
+      description: 'Yearly checkup records including height, weight, BMI, vision, dental, and ENT.',
+      countLabel: `${(previewDb.annualCheckups || []).length} ${(previewDb.annualCheckups || []).length === 1 ? 'checkup' : 'checkups'}`,
       supportsExcel: true,
       icon: <ClipboardCheck className="w-4 h-4 text-teal-700" />,
     },
     {
+      tab: 'Medical Reports',
+      title: 'Student Medical Reports',
+      description: 'Lab reports, prescriptions, X-rays, and certificates saved to student profiles.',
+      countLabel: `${(previewDb.medicalReports || []).length} ${(previewDb.medicalReports || []).length === 1 ? 'report' : 'reports'}`,
+      supportsExcel: true,
+      icon: <FileText className="w-4 h-4 text-teal-700" />,
+    },
+    {
       tab: 'Health Insights',
-      title: 'Health Insights (30-Day Summary)',
-      description: 'Analytics PDF summarizing frequent campus visitors and common illness clusters by class.',
-      countLabel: 'Analytics PDF',
+      title: activeMonthLabel
+        ? `Health Insights (${activeMonthLabel})`
+        : 'Health Insights (30-Day Summary)',
+      description: activeMonthLabel
+        ? `Monthly summary of frequent visits and common issues for ${activeMonthLabel}.`
+        : 'Summary of frequent visits and common issues across classes.',
+      countLabel: activeMonthLabel ? `${previewDb.visits.length} visits` : 'Summary PDF',
       supportsExcel: false,
       icon: <TrendingUp className="w-4 h-4 text-teal-700" />,
     },
     {
       tab: 'Menstrual Log',
       title: 'Menstrual Log (Private)',
-      description: 'Confidential Nurse & Admin opt-in export only (permanently excluded from Download All exports).',
-      countLabel: `${(db.menstrualLogs || []).length} ${(db.menstrualLogs || []).length === 1 ? 'entry' : 'entries'}`,
+      description: 'Private Nurse & Admin download only — password-protected and not included in Download All.',
+      countLabel: `${(previewDb.menstrualLogs || []).length} ${(previewDb.menstrualLogs || []).length === 1 ? 'entry' : 'entries'}`,
+      supportsPdf: Boolean(onDownloadMenstrualPdf),
       supportsExcel: true,
       icon: <Lock className="w-4 h-4 text-amber-700" />,
     },
   ];
 
   return (
-    <div className="max-w-4xl mx-auto space-y-6">
-      {onBackToHome && (
-        <div className="hidden sm:block">
-          <button
-            type="button"
-            onClick={onBackToHome}
-            className="px-3.5 py-2 text-xs font-medium text-zinc-700 bg-white border border-zinc-200/90 rounded-xl hover:bg-zinc-50 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            Back to Desk
-          </button>
-        </div>
-      )}
-
+    <div className="max-w-4xl mx-auto space-y-5">
       {/* Page Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="text-xl sm:text-2xl font-semibold text-zinc-950 font-display tracking-tight">
-            {isAdmin ? 'Sheets, PDF & Excel Exports' : 'Download PDF & Excel Sheets'}
+            {isAdmin ? 'Sheets & Downloads' : 'Download Registers'}
           </h1>
-          <p className="text-xs text-zinc-500 mt-1">
+          <p className="text-xs text-zinc-500 mt-0.5">
             {isAdmin
-              ? 'Manage Google Sheets synchronization and download formatted PDF registers or password-protected Excel workbooks.'
-              : 'Download formatted PDF registers or password-protected Excel (.xlsx) workbooks for every infirmary module.'}
+              ? 'Google Sheets backup and printable PDF / Excel registers.'
+              : 'Monthly or all-time PDF and Excel sheets for every school register.'}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-center">
@@ -373,7 +450,11 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
               <FileText className="w-3.5 h-3.5" />
             )}
             <span>
-              {downloadingPdfTab === 'All' ? 'Building PDF...' : 'Download All PDF'}
+              {downloadingPdfTab === 'All'
+                ? 'Building PDF...'
+                : activeMonthShortLabel
+                  ? `Download All PDF (${activeMonthShortLabel})`
+                  : 'Download All PDF'}
             </span>
           </button>
 
@@ -390,12 +471,82 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
                 <Download className="w-3.5 h-3.5 text-zinc-500" />
               )}
               <span>
-                {downloadingExcelTab === 'All' ? 'Encrypting...' : 'Download All Excel'}
+                {downloadingExcelTab === 'All'
+                  ? 'Building Excel...'
+                  : activeMonthShortLabel
+                    ? `Download All Excel (${activeMonthShortLabel})`
+                    : 'Download All Excel'}
               </span>
             </button>
           )}
         </div>
       </div>
+
+      {/* WRITE-PERMISSION ALERT CARD (Shown to both Admin & Nurse when Google Sheets rejects writes) */}
+      {sheetsSyncHealth?.writeBlocked && (
+        <section
+          role="alert"
+          data-testid="sheets-setup-permission-alert"
+          className="bg-amber-50/90 border border-amber-300/90 rounded-2xl p-5 sm:p-6 space-y-3 text-amber-950"
+        >
+          <div className="flex items-start gap-3">
+            <AlertCircle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+            <div className="space-y-1.5 min-w-0">
+              <h2 className="text-sm sm:text-base font-semibold text-amber-950 font-display">
+                Google Sheets is currently rejecting writes
+              </h2>
+              <p className="text-xs text-amber-900 leading-relaxed">
+                All school records are safely saved in this app
+                {sheetsSyncHealth.unsyncedVisitsCount > 0 || sheetsSyncHealth.unsyncedStockTxnsCount > 0 ? (
+                  <>
+                    {' '}
+                    (
+                    <strong>
+                      {[
+                        sheetsSyncHealth.unsyncedVisitsCount > 0
+                          ? `${sheetsSyncHealth.unsyncedVisitsCount} visit${sheetsSyncHealth.unsyncedVisitsCount === 1 ? '' : 's'}`
+                          : '',
+                        sheetsSyncHealth.unsyncedStockTxnsCount > 0
+                          ? `${sheetsSyncHealth.unsyncedStockTxnsCount} stock update${sheetsSyncHealth.unsyncedStockTxnsCount === 1 ? '' : 's'}`
+                          : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' and ')}
+                    </strong>{' '}
+                    waiting to upload)
+                  </>
+                ) : null}
+                . Google Apps Script returned a document access permission error when trying to write rows.
+              </p>
+              {isAdmin ? (
+                <ol className="list-decimal list-inside space-y-1 text-xs text-amber-950/90 pt-1 leading-relaxed">
+                  <li>
+                    Open your school Google Sheet and confirm the Google account that owns the Apps Script has{' '}
+                    <strong>Editor</strong> access (and remove any Protected Sheet/Range locks on the{' '}
+                    <code className="font-mono text-[11px]">Visits</code>,{' '}
+                    <code className="font-mono text-[11px]">Medicines</code>,{' '}
+                    <code className="font-mono text-[11px]">Items</code>, and{' '}
+                    <code className="font-mono text-[11px]">Stock Transactions</code> tabs).
+                  </li>
+                  <li>
+                    In Google Sheets go to <strong>Extensions &rarr; Apps Script</strong>, paste the updated{' '}
+                    <code className="font-mono text-[11px]">Code.gs</code> below, and click{' '}
+                    <strong>Deploy &rarr; Manage deployments &rarr; Edit &rarr; New version</strong> with{' '}
+                    <strong>Execute as: Me</strong> and <strong>Who has access: Anyone</strong>.
+                  </li>
+                  <li>
+                    Click <strong>Push Full Backup</strong> below &mdash; every waiting visit and stock update will upload automatically.
+                  </li>
+                </ol>
+              ) : (
+                <p className="text-xs text-amber-900 leading-relaxed pt-0.5">
+                  Please use <strong>Download All PDF</strong> or <strong>Download All Excel</strong> above to keep an offline copy at the end of your shift until the school Admin restores Google Sheet write access.
+                </p>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* ADMIN-ONLY: School Google Sheet Connection Status */}
       {isAdmin && (
@@ -406,7 +557,7 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
                 School Google Sheet Connection
               </h2>
               <p className="text-xs text-zinc-500 mt-0.5 leading-relaxed">
-                Automated two-way sync every 10 seconds with your school Google Sheet backup.
+                Automated two-way sync with your school Google Sheet backup.
               </p>
             </div>
             <div className="flex items-center gap-2 shrink-0 flex-wrap">
@@ -437,7 +588,13 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
             </div>
           </div>
 
-          <div className="px-4 py-3 rounded-xl bg-zinc-50 border border-zinc-200/70 text-xs font-mono text-zinc-700 break-all">
+          <div
+            className={`px-4 py-3 rounded-xl border text-xs break-words ${
+              sheetsSyncHealth?.writeBlocked
+                ? 'bg-amber-50/70 border-amber-200 text-amber-950'
+                : 'bg-zinc-50 border-zinc-200/70 text-zinc-700'
+            }`}
+          >
             {syncStatusMessage ||
               `Connected to Google Sheet backend (${db.students.length} students, ${db.visits.length} visits).`}
           </div>
@@ -446,20 +603,58 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
 
       {/* Downloadable PDF & Protected Excel Sheets List */}
       <section className="bg-white border border-zinc-200/80 rounded-2xl overflow-hidden">
+        {/* Export Period Bar (All Time vs Monthly) */}
+        <div className="px-4 sm:px-6 py-3.5 bg-zinc-50/70 border-b border-zinc-200/80 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="text-xs font-semibold text-zinc-900 uppercase tracking-wider">
+              {activeMonthLabel ? `Monthly Registers · ${activeMonthLabel}` : 'Downloadable Registers · All Time'}
+            </h2>
+            <p className="text-[11px] text-zinc-500 mt-0.5">
+              {activeMonthLabel
+                ? `Exports include records dated in ${activeMonthLabel} (Students & Stock show current snapshots).`
+                : 'Switch to Monthly to download any register or combined report for a specific calendar month.'}
+            </p>
+          </div>
+          <ExportPeriodPicker
+            mode={exportPeriodMode}
+            month={exportMonth}
+            availableMonths={availableMonths}
+            onModeChange={(nextMode) => {
+              setDownloadFeedback(null);
+              setExportPeriodMode(nextMode);
+            }}
+            onMonthChange={(nextMonth) => {
+              setDownloadFeedback(null);
+              setExportMonth(nextMonth);
+            }}
+            disabled={isAnyDownloadBusy}
+          />
+        </div>
+
         {downloadFeedback && (
           <div
-            className={`px-5 py-3 text-xs border-b flex items-center gap-2 ${
+            className={`banner-enter px-5 py-2.5 text-xs border-b flex items-center justify-between gap-2 ${
               downloadFeedback.type === 'success'
                 ? 'bg-emerald-50/70 border-emerald-200/70 text-emerald-900'
                 : 'bg-rose-50/80 border-rose-200/70 text-rose-900'
             }`}
           >
-            {downloadFeedback.type === 'success' ? (
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-            ) : (
-              <AlertCircle className="w-3.5 h-3.5 text-rose-700 shrink-0" />
-            )}
-            <span>{downloadFeedback.text}</span>
+            <div className="flex items-center gap-2 min-w-0">
+              {downloadFeedback.type === 'success' ? (
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+              ) : (
+                <AlertCircle className="w-3.5 h-3.5 text-rose-700 shrink-0" />
+              )}
+              <span className="truncate">{downloadFeedback.text}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setDownloadFeedback(null)}
+              aria-label="Dismiss notification"
+              className="p-1 rounded-lg text-current opacity-60 hover:opacity-100 hover:bg-black/5 transition-opacity shrink-0 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
         )}
 
@@ -478,7 +673,7 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
                       {sheet.title}
                     </h2>
                     <span className="text-xs text-zinc-300" aria-hidden="true">·</span>
-                    <span className="text-xs font-mono tabular-nums text-zinc-500">
+                    <span className="text-xs tabular-nums text-zinc-500">
                       {sheet.countLabel}
                     </span>
                   </div>
@@ -488,33 +683,45 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
                 </div>
 
                 <div className="flex items-center gap-2 self-start sm:self-center shrink-0">
-                  <button
-                    type="button"
-                    disabled={isAnyDownloadBusy}
-                    onClick={() => handleDownloadTabPdf(sheet.tab)}
-                    className="h-8 px-3 text-xs font-medium text-zinc-800 bg-white hover:bg-zinc-50 active:scale-[0.99] border border-zinc-200/90 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all disabled:opacity-60 cursor-pointer"
-                  >
-                    {isBusyPdf ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <FileText className="w-3.5 h-3.5 text-zinc-400" />
-                    )}
-                    <span>{isBusyPdf ? 'Building...' : 'PDF'}</span>
-                  </button>
+                  {sheet.supportsPdf !== false && (
+                    <button
+                      type="button"
+                      disabled={isAnyDownloadBusy}
+                      onClick={() => void handleDownloadTabPdf(sheet.tab)}
+                      title={
+                        sheet.tab === 'Menstrual Log'
+                          ? 'Download password-protected Menstrual Log PDF (.pdf)'
+                          : `Download ${sheet.title} PDF (.pdf)`
+                      }
+                      className="h-8 px-3 text-xs font-medium text-zinc-800 bg-white hover:bg-zinc-50 active:scale-[0.99] border border-zinc-200/90 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all disabled:opacity-60 cursor-pointer"
+                    >
+                      {isBusyPdf ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <FileText className="w-3.5 h-3.5 text-zinc-400" />
+                      )}
+                      <span>{isBusyPdf ? 'Building...' : 'PDF'}</span>
+                    </button>
+                  )}
 
                   {sheet.supportsExcel && onDownloadExcelSheet && (
                     <button
                       type="button"
                       disabled={isAnyDownloadBusy}
                       onClick={() => void handleDownloadTabExcel(sheet.tab as DownloadableExcelTab)}
+                      title={
+                        sheet.tab === 'Menstrual Log'
+                          ? 'Download password-protected Menstrual Log Excel (.xlsx)'
+                          : `Download ${sheet.title} Excel (.xlsx)`
+                      }
                       className="h-8 px-3 text-xs font-medium text-zinc-700 bg-zinc-100/80 hover:bg-zinc-200/70 active:scale-[0.99] rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all disabled:opacity-60 cursor-pointer"
                     >
                       {isBusyExcel ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
                       ) : (
-                        <Lock className="w-3 h-3 text-zinc-500" />
+                        <Download className="w-3 h-3 text-zinc-500" />
                       )}
-                      <span>{isBusyExcel ? 'Encrypting...' : 'Excel'}</span>
+                      <span>{isBusyExcel ? 'Building...' : 'Excel'}</span>
                     </button>
                   )}
                 </div>
@@ -526,13 +733,21 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
 
       {/* ADMIN-ONLY: Apps Script Backend (Code.gs) & Editable Web App Link */}
       {isAdmin && (
-        <section className="bg-white border border-stone-200/90 rounded-2xl p-5 sm:p-6 shadow-xs space-y-5">
+        <section className="bg-white border border-zinc-200/80 rounded-2xl p-5 sm:p-6 space-y-5">
           <div>
-            <h2 className="text-base font-semibold text-zinc-900 font-display">
-              Apps Script Backend (Code.gs)
-            </h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-base font-semibold text-zinc-950 font-display">
+                Apps Script Backend (Code.gs)
+              </h2>
+              <span
+                data-testid="code-gs-version-label"
+                className="text-xs font-mono text-zinc-500 tabular-nums"
+              >
+                v{APPS_SCRIPT_VERSION} · Updated {APPS_SCRIPT_UPDATED_DATE}
+              </span>
+            </div>
             <p className="text-xs text-zinc-500 mt-0.5 leading-relaxed">
-              Updated with all 17 tabs (Students, Visits, Measurements, Health Profiles, Users, Medicines, Items, Stock Transactions, Bills, Settings, Doctor Visits, Doctor Visit Cases, OPD, Medical Camps, Camp Screenings, Annual Checkups, and private Menstrual Log) plus automatic Google Drive bill &amp; OPD slip photo archiving in &ldquo;SVA Infirmary Documents&rdquo;. Paste this updated Code.gs into Apps Script, run <code className="font-mono text-zinc-700">setupSpreadsheet</code> once, and redeploy your Web App.
+              Updated with all 18 tabs (Students, Visits, Measurements, Health Profiles, Users, Medicines, Items, Stock Transactions, Bills, Settings, Doctor Visits, Doctor Visit Cases, OPD, Medical Camps, Camp Screenings, Annual Checkups, Medical Reports, and private Menstrual Log) plus automatic Google Drive photo archiving in &ldquo;SVA Infirmary Documents&rdquo; (including &ldquo;Student Medical Reports&rdquo;). Paste this updated Code.gs into Apps Script, run <code className="font-mono text-zinc-700">setupSpreadsheet</code> once (existing tabs stay untouched), and redeploy a new Web App version.
             </p>
           </div>
 
@@ -540,14 +755,14 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
           {onUpdateAppsScriptUrl && (
             <form
               onSubmit={handleSaveAppsScriptUrl}
-              className="pt-4 border-t border-stone-100 space-y-3"
+              className="pt-4 border-t border-zinc-100 space-y-3"
             >
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <label
                   htmlFor="apps-script-url-input"
-                  className="text-xs font-semibold text-zinc-800 flex items-center gap-1.5"
+                  className="text-xs font-medium text-zinc-700 flex items-center gap-1.5"
                 >
-                  <Link2 className="w-3.5 h-3.5 text-teal-700" />
+                  <Link2 className="w-3.5 h-3.5 text-zinc-500" />
                   Apps Script Web App Link (Backup Sheet Endpoint)
                 </label>
                 {isCustomUrl && (
@@ -570,12 +785,12 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
                   value={urlInput}
                   onChange={(e) => setUrlInput(e.target.value)}
                   placeholder="https://script.google.com/macros/s/.../exec"
-                  className="flex-1 h-10 px-3.5 text-xs font-mono text-zinc-800 bg-stone-50/80 border border-stone-200 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900 focus:ring-2 focus:ring-zinc-900/10 transition-all"
+                  className="flex-1 h-10 px-3.5 text-xs font-mono text-zinc-800 bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900 transition-colors"
                 />
                 <button
                   type="submit"
                   disabled={isSavingUrl}
-                  className="h-10 px-4 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 active:scale-[0.99] rounded-xl inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 shadow-xs transition-all disabled:opacity-60 cursor-pointer"
+                  className="h-10 px-4 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 active:scale-[0.99] rounded-xl inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors disabled:opacity-60 cursor-pointer"
                 >
                   <Check className="w-3.5 h-3.5" />
                   <span>{isSavingUrl ? 'Updating...' : 'Update Link & Sync'}</span>
@@ -587,7 +802,7 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
                   type="checkbox"
                   checked={pushOnSwitch}
                   onChange={(e) => setPushOnSwitch(e.target.checked)}
-                  className="rounded border-stone-300 text-teal-700 focus:ring-teal-700"
+                  className="rounded border-zinc-300 text-zinc-900 focus:ring-zinc-900"
                 />
                 <span>
                   Push all current students, visits, measurements, health profiles &amp; staff accounts to this sheet on save
@@ -597,30 +812,40 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
               {urlFeedback && (
                 <div
                   role={urlFeedback.type === 'error' ? 'alert' : 'status'}
-                  className={`p-3 rounded-xl border text-xs font-medium flex items-center gap-2 ${
+                  className={`banner-enter p-3 rounded-xl border text-xs font-medium flex items-center justify-between gap-2 ${
                     urlFeedback.type === 'success'
                       ? 'bg-emerald-50/90 border-emerald-200 text-emerald-900'
                       : 'bg-rose-50/90 border-rose-200 text-rose-900'
                   }`}
                 >
-                  {urlFeedback.type === 'success' ? (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                  ) : (
-                    <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                  )}
-                  <span>{urlFeedback.text}</span>
+                  <div className="flex items-center gap-2 min-w-0">
+                    {urlFeedback.type === 'success' ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    ) : (
+                      <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                    )}
+                    <span>{urlFeedback.text}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setUrlFeedback(null)}
+                    aria-label="Dismiss notification"
+                    className="p-1 rounded-lg text-current opacity-60 hover:opacity-100 hover:bg-black/5 transition-opacity shrink-0 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
                 </div>
               )}
             </form>
           )}
 
           {/* View & Copy Code.gs Controls */}
-          <div className="pt-4 border-t border-stone-100 space-y-3">
+          <div className="pt-4 border-t border-zinc-100 space-y-3">
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => setShowCode((v) => !v)}
-                className="px-3.5 py-2 text-xs font-semibold text-zinc-800 bg-white hover:bg-stone-50 border border-stone-200 rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                className="h-9 px-3.5 text-xs font-medium text-zinc-800 bg-white hover:bg-zinc-50 border border-zinc-200/90 rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer"
               >
                 {showCode ? (
                   <ChevronUp className="w-3.5 h-3.5" />
@@ -633,7 +858,7 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
               <button
                 type="button"
                 onClick={handleCopyCode}
-                className="px-3.5 py-2 text-xs font-semibold text-zinc-800 bg-stone-100 hover:bg-stone-200/80 border border-stone-200/80 rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                className="h-9 px-3.5 text-xs font-medium text-zinc-800 bg-zinc-100/80 hover:bg-zinc-200/70 rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer"
               >
                 {copiedCode ? (
                   <>
@@ -650,7 +875,7 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
             </div>
 
             {showCode && (
-              <pre className="p-4 rounded-xl bg-zinc-950 text-zinc-100 text-[11px] font-mono overflow-x-auto max-h-96 overflow-y-auto leading-relaxed">
+              <pre className="p-4 rounded-xl bg-zinc-950 text-zinc-100 text-xs font-mono overflow-x-auto max-h-96 overflow-y-auto leading-relaxed">
                 <code>{GOOGLE_APPS_SCRIPT_CODE}</code>
               </pre>
             )}

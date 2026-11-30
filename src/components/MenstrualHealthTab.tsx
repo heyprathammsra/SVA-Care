@@ -10,15 +10,17 @@ import {
   AlertCircle,
   CheckCircle2,
 } from 'lucide-react';
-import type {
-  StudentRecord,
-  MenstrualLogRecord,
-  ItemInventoryRecord,
+import {
+  formatStudentName,
+  type StudentRecord,
+  type MenstrualLogRecord,
+  type ItemInventoryRecord,
 } from '../utils/nurseLogic';
 import { getTodayLocalDateString } from '../utils/seedData';
 import { CustomSelect } from './CustomSelect';
 import { ModalDialog } from './ModalDialog';
 import type { ProgramsActionResult } from './ProgramsWorkspaceView';
+import { SmartAutocompleteInput, SmartAutocompleteTextarea } from './SmartAutocomplete';
 
 interface MenstrualHealthTabProps {
   students: StudentRecord[];
@@ -140,10 +142,7 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
     setCycleEndDate('');
     setFlowOrPainNotes('');
     setPadsIssued('');
-    const defaultSanitary = sanitaryItems.find((it) =>
-      /pad|sanitary|napkin/i.test(`${it.name} ${it.category}`)
-    );
-    setLinkedItemId(defaultSanitary?.item_id || '');
+    setLinkedItemId('');
     setIrregularFlag(false);
     setPrivateNotes('');
     setModalOpen(true);
@@ -229,11 +228,11 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
   return (
     <div className="space-y-4">
       {/* Calm Clinical Privacy Notice */}
-      <div className="px-4 py-3 rounded-xl bg-slate-50 border border-slate-200/90 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+      <div className="px-4 py-3 rounded-2xl bg-zinc-50 border border-zinc-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
         <div className="flex items-start gap-2.5 min-w-0">
-          <Lock className="w-4 h-4 text-slate-600 shrink-0 mt-0.5" />
-          <div className="text-xs text-slate-700 leading-relaxed">
-            <span className="font-semibold text-slate-900">Restricted to Nurse &amp; Admin only.</span>{' '}
+          <Lock className="w-4 h-4 text-zinc-600 shrink-0 mt-0.5" />
+          <div className="text-xs text-zinc-700 leading-relaxed">
+            <span className="font-semibold text-zinc-950">Restricted to Nurse &amp; Admin only.</span>{' '}
             Hidden from Hostel Warden accounts and excluded from default shared exports.
           </div>
         </div>
@@ -242,8 +241,8 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
           onClick={() => setDiscreetMask((v) => !v)}
           className={`self-start sm:self-center h-8 px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
             discreetMask
-              ? 'bg-slate-900 text-white border-slate-900'
-              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+              ? 'bg-zinc-900 text-white border-zinc-900'
+              : 'bg-white text-zinc-700 border-zinc-200/90 hover:bg-zinc-100'
           }`}
         >
           {discreetMask ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
@@ -253,7 +252,7 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
 
       {feedback && (
         <div
-          className={`px-4 py-3 rounded-xl border text-[13px] flex items-center justify-between gap-3 ${
+          className={`px-4 py-3 rounded-xl border text-xs font-medium flex items-center justify-between gap-3 ${
             feedback.type === 'success'
               ? 'bg-emerald-50/80 border-emerald-200 text-emerald-900'
               : 'bg-rose-50/90 border-rose-200 text-rose-900'
@@ -278,28 +277,28 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
       )}
 
       {/* Unified 3-Column Metric Strip */}
-      <div className="grid grid-cols-3 bg-white rounded-xl border border-slate-200/90 divide-x divide-slate-100 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-        <div className="px-3 py-2.5 sm:px-4 sm:py-3">
-          <div className="text-[11px] font-medium text-slate-500 whitespace-nowrap">
+      <div className="grid grid-cols-3 bg-white rounded-2xl border border-zinc-200/80 divide-x divide-zinc-100 overflow-hidden">
+        <div className="px-4 py-3.5 sm:px-5 sm:py-4">
+          <div className="text-xs font-medium text-zinc-500 whitespace-nowrap truncate">
             Logged Entries
           </div>
-          <div className="mt-0.5 text-lg sm:text-xl font-semibold text-slate-900 tabular-nums">
+          <div className="mt-1 text-xl sm:text-2xl font-semibold tracking-tight text-zinc-950 font-display tabular-nums leading-none">
             {metrics.totalEntries}
           </div>
         </div>
-        <div className="px-3 py-2.5 sm:px-4 sm:py-3">
-          <div className="text-[11px] font-medium text-slate-500 whitespace-nowrap">
+        <div className="px-4 py-3.5 sm:px-5 sm:py-4">
+          <div className="text-xs font-medium text-zinc-500 whitespace-nowrap truncate">
             Irregular Flagged
           </div>
-          <div className="mt-0.5 text-lg sm:text-xl font-semibold text-amber-700 tabular-nums">
+          <div className="mt-1 text-xl sm:text-2xl font-semibold tracking-tight text-amber-700 font-display tabular-nums leading-none">
             {metrics.irregularCount}
           </div>
         </div>
-        <div className="px-3 py-2.5 sm:px-4 sm:py-3">
-          <div className="text-[11px] font-medium text-slate-500 whitespace-nowrap">
+        <div className="px-4 py-3.5 sm:px-5 sm:py-4">
+          <div className="text-xs font-medium text-zinc-500 whitespace-nowrap truncate">
             Pads Issued
           </div>
-          <div className="mt-0.5 text-lg sm:text-xl font-semibold text-teal-800 tabular-nums">
+          <div className="mt-1 text-xl sm:text-2xl font-semibold tracking-tight text-teal-800 font-display tabular-nums leading-none">
             {metrics.totalPads}
           </div>
         </div>
@@ -309,13 +308,13 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2 flex-1">
           <div className="relative flex-1 min-w-[200px]">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search student, class, notes..."
-              className="w-full h-10 pl-9 pr-3 rounded-xl border border-slate-200 bg-white text-[13px] text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-teal-600"
+              className="w-full h-10 pl-9 pr-3 rounded-xl border border-zinc-200/90 bg-white text-sm text-zinc-950 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900"
             />
           </div>
           <div className="w-36 shrink-0">
@@ -335,7 +334,7 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
             className={`h-10 px-3 rounded-xl border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
               onlyIrregular
                 ? 'bg-amber-50 text-amber-900 border-amber-300'
-                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                : 'bg-white text-zinc-700 border-zinc-200/90 hover:bg-zinc-50'
             }`}
           >
             {onlyIrregular ? 'Showing Irregular Only' : 'Filter: Irregular'}
@@ -345,7 +344,7 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
         <button
           type="button"
           onClick={openNewModal}
-          className="h-10 px-4 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-xl inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+          className="h-10 px-4 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 rounded-xl inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
         >
           <Plus className="w-3.5 h-3.5" />
           <span>Log Entry</span>
@@ -353,47 +352,48 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
       </div>
 
       {/* Private Log List */}
-      <div className="bg-white rounded-xl border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden">
+      <div className="bg-white rounded-2xl border border-zinc-200/80 overflow-hidden">
         {filteredLogs.length === 0 ? (
           <div className="px-6 py-12 text-center">
-            <Lock className="w-8 h-8 text-slate-300 mx-auto mb-2.5" />
-            <p className="text-sm font-medium text-slate-800">
+            <Lock className="w-8 h-8 text-zinc-300 mx-auto mb-2.5" />
+            <p className="text-sm font-medium text-zinc-800">
               {menstrualLogs.length === 0
                 ? 'No menstrual care entries logged yet.'
                 : 'No entries match your current filter.'}
             </p>
-            <p className="text-xs text-slate-500 mt-1">
+            <p className="text-xs text-zinc-500 mt-1">
               Records logged here remain private to Nurse and Admin accounts and can optionally deduct pads from inventory.
             </p>
             <button
               type="button"
               onClick={openNewModal}
-              className="mt-4 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+              className="mt-4 h-9 px-4 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>Log First Entry</span>
             </button>
           </div>
         ) : (
-          <div className="divide-y divide-slate-100">
+          <div className="divide-y divide-zinc-100">
             {filteredLogs.map((log) => {
               const stu = studentById.get(log.student_id);
               const rawName = log.student_name || stu?.full_name || log.student_id;
-              const displayName = discreetMask ? maskStudentName(rawName) : rawName;
+              const formattedName = formatStudentName(rawName) || rawName;
+              const displayName = discreetMask ? maskStudentName(formattedName) : formattedName;
               const sec = log.section || stu?.section || '—';
               const roll = log.roll_number || stu?.roll_number || '—';
 
               return (
                 <div
                   key={log.menstrual_id}
-                  className="px-4 py-3.5 hover:bg-slate-50/70 transition-colors flex flex-col sm:flex-row sm:items-start justify-between gap-3"
+                  className="px-4 sm:px-5 py-3.5 hover:bg-zinc-50/70 transition-colors flex flex-col sm:flex-row sm:items-start justify-between gap-3"
                 >
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-[14px] font-semibold text-slate-900">
+                      <span className="text-sm font-semibold text-zinc-950">
                         {displayName}
                       </span>
-                      <span className="text-xs text-slate-500">
+                      <span className="text-xs text-zinc-500 tabular-nums">
                         {sec} · Roll {discreetMask ? '••' : roll}
                       </span>
                       {log.irregular_flag && (
@@ -403,13 +403,13 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
                       )}
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-600">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-zinc-600">
                       <span className="tabular-nums">
                         Start: {formatShortDate(log.cycle_start_date)}
                       </span>
                       {log.cycle_end_date && (
                         <>
-                          <span aria-hidden="true" className="text-slate-300">·</span>
+                          <span aria-hidden="true" className="text-zinc-300">·</span>
                           <span className="tabular-nums">
                             End: {formatShortDate(log.cycle_end_date)}
                           </span>
@@ -417,7 +417,7 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
                       )}
                       {log.pads_issued && log.pads_issued > 0 ? (
                         <>
-                          <span aria-hidden="true" className="text-slate-300">·</span>
+                          <span aria-hidden="true" className="text-zinc-300">·</span>
                           <span className="font-medium text-teal-800 tabular-nums">
                             {log.pads_issued} {log.pads_issued === 1 ? 'pad' : 'pads'} issued
                             {log.item_name ? ` (${log.item_name})` : ''}
@@ -427,9 +427,9 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
                     </div>
 
                     {(log.flow_or_pain_notes || log.private_notes) && (
-                      <div className="text-xs text-slate-600 leading-relaxed">
+                      <div className="text-xs text-zinc-600 leading-relaxed">
                         {discreetMask ? (
-                          <span className="italic text-slate-400">
+                          <span className="italic text-zinc-400">
                             Clinical notes hidden while Discreet Mask is active
                           </span>
                         ) : (
@@ -448,7 +448,7 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
                     <button
                       type="button"
                       onClick={() => openEditModal(log)}
-                      className="h-9 px-3 text-xs font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                      className="h-8 px-3 text-xs font-medium text-zinc-700 bg-white hover:bg-zinc-50 border border-zinc-200/90 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <Pencil className="w-3.5 h-3.5" />
                       <span>Edit</span>
@@ -457,7 +457,7 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
                       type="button"
                       onClick={() => setDeleteTarget(log)}
                       aria-label="Delete menstrual log entry"
-                      className="h-9 w-9 text-slate-400 hover:text-rose-600 hover:bg-rose-50 border border-transparent hover:border-rose-200 rounded-lg inline-flex items-center justify-center cursor-pointer transition-colors"
+                      className="h-8 w-8 text-zinc-400 hover:text-rose-600 hover:bg-rose-50 border border-transparent hover:border-rose-200 rounded-lg inline-flex items-center justify-center cursor-pointer transition-colors"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -479,12 +479,12 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
       >
         <form onSubmit={handleSave} className="space-y-4">
           {selectedStudentObj ? (
-            <div className="px-3.5 py-2.5 rounded-xl bg-teal-50/70 border border-teal-200/80 flex items-center justify-between gap-2">
+            <div className="px-3.5 py-2.5 rounded-xl bg-zinc-50 border border-zinc-200/90 flex items-center justify-between gap-2">
               <div>
-                <div className="text-sm font-semibold text-slate-900">
-                  {selectedStudentObj.full_name}
+                <div className="text-sm font-semibold text-zinc-950">
+                  {formatStudentName(selectedStudentObj.full_name) || selectedStudentObj.full_name}
                 </div>
-                <div className="text-xs text-teal-800">
+                <div className="text-xs text-zinc-500 tabular-nums">
                   {selectedStudentObj.section} · Roll {selectedStudentObj.roll_number}
                 </div>
               </div>
@@ -492,7 +492,7 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
                 <button
                   type="button"
                   onClick={() => setStudentId('')}
-                  className="text-xs font-medium text-teal-800 px-2.5 py-1 rounded-lg bg-white border border-teal-200 cursor-pointer"
+                  className="text-xs font-medium text-zinc-700 hover:text-zinc-950 px-2.5 py-1 rounded-lg bg-white border border-zinc-200/90 hover:bg-zinc-50 cursor-pointer"
                 >
                   Change
                 </button>
@@ -500,23 +500,24 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
             </div>
           ) : (
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1.5">
+              <label className="block text-xs font-medium text-zinc-700 mb-1.5">
                 Student *
               </label>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mb-2">
                 <div className="relative sm:col-span-2">
-                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
                     value={pickerQuery}
                     onChange={(e) => setPickerQuery(e.target.value)}
                     placeholder="Search student name or roll no..."
-                    className="w-full h-9 pl-8.5 pr-3 rounded-lg border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-teal-600"
+                    className="w-full h-9 pl-8.5 pr-3 rounded-xl border border-zinc-200/90 bg-zinc-50/70 text-xs text-zinc-950 focus:bg-white focus:outline-none focus:border-zinc-900"
                   />
                 </div>
                 <CustomSelect
                   value={pickerClass}
                   onChange={setPickerClass}
+                  variant="subtle"
                   options={[
                     { value: 'ALL', label: 'All Classes' },
                     ...classes.map((c) => ({ value: c, label: c })),
@@ -524,16 +525,18 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
                   size="sm"
                 />
               </div>
-              <div className="max-h-36 overflow-y-auto rounded-xl border border-slate-200 divide-y divide-slate-100">
+              <div className="max-h-36 overflow-y-auto rounded-xl border border-zinc-200/90 divide-y divide-zinc-100">
                 {pickerFiltered.map((stu) => (
                   <button
                     key={stu.student_id}
                     type="button"
                     onClick={() => setStudentId(stu.student_id)}
-                    className="w-full px-3 py-2 text-left hover:bg-teal-50/70 text-xs flex items-center justify-between cursor-pointer"
+                    className="w-full px-3 py-2 text-left hover:bg-zinc-50 text-xs flex items-center justify-between cursor-pointer"
                   >
-                    <span className="font-medium text-slate-900">{stu.full_name}</span>
-                    <span className="text-slate-500">
+                    <span className="font-medium text-zinc-950">
+                      {formatStudentName(stu.full_name) || stu.full_name}
+                    </span>
+                    <span className="text-zinc-500 tabular-nums">
                       {stu.section} · Roll {stu.roll_number}
                     </span>
                   </button>
@@ -544,7 +547,7 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
+              <label className="block text-xs font-medium text-zinc-700 mb-1.5">
                 Cycle Start Date *
               </label>
               <input
@@ -552,25 +555,25 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
                 required
                 value={cycleStartDate}
                 onChange={(e) => setCycleStartDate(e.target.value)}
-                className="w-full h-10 px-3 rounded-lg border border-slate-200 text-sm text-slate-900 focus:outline-none focus:border-teal-600"
+                className="w-full h-10 px-3 rounded-xl border border-zinc-200/90 bg-zinc-50/70 text-sm text-zinc-950 focus:bg-white focus:outline-none focus:border-zinc-900"
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
+              <label className="block text-xs font-medium text-zinc-700 mb-1.5">
                 Cycle End Date (Optional)
               </label>
               <input
                 type="date"
                 value={cycleEndDate}
                 onChange={(e) => setCycleEndDate(e.target.value)}
-                className="w-full h-10 px-3 rounded-lg border border-slate-200 text-sm text-slate-900 focus:outline-none focus:border-teal-600"
+                className="w-full h-10 px-3 rounded-xl border border-zinc-200/90 bg-zinc-50/70 text-sm text-zinc-950 focus:bg-white focus:outline-none focus:border-zinc-900"
               />
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-start">
+            <div className="sm:col-span-5">
+              <label className="block text-xs font-medium text-zinc-700 mb-1.5">
                 Pads Issued
               </label>
               <input
@@ -580,19 +583,46 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
                 value={padsIssued}
                 onChange={(e) => setPadsIssued(e.target.value)}
                 placeholder="0"
-                className="w-full h-10 px-3 rounded-lg border border-slate-200 text-sm tabular-nums text-slate-900 focus:outline-none focus:border-teal-600"
+                className="w-full h-10 px-3 rounded-xl border border-zinc-200/90 bg-zinc-50/70 text-sm tabular-nums text-zinc-950 focus:bg-white focus:outline-none focus:border-zinc-900"
               />
+              <div
+                data-testid="menstrual-pad-quick-chips"
+                className="flex items-center gap-1.5 mt-1.5"
+              >
+                {[
+                  { label: '1 Pad', value: '1' },
+                  { label: '2 Pads', value: '2' },
+                  { label: '3 Pads', value: '3' },
+                ].map((chip) => {
+                  const isSelected = padsIssued.trim() === chip.value;
+                  return (
+                    <button
+                      key={chip.value}
+                      type="button"
+                      onClick={() => setPadsIssued(chip.value)}
+                      className={`h-7 px-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer tabular-nums whitespace-nowrap ${
+                        isSelected
+                          ? 'bg-zinc-900 text-white border border-zinc-900'
+                          : 'bg-zinc-100/90 text-zinc-700 border border-zinc-200/80 hover:bg-zinc-200/70'
+                      }`}
+                    >
+                      {chip.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
             {!editingLog && (
-              <div className="sm:col-span-2">
-                <label className="block text-xs font-medium text-slate-700 mb-1">
+              <div className="sm:col-span-7">
+                <label className="block text-xs font-medium text-zinc-700 mb-1.5">
                   Auto-Deduct From Supplies Inventory (Optional)
                 </label>
                 <CustomSelect
                   value={linkedItemId}
                   onChange={setLinkedItemId}
+                  variant="subtle"
                   options={[
-                    { value: '', label: 'Do not deduct from stock' },
+                    { value: '', label: 'Manual entry (no stock deduction)' },
                     ...sanitaryItems.map((it) => ({
                       value: it.item_id,
                       label: `${it.name} (${it.current_stock} ${it.unit})`,
@@ -605,16 +635,50 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">
+            <label className="block text-xs font-medium text-zinc-700 mb-1.5">
               Flow / Cramps / Comfort Notes
             </label>
-            <input
-              type="text"
+            <SmartAutocompleteInput
+              domain={['notes', 'observation']}
               value={flowOrPainNotes}
-              onChange={(e) => setFlowOrPainNotes(e.target.value)}
+              onValueChange={setFlowOrPainNotes}
               placeholder="e.g. Mild cramps, warm water bag provided, rested 30 mins"
-              className="w-full h-10 px-3 rounded-lg border border-slate-200 text-sm text-slate-900 focus:outline-none focus:border-teal-600"
+              className="w-full h-10 px-3 rounded-xl border border-zinc-200/90 bg-zinc-50/70 text-sm text-zinc-950 focus:bg-white focus:outline-none focus:border-zinc-900"
             />
+            <div
+              data-testid="menstrual-flow-quick-chips"
+              className="flex flex-wrap items-center gap-1.5 mt-2"
+            >
+              {[
+                'Issued sanitary pad · Returned to class',
+                'Mild cramps · Hot water bag & 20 mins rest',
+                'Dysmenorrhea · Rested & hydrated',
+                'Heavy flow · Monitored in infirmary',
+              ].map((preset) => {
+                const isSelected = flowOrPainNotes.toLowerCase().includes(preset.toLowerCase());
+                return (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => {
+                      setFlowOrPainNotes((prev) => {
+                        const clean = prev.trim();
+                        if (!clean) return preset;
+                        if (clean.toLowerCase().includes(preset.toLowerCase())) return clean;
+                        return `${clean}; ${preset}`;
+                      });
+                    }}
+                    className={`h-7 px-2.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'bg-zinc-900 text-white border border-zinc-900 font-semibold'
+                        : 'bg-zinc-100/80 text-zinc-700 border border-zinc-200/80 hover:bg-zinc-200/70 hover:text-zinc-950'
+                    }`}
+                  >
+                    {preset}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <label className="flex items-center gap-2.5 cursor-pointer select-none">
@@ -622,39 +686,40 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
               type="checkbox"
               checked={irregularFlag}
               onChange={(e) => setIrregularFlag(e.target.checked)}
-              className="w-4 h-4 rounded border-slate-300 text-amber-600 focus:ring-amber-500"
+              className="w-4 h-4 rounded border-zinc-300 text-zinc-900 focus:ring-zinc-900"
             />
-            <span className="text-sm text-slate-800 font-medium">
+            <span className="text-sm text-zinc-800 font-medium">
               Flag irregular cycle or severe pain for nurse follow-up
             </span>
           </label>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">
+            <label className="block text-xs font-medium text-zinc-700 mb-1.5">
               Private Clinical Notes
             </label>
-            <textarea
+            <SmartAutocompleteTextarea
+              domain="notes"
               rows={2}
               value={privateNotes}
-              onChange={(e) => setPrivateNotes(e.target.value)}
+              onValueChange={setPrivateNotes}
               placeholder="Any discreet observations or follow-up guidance..."
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 text-sm text-slate-900 focus:outline-none focus:border-teal-600 resize-none"
+              className="w-full px-3 py-2.5 rounded-xl border border-zinc-200/90 bg-zinc-50/70 text-sm text-zinc-950 focus:bg-white focus:outline-none focus:border-zinc-900 resize-none"
             />
           </div>
 
-          <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-zinc-100">
             <button
               type="button"
               disabled={busy}
               onClick={() => setModalOpen(false)}
-              className="h-10 px-4 text-xs font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-xl cursor-pointer"
+              className="h-9 px-3.5 text-xs font-medium text-zinc-700 bg-white hover:bg-zinc-50 border border-zinc-200/90 rounded-xl cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={busy || !studentId}
-              className="h-10 px-5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-xl disabled:opacity-50 cursor-pointer"
+              className="h-9 px-4 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 rounded-xl disabled:opacity-50 cursor-pointer"
             >
               {busy ? 'Saving...' : editingLog ? 'Save Changes' : 'Save Confidential Entry'}
             </button>
@@ -671,16 +736,16 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
         maxWidthClass="max-w-sm"
       >
         <div className="space-y-4">
-          <p className="text-sm text-slate-700">
+          <p className="text-sm text-zinc-700">
             Remove the menstrual care entry dated{' '}
-            <span className="font-semibold font-mono">{deleteTarget?.cycle_start_date}</span>?
+            <span className="font-semibold tabular-nums">{deleteTarget?.cycle_start_date}</span>?
           </p>
           <div className="flex items-center justify-end gap-2">
             <button
               type="button"
               disabled={busy}
               onClick={() => setDeleteTarget(null)}
-              className="h-9 px-3.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg cursor-pointer"
+              className="h-9 px-3.5 text-xs font-medium text-zinc-700 bg-white border border-zinc-200/90 hover:bg-zinc-50 rounded-xl cursor-pointer"
             >
               Cancel
             </button>
@@ -688,7 +753,7 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
               type="button"
               disabled={busy}
               onClick={handleConfirmDelete}
-              className="h-9 px-4 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg disabled:opacity-60 cursor-pointer"
+              className="h-9 px-4 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-xl disabled:opacity-60 cursor-pointer"
             >
               {busy ? 'Deleting...' : 'Delete Entry'}
             </button>

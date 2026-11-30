@@ -1,9 +1,5 @@
 import React, { useState, useMemo, useDeferredValue, useEffect } from 'react';
 import {
-  Users,
-  UserPlus,
-  Layers,
-  GraduationCap,
   Pencil,
   Trash2,
   Check,
@@ -11,23 +7,30 @@ import {
   Eye,
   EyeOff,
   Search,
-  ShieldCheck,
   FileSpreadsheet,
   ArrowLeft,
   AlertCircle,
   CheckCircle2,
   Plus,
-  Clock,
+  ShieldCheck,
+  RefreshCw,
 } from 'lucide-react';
 import {
   sanitizeClassSectionName,
   searchStudents,
   formatHHMMTo12h,
+  formatStudentName,
   DEFAULT_INFIRMARY_SETTINGS,
   type StudentRecord,
   type AppUserRecord,
   type InfirmarySettings,
 } from '../utils/nurseLogic';
+import {
+  filterAuditEvents,
+  formatAuditEventMeta,
+  type AuditEventCategory,
+  type SecurityAuditEventItem,
+} from '../utils/enterpriseHelpers';
 import { type AuthRole, type AuthUser } from '../utils/auth';
 import { CustomSelect } from './CustomSelect';
 import { ModalDialog } from './ModalDialog';
@@ -35,6 +38,15 @@ import { ModalDialog } from './ModalDialog';
 export interface AdminActionResult {
   ok: boolean;
   message: string;
+}
+
+export interface SecurityAuditPayload {
+  ok: boolean;
+  activeSessions?: number;
+  hashedUsersCount?: number;
+  totalUsersCount?: number;
+  recentEvents?: SecurityAuditEventItem[];
+  message?: string;
 }
 
 interface AdminPanelViewProps {
@@ -57,28 +69,31 @@ interface AdminPanelViewProps {
   onUpsertUser: (user: AppUserRecord) => Promise<AdminActionResult>;
   onDeleteUser: (username: string) => Promise<AdminActionResult>;
   onUpdateSchoolHours?: (start: string, end: string) => Promise<AdminActionResult>;
+  onFetchSecurityAudit?: () => Promise<SecurityAuditPayload>;
+  initialTab?: AdminTab;
+  initialTabNonce?: number;
   onOpenStudentProfile: (studentId: string) => void;
   onOpenSheetsSetup: () => void;
   onBackToHome: () => void;
 }
 
-type AdminTab = 'users' | 'classes' | 'students' | 'hours';
+export type AdminTab = 'users' | 'classes' | 'students' | 'hours' | 'audit';
 
-const ROLE_LABELS: Record<AuthRole, { label: string; defaultBadge: string; pillClass: string }> = {
+const ROLE_META: Record<AuthRole, { label: string; defaultBadge: string; textClass: string }> = {
   admin: {
     label: 'Admin',
     defaultBadge: 'System Admin',
-    pillClass: 'bg-slate-900 text-white',
+    textClass: 'text-zinc-900 font-medium',
   },
   nurse: {
     label: 'Nurse',
     defaultBadge: 'Infirmary Nurse',
-    pillClass: 'bg-teal-50 text-teal-800 border border-teal-200/80',
+    textClass: 'text-teal-700 font-medium',
   },
   warden: {
     label: 'Warden',
     defaultBadge: 'Hostel Warden',
-    pillClass: 'bg-amber-50 text-amber-900 border border-amber-200/80',
+    textClass: 'text-amber-700 font-medium',
   },
 };
 
@@ -96,15 +111,53 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   onUpsertUser,
   onDeleteUser,
   onUpdateSchoolHours,
+  onFetchSecurityAudit,
+  initialTab,
+  initialTabNonce,
   onOpenStudentProfile,
   onOpenSheetsSetup,
   onBackToHome,
 }) => {
-  const [activeTab, setActiveTab] = useState<AdminTab>('users');
+  const [activeTab, setActiveTab] = useState<AdminTab>(initialTab || 'users');
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null
   );
   const [busy, setBusy] = useState(false);
+
+  // Admin Activity & Security Audit Log state
+  const [auditData, setAuditData] = useState<SecurityAuditPayload | null>(null);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditCategory, setAuditCategory] = useState<AuditEventCategory>('all');
+  const [auditSearch, setAuditSearch] = useState('');
+
+  useEffect(() => {
+    if (initialTab) {
+      setActiveTab(initialTab);
+      setFeedback(null);
+    }
+  }, [initialTab, initialTabNonce]);
+
+  const loadSecurityAudit = async () => {
+    if (!onFetchSecurityAudit) return;
+    setAuditLoading(true);
+    try {
+      const res = await onFetchSecurityAudit();
+      setAuditData(res);
+    } finally {
+      setAuditLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'audit' && onFetchSecurityAudit) {
+      void loadSecurityAudit();
+    }
+  }, [activeTab]);
+
+  const filteredAuditEvents = useMemo(
+    () => filterAuditEvents(auditData?.recentEvents || [], auditCategory, auditSearch),
+    [auditData?.recentEvents, auditCategory, auditSearch]
+  );
 
   // School Hours / Shift Settings state
   const [hoursStart, setHoursStart] = useState(
@@ -119,6 +172,12 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     setHoursEnd(settings.school_hours_end || DEFAULT_INFIRMARY_SETTINGS.school_hours_end);
   }, [settings.school_hours_start, settings.school_hours_end]);
 
+  useEffect(() => {
+    if (!feedback || feedback.type !== 'success') return;
+    const timer = window.setTimeout(() => setFeedback(null), 3500);
+    return () => window.clearTimeout(timer);
+  }, [feedback]);
+
   // ============================================================================
   // USERS & ROLES STATE
   // ============================================================================
@@ -132,7 +191,6 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   const [userStatusInput, setUserStatusInput] = useState<'Active' | 'Inactive'>('Active');
   const [confirmDeleteUser, setConfirmDeleteUser] = useState<string | null>(null);
 
-  // Users strictly loaded from authenticated Admin server response (zero hardcoded client passwords)
   const effectiveUsers = useMemo(() => {
     const byKey = new Map<string, AppUserRecord>();
     for (const u of users) {
@@ -149,7 +207,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   }, [users]);
 
   // ============================================================================
-  // CLASSES (SECTIONS ONLY — NO GRADE NUMBERS) STATE
+  // CLASSES STATE
   // ============================================================================
   const [newClassInput, setNewClassInput] = useState('');
   const [renamingClass, setRenamingClass] = useState<string | null>(null);
@@ -193,6 +251,17 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   const [editStuStatus, setEditStuStatus] = useState<'Active' | 'Inactive'>('Active');
 
   const deferredStudentSearch = useDeferredValue(studentSearch);
+  const [adminVisibleStudents, setAdminVisibleStudents] = useState<number>(50);
+
+  useEffect(() => {
+    setAdminVisibleStudents(50);
+  }, [deferredStudentSearch, studentClassFilter, studentStatusFilter]);
+
+  useEffect(() => {
+    if (classes.length > 0 && !classes.includes(createStuClass)) {
+      setCreateStuClass(classes[0]);
+    }
+  }, [classes, createStuClass]);
 
   const filteredStudents = useMemo(() => {
     let list = searchStudents(students, deferredStudentSearch, studentClassFilter);
@@ -272,7 +341,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
             : roleInput === 'nurse'
               ? 'School Nurse'
               : `${cleanUsername} (Hostel Warden)`),
-        badge_title: badgeTitleInput.trim() || ROLE_LABELS[roleInput].defaultBadge,
+        badge_title: badgeTitleInput.trim() || ROLE_META[roleInput].defaultBadge,
         active_status: userStatusInput,
       });
       showToast(res);
@@ -437,50 +506,37 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   };
 
   return (
-    <div className="max-w-5xl mx-auto space-y-4 sm:space-y-6">
-      {/* Desktop Top Action Strip (Mobile already has dedicated Back + Sheets buttons in header) */}
-      <div className="hidden sm:flex flex-wrap items-center justify-between gap-2">
-        <button
-          type="button"
-          onClick={onBackToHome}
-          className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-xl hover:bg-slate-50 transition-colors inline-flex items-center gap-1.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] cursor-pointer"
-        >
-          <ArrowLeft className="w-3.5 h-3.5" />
-          Back to Infirmary Desk
-        </button>
-
-        <button
-          type="button"
-          onClick={onOpenSheetsSetup}
-          className="px-3.5 py-2 text-xs font-semibold text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200/80 rounded-xl transition-colors inline-flex items-center gap-1.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] cursor-pointer"
-        >
-          <FileSpreadsheet className="w-3.5 h-3.5" />
-          <span>Google Sheets &amp; Excel Backup</span>
-        </button>
-      </div>
-
-      {/* Page Heading */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 sm:gap-3 border-b border-slate-200/80 pb-3.5 sm:pb-4">
+    <div className="max-w-5xl mx-auto space-y-5 sm:space-y-6">
+      {/* Page Heading & Actions */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="min-w-0">
-          <p className="text-[11px] sm:text-xs font-semibold text-teal-700 flex items-center gap-1.5">
-            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">Administrator Portal · {currentUser.displayName}</span>
-          </p>
-          <h1 className="text-xl sm:text-3xl font-semibold text-slate-900 font-display tracking-tight mt-0.5 leading-tight">
-            <span className="sm:hidden">Admin Console</span>
-            <span className="hidden sm:inline">Users, Classes &amp; Student Management</span>
+          <h1 className="text-xl sm:text-2xl font-semibold text-zinc-950 font-display tracking-tight leading-tight">
+            Admin Settings
           </h1>
-          <p className="hidden sm:block text-sm text-slate-500 mt-1">
-            Create staff accounts with roles, manage classes by section name, and add or edit student records.
+          <p className="text-xs text-zinc-500 mt-1 tabular-nums">
+            {effectiveUsers.length} {effectiveUsers.length === 1 ? 'account' : 'accounts'} ·{' '}
+            {classes.length} classes · {students.length} students
           </p>
         </div>
 
-        <div className="flex items-center gap-3 sm:gap-4 text-xs font-mono tabular-nums text-slate-500 shrink-0">
-          <span>{effectiveUsers.length} users</span>
-          <span className="text-slate-300">·</span>
-          <span>{classes.length} classes</span>
-          <span className="text-slate-300">·</span>
-          <span>{students.length} students</span>
+        <div className="hidden sm:flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onBackToHome}
+            className="h-9 px-3.5 text-xs font-medium text-zinc-700 bg-white border border-zinc-200/90 rounded-xl hover:bg-zinc-50 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Back</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenSheetsSetup}
+            className="h-9 px-3.5 text-xs font-medium text-zinc-700 bg-white border border-zinc-200/90 rounded-xl hover:bg-zinc-50 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 text-zinc-500" />
+            <span>Sheets &amp; Exports</span>
+          </button>
         </div>
       </div>
 
@@ -488,10 +544,10 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       {feedback && (
         <div
           role={feedback.type === 'error' ? 'alert' : 'status'}
-          className={`p-3.5 rounded-xl border flex items-center justify-between gap-3 text-xs font-medium ${
+          className={`banner-enter px-4 py-3 rounded-xl border flex items-center justify-between gap-3 text-xs font-medium ${
             feedback.type === 'success'
-              ? 'bg-emerald-50/90 border-emerald-200 text-emerald-900'
-              : 'bg-rose-50/90 border-rose-200 text-rose-900'
+              ? 'bg-emerald-50/80 border-emerald-200/80 text-emerald-900'
+              : 'bg-rose-50/80 border-rose-200/80 text-rose-900'
           }`}
         >
           <span className="flex items-center gap-2">
@@ -505,7 +561,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
           <button
             type="button"
             onClick={() => setFeedback(null)}
-            className="text-slate-500 hover:text-slate-900 p-0.5 cursor-pointer"
+            className="text-zinc-400 hover:text-zinc-900 p-0.5 cursor-pointer"
             aria-label="Dismiss notification"
           >
             <X className="w-3.5 h-3.5" />
@@ -513,11 +569,11 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         </div>
       )}
 
-      {/* Sub-navigation Tabs (Single row on mobile & desktop) */}
+      {/* Segmented Navigation Tabs */}
       <div
         role="tablist"
         aria-label="Admin management sections"
-        className={`grid ${onUpdateSchoolHours ? 'grid-cols-4' : 'grid-cols-3'} sm:inline-flex items-center gap-1 p-1 bg-slate-100/90 border border-slate-200/70 rounded-xl w-full sm:w-auto`}
+        className={`grid ${onUpdateSchoolHours ? 'grid-cols-4' : 'grid-cols-3'} sm:inline-flex items-center gap-1 p-1 bg-zinc-200/60 rounded-xl w-full sm:w-auto`}
       >
         <button
           type="button"
@@ -527,16 +583,13 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
             setActiveTab('users');
             setFeedback(null);
           }}
-          className={`px-1.5 sm:px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-all inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${
+          className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-all duration-150 whitespace-nowrap cursor-pointer ${
             activeTab === 'users'
-              ? 'bg-white text-slate-900 shadow-xs'
-              : 'text-slate-600 hover:text-slate-900'
+              ? 'bg-white text-zinc-950 font-semibold shadow-2xs'
+              : 'text-zinc-600 hover:text-zinc-900'
           }`}
         >
-          <UserPlus className="hidden sm:block w-4 h-4 shrink-0 text-teal-700" />
-          <span className="sm:hidden">Users</span>
-          <span className="hidden sm:inline">Staff Users &amp; Roles</span>
-          <span className="hidden sm:inline font-mono text-[11px] text-slate-400">({effectiveUsers.length})</span>
+          Staff
         </button>
 
         <button
@@ -547,16 +600,13 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
             setActiveTab('classes');
             setFeedback(null);
           }}
-          className={`px-1.5 sm:px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-all inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${
+          className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-all duration-150 whitespace-nowrap cursor-pointer ${
             activeTab === 'classes'
-              ? 'bg-white text-slate-900 shadow-xs'
-              : 'text-slate-600 hover:text-slate-900'
+              ? 'bg-white text-zinc-950 font-semibold shadow-2xs'
+              : 'text-zinc-600 hover:text-zinc-900'
           }`}
         >
-          <Layers className="hidden sm:block w-4 h-4 shrink-0 text-teal-700" />
-          <span className="sm:hidden">Classes</span>
-          <span className="hidden sm:inline">Classes (Sections)</span>
-          <span className="hidden sm:inline font-mono text-[11px] text-slate-400">({classes.length})</span>
+          Classes
         </button>
 
         <button
@@ -567,15 +617,13 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
             setActiveTab('students');
             setFeedback(null);
           }}
-          className={`px-1.5 sm:px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-all inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${
+          className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-all duration-150 whitespace-nowrap cursor-pointer ${
             activeTab === 'students'
-              ? 'bg-white text-slate-900 shadow-xs'
-              : 'text-slate-600 hover:text-slate-900'
+              ? 'bg-white text-zinc-950 font-semibold shadow-2xs'
+              : 'text-zinc-600 hover:text-zinc-900'
           }`}
         >
-          <GraduationCap className="hidden sm:block w-4 h-4 shrink-0 text-teal-700" />
-          <span>Students</span>
-          <span className="hidden sm:inline font-mono text-[11px] text-slate-400">({students.length})</span>
+          Students
         </button>
 
         {onUpdateSchoolHours && (
@@ -593,43 +641,57 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
               setActiveTab('hours');
               setFeedback(null);
             }}
-            className={`px-1.5 sm:px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-all inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${
+            className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-all duration-150 whitespace-nowrap cursor-pointer ${
               activeTab === 'hours'
-                ? 'bg-white text-slate-900 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
+                ? 'bg-white text-zinc-950 font-semibold shadow-2xs'
+                : 'text-zinc-600 hover:text-zinc-900'
             }`}
           >
-            <Clock className="hidden sm:block w-4 h-4 shrink-0 text-teal-700" />
-            <span className="sm:hidden">Hours</span>
-            <span className="hidden sm:inline">Infirmary Hours</span>
+            Hours
+          </button>
+        )}
+
+        {onFetchSecurityAudit && (
+          <button
+            type="button"
+            role="tab"
+            data-testid="admin-tab-audit"
+            aria-selected={activeTab === 'audit'}
+            onClick={() => {
+              setActiveTab('audit');
+              setFeedback(null);
+            }}
+            className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-all duration-150 whitespace-nowrap cursor-pointer ${
+              activeTab === 'audit'
+                ? 'bg-white text-zinc-950 font-semibold shadow-2xs'
+                : 'text-zinc-600 hover:text-zinc-900'
+            }`}
+          >
+            Activity &amp; Security
           </button>
         )}
       </div>
 
+      <div key={activeTab} className="panel-enter">
       {/* ========================================================================
-          TAB 1: STAFF USERS & ROLES
+          TAB 1: STAFF ACCOUNTS
       ======================================================================== */}
       {activeTab === 'users' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Left: Create / Edit User Form */}
+          {/* Left: Create / Edit Staff Form */}
           <form
             onSubmit={handleSaveUserSubmit}
-            className="lg:col-span-5 bg-white border border-slate-200/90 rounded-2xl p-5 sm:p-6 shadow-xs space-y-4"
+            className="lg:col-span-5 bg-white border border-zinc-200/80 rounded-2xl p-5 sm:p-6 space-y-4"
           >
-            <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
-              <div>
-                <h2 className="text-base font-semibold text-slate-900 font-display">
-                  {editingUsername ? `Edit User: ${editingUsername}` : 'Create New User'}
-                </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Assign a login ID, password, and portal role.
-                </p>
-              </div>
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-zinc-100">
+              <h2 className="text-sm font-semibold text-zinc-950 font-display">
+                {editingUsername ? `Edit ${editingUsername}` : 'Add Staff Account'}
+              </h2>
               {editingUsername && (
                 <button
                   type="button"
                   onClick={resetUserForm}
-                  className="text-xs font-medium text-slate-500 hover:text-slate-900 cursor-pointer"
+                  className="text-xs font-medium text-zinc-500 hover:text-zinc-900 cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -638,8 +700,8 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
 
             <div className="space-y-3.5">
               <div>
-                <label htmlFor="admin-user-id" className="block text-xs font-semibold text-slate-700 mb-1">
-                  User ID (Login Username) *
+                <label htmlFor="admin-user-id" className="block text-xs font-medium text-zinc-700 mb-1.5">
+                  Username *
                 </label>
                 <input
                   id="admin-user-id"
@@ -648,13 +710,13 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                   disabled={Boolean(editingUsername)}
                   onChange={(e) => setUserIdInput(e.target.value)}
                   placeholder="e.g. nurse2, warden_priya"
-                  className="w-full h-10 px-3 text-sm font-mono bg-slate-50/80 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:border-slate-900 disabled:opacity-60 disabled:bg-slate-100"
+                  className="w-full h-10 px-3 text-sm bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900 disabled:opacity-60 disabled:bg-zinc-100 transition-colors"
                 />
               </div>
 
               <div>
-                <label htmlFor="admin-user-password" className="block text-xs font-semibold text-slate-700 mb-1">
-                  {editingUsername ? 'Reset Password (Optional)' : 'Password *'}
+                <label htmlFor="admin-user-password" className="block text-xs font-medium text-zinc-700 mb-1.5">
+                  {editingUsername ? 'New Password (Optional)' : 'Password *'}
                 </label>
                 <div className="relative">
                   <input
@@ -664,29 +726,26 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                     onChange={(e) => setPasswordInput(e.target.value)}
                     placeholder={
                       editingUsername
-                        ? 'Leave blank to keep current password'
-                        : 'Minimum 6 characters (scrypt hashed)'
+                        ? 'Leave blank to keep current'
+                        : 'Minimum 6 characters'
                     }
-                    className="w-full h-10 pl-3 pr-10 text-sm font-mono bg-slate-50/80 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:border-slate-900"
+                    className="w-full h-10 pl-3 pr-10 text-sm bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900 transition-colors"
                   />
                   <button
                     type="button"
                     onClick={() => setShowFormPassword((v) => !v)}
                     aria-label={showFormPassword ? 'Hide password' : 'Show password'}
-                    className="absolute right-2.5 top-2.5 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    className="absolute right-2.5 top-2.5 p-1 text-zinc-400 hover:text-zinc-700 cursor-pointer"
                   >
                     {showFormPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
-                <p className="text-[11px] text-slate-500 mt-1">
-                  Passwords are one-way hashed with salted scrypt and never stored or displayed in plain text.
-                </p>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label htmlFor="admin-user-role" className="block text-xs font-semibold text-slate-700 mb-1">
-                    Defined Role *
+                  <label htmlFor="admin-user-role" className="block text-xs font-medium text-zinc-700 mb-1.5">
+                    Role *
                   </label>
                   <CustomSelect
                     id="admin-user-role"
@@ -704,8 +763,8 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                 </div>
 
                 <div>
-                  <label htmlFor="admin-user-status" className="block text-xs font-semibold text-slate-700 mb-1">
-                    Account Status
+                  <label htmlFor="admin-user-status" className="block text-xs font-medium text-zinc-700 mb-1.5">
+                    Status
                   </label>
                   <CustomSelect
                     id="admin-user-status"
@@ -723,30 +782,30 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
               </div>
 
               <div>
-                <label htmlFor="admin-user-display" className="block text-xs font-semibold text-slate-700 mb-1">
-                  Display Name
+                <label htmlFor="admin-user-display" className="block text-xs font-medium text-zinc-700 mb-1.5">
+                  Full Name
                 </label>
                 <input
                   id="admin-user-display"
                   type="text"
                   value={displayNameInput}
                   onChange={(e) => setDisplayNameInput(e.target.value)}
-                  placeholder="e.g. Sister Meera / Warden Rahul"
-                  className="w-full h-10 px-3 text-sm bg-slate-50/80 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:border-slate-900"
+                  placeholder="e.g. Sister Meera"
+                  className="w-full h-10 px-3 text-sm bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900 transition-colors"
                 />
               </div>
 
               <div>
-                <label htmlFor="admin-user-badge" className="block text-xs font-semibold text-slate-700 mb-1">
-                  Title / Label (Optional)
+                <label htmlFor="admin-user-badge" className="block text-xs font-medium text-zinc-700 mb-1.5">
+                  Title (Optional)
                 </label>
                 <input
                   id="admin-user-badge"
                   type="text"
                   value={badgeTitleInput}
                   onChange={(e) => setBadgeTitleInput(e.target.value)}
-                  placeholder={ROLE_LABELS[roleInput].defaultBadge}
-                  className="w-full h-10 px-3 text-sm bg-slate-50/80 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:border-slate-900"
+                  placeholder={ROLE_META[roleInput].defaultBadge}
+                  className="w-full h-10 px-3 text-sm bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900 transition-colors"
                 />
               </div>
             </div>
@@ -754,92 +813,84 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
             <button
               type="submit"
               disabled={busy}
-              className="w-full h-10 px-4 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 active:scale-[0.99] rounded-xl transition-all inline-flex items-center justify-center gap-1.5 shadow-xs disabled:opacity-60 cursor-pointer"
+              className="w-full h-10 px-4 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 active:scale-[0.99] rounded-xl transition-all inline-flex items-center justify-center gap-1.5 disabled:opacity-60 cursor-pointer"
             >
-              <Check className="w-4 h-4" />
-              <span>{editingUsername ? 'Save User Changes' : 'Create User Account'}</span>
+              <Check className="w-3.5 h-3.5" />
+              <span>{editingUsername ? 'Save Changes' : 'Create Account'}</span>
             </button>
           </form>
 
-          {/* Right: Existing Staff Accounts List */}
-          <div className="lg:col-span-7 bg-white border border-slate-200/90 rounded-2xl shadow-xs overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
-              <div>
-                <h2 className="text-base font-semibold text-slate-900 font-display">
-                  Authorized Staff Accounts
-                </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Changes apply immediately at login and sync with your school backend.
-                </p>
-              </div>
+          {/* Right: Clean Minimalist Staff Accounts List */}
+          <div className="lg:col-span-7 bg-white border border-zinc-200/80 rounded-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-zinc-100 flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-zinc-950 font-display">
+                Staff Accounts
+              </h2>
+              <span className="text-xs text-zinc-400 tabular-nums">
+                {effectiveUsers.length} total
+              </span>
             </div>
 
-            <div className="divide-y divide-slate-100">
+            <div className="divide-y divide-zinc-100">
               {effectiveUsers.map((u) => {
                 const isSelf = u.username.toLowerCase() === currentUser.username.toLowerCase();
-                const roleMeta = ROLE_LABELS[u.role];
+                const roleMeta = ROLE_META[u.role];
+                const isEditingThis = editingUsername === u.username;
                 return (
                   <div
                     key={u.username}
-                    className="p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/60 transition-colors"
+                    className={`px-5 py-4 flex items-center justify-between gap-4 transition-colors ${
+                      isEditingThis ? 'bg-zinc-50/90' : 'hover:bg-zinc-50/60'
+                    }`}
                   >
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-sm font-semibold text-slate-900">
-                          {u.display_name || u.username}
-                        </span>
-                        <span
-                          className={`px-2 py-0.5 text-[10px] font-bold rounded-md ${roleMeta.pillClass}`}
-                        >
-                          {roleMeta.label}
-                        </span>
-                        {u.active_status === 'Inactive' && (
-                          <span className="px-2 py-0.5 text-[10px] font-semibold rounded-md bg-rose-50 text-rose-700 border border-rose-200">
-                            Inactive
-                          </span>
-                        )}
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium text-zinc-950 truncate">
+                        {u.display_name || u.username}
+                      </p>
+                      <div className="flex items-center gap-1.5 flex-wrap text-xs text-zinc-500 mt-0.5">
+                        <span className="text-zinc-500">@{u.username}</span>
+                        <span className="text-zinc-300" aria-hidden="true">·</span>
+                        <span className={roleMeta.textClass}>{roleMeta.label}</span>
                         {isSelf && (
-                          <span className="text-[11px] font-medium text-teal-700">
-                            (Signed in)
-                          </span>
+                          <>
+                            <span className="text-zinc-300" aria-hidden="true">·</span>
+                            <span className="text-zinc-400">You</span>
+                          </>
                         )}
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 font-mono">
-                        <span>ID: <strong className="text-slate-800">{u.username}</strong></span>
-                        <span className="text-slate-300">·</span>
-                        <span className="inline-flex items-center gap-1.5 text-teal-700">
-                          <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                          <span>Hashed (scrypt)</span>
-                        </span>
+                        {u.active_status === 'Inactive' && (
+                          <>
+                            <span className="text-zinc-300" aria-hidden="true">·</span>
+                            <span className="text-rose-600 font-medium">Inactive</span>
+                          </>
+                        )}
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex items-center gap-1 shrink-0">
                       <button
                         type="button"
                         onClick={() => startEditUser(u)}
-                        className="h-8 px-3 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200/80 rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                        className="h-8 px-2.5 text-xs font-medium text-zinc-600 hover:text-zinc-950 hover:bg-zinc-100 rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                       >
                         <Pencil className="w-3.5 h-3.5" />
                         <span>Edit</span>
                       </button>
 
-                      {!isSelf && (
-                        confirmDeleteUser === u.username ? (
-                          <div className="flex items-center gap-1">
+                      {!isSelf &&
+                        (confirmDeleteUser === u.username ? (
+                          <div className="flex items-center gap-1 pl-1">
                             <button
                               type="button"
                               disabled={busy}
                               onClick={() => handleConfirmDeleteUser(u.username)}
                               className="h-8 px-2.5 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg cursor-pointer"
                             >
-                              Confirm
+                              Delete
                             </button>
                             <button
                               type="button"
                               onClick={() => setConfirmDeleteUser(null)}
-                              className="h-8 px-2 text-xs text-slate-500 hover:text-slate-900 cursor-pointer"
+                              className="h-8 px-2 text-xs text-zinc-500 hover:text-zinc-900 cursor-pointer"
                             >
                               Cancel
                             </button>
@@ -849,12 +900,11 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                             type="button"
                             onClick={() => setConfirmDeleteUser(u.username)}
                             aria-label={`Delete user ${u.username}`}
-                            className="h-8 px-2.5 text-xs font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200/80 rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer"
+                            className="h-8 w-8 text-zinc-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
-                        )
-                      )}
+                        ))}
                     </div>
                   </div>
                 );
@@ -865,28 +915,27 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       )}
 
       {/* ========================================================================
-          TAB 2: CLASSES (SECTION NAMES ONLY — NO GRADE NUMBERS)
+          TAB 2: CLASSES
       ======================================================================== */}
       {activeTab === 'classes' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Create Class Card */}
           <form
             onSubmit={handleCreateClassSubmit}
-            className="lg:col-span-5 bg-white border border-slate-200/90 rounded-2xl p-5 sm:p-6 shadow-xs space-y-4"
+            className="lg:col-span-5 bg-white border border-zinc-200/80 rounded-2xl p-5 sm:p-6 space-y-4"
           >
-            <div className="pb-3 border-b border-slate-100">
-              <h2 className="text-base font-semibold text-slate-900 font-display">
-                Create New Class
+            <div className="pb-3 border-b border-zinc-100">
+              <h2 className="text-sm font-semibold text-zinc-950 font-display">
+                Add Class Section
               </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Use the section name only (for example: <strong>Sapphire</strong>,{' '}
-                <strong>Pearl</strong>, <strong>Coral</strong>). Grade numbers are not used.
+              <p className="text-xs text-zinc-500 mt-1">
+                Use section names only (e.g. Sapphire, Pearl, Coral).
               </p>
             </div>
 
             <div>
-              <label htmlFor="admin-new-class" className="block text-xs font-semibold text-slate-700 mb-1">
-                Class Section Name *
+              <label htmlFor="admin-new-class" className="block text-xs font-medium text-zinc-700 mb-1.5">
+                Section Name *
               </label>
               <input
                 id="admin-new-class"
@@ -894,18 +943,18 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                 value={newClassInput}
                 onChange={(e) => setNewClassInput(e.target.value)}
                 placeholder="e.g. Sapphire"
-                className="w-full h-10 px-3 text-sm bg-slate-50/80 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:border-slate-900"
+                className="w-full h-10 px-3 text-sm bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900 transition-colors"
               />
               {newClassInput.trim() && (
-                <p className="text-[11px] mt-1.5 text-slate-500">
+                <p className="text-xs mt-1.5 text-zinc-500">
                   {sanitizedNewClassPreview ? (
                     <>
-                      Will be saved as section:{' '}
-                      <strong className="text-teal-800">{sanitizedNewClassPreview}</strong>
+                      Will be saved as{' '}
+                      <strong className="text-zinc-900">{sanitizedNewClassPreview}</strong>
                     </>
                   ) : (
                     <span className="text-rose-600">
-                      Please enter letters for the section name (no grade numbers).
+                      Enter letters only (grade numbers are not used).
                     </span>
                   )}
                 </p>
@@ -915,32 +964,32 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
             <button
               type="submit"
               disabled={busy || !sanitizedNewClassPreview}
-              className="w-full h-10 px-4 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 active:scale-[0.99] rounded-xl transition-all inline-flex items-center justify-center gap-1.5 shadow-xs disabled:opacity-50 cursor-pointer"
+              className="w-full h-10 px-4 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 active:scale-[0.99] rounded-xl transition-all inline-flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer"
             >
-              <Plus className="w-4 h-4" />
-              <span>Add Class Section</span>
+              <Plus className="w-3.5 h-3.5" />
+              <span>Add Class</span>
             </button>
           </form>
 
           {/* Existing Classes List */}
-          <div className="lg:col-span-7 bg-white border border-slate-200/90 rounded-2xl shadow-xs overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-100">
-              <h2 className="text-base font-semibold text-slate-900 font-display">
-                Active School Classes ({classes.length})
+          <div className="lg:col-span-7 bg-white border border-zinc-200/80 rounded-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-zinc-100 flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-zinc-950 font-display">
+                Active Classes
               </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Renaming a class automatically updates all students and visit records in that section.
-              </p>
+              <span className="text-xs text-zinc-400 tabular-nums">
+                {classes.length} sections
+              </span>
             </div>
 
-            <div className="divide-y divide-slate-100">
+            <div className="divide-y divide-zinc-100">
               {classes.map((cls) => {
                 const count = studentCountByClass.get(cls.toLowerCase()) || 0;
                 const isRenaming = renamingClass === cls;
                 return (
                   <div
                     key={cls}
-                    className="p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/60 transition-colors"
+                    className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-zinc-50/60 transition-colors"
                   >
                     {isRenaming ? (
                       <div className="flex-1 flex flex-wrap items-center gap-2">
@@ -950,13 +999,13 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                           value={renameClassInput}
                           onChange={(e) => setRenameClassInput(e.target.value)}
                           placeholder="New section name"
-                          className="h-9 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-slate-900 flex-1 min-w-[140px]"
+                          className="h-9 px-3 text-sm bg-white border border-zinc-300 rounded-xl focus:outline-none focus:border-zinc-900 flex-1 min-w-[140px]"
                         />
                         <button
                           type="button"
                           disabled={busy}
                           onClick={() => handleRenameClassSubmit(cls)}
-                          className="h-9 px-3 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                          className="h-9 px-3 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 rounded-xl inline-flex items-center gap-1 cursor-pointer"
                         >
                           <Check className="w-3.5 h-3.5" />
                           Update
@@ -967,36 +1016,30 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                             setRenamingClass(null);
                             setRenameClassInput('');
                           }}
-                          className="h-9 px-2.5 text-xs text-slate-500 hover:text-slate-900 cursor-pointer"
+                          className="h-9 px-2.5 text-xs text-zinc-500 hover:text-zinc-900 cursor-pointer"
                         >
                           Cancel
                         </button>
                       </div>
                     ) : (
                       <>
-                        <div className="flex items-center gap-3 min-w-0">
-                          <div className="w-9 h-9 rounded-xl bg-teal-50 border border-teal-100 text-teal-800 font-semibold text-xs flex items-center justify-center shrink-0">
-                            {cls.slice(0, 2).toUpperCase()}
-                          </div>
-                          <div>
-                            <h3 className="text-sm font-semibold text-slate-900">{cls}</h3>
-                            <p className="text-xs font-mono tabular-nums text-slate-500">
-                              {count} {count === 1 ? 'student' : 'students'}
-                            </p>
-                          </div>
+                        <div className="min-w-0">
+                          <h3 className="text-sm font-medium text-zinc-950">{cls}</h3>
+                          <p className="text-xs tabular-nums text-zinc-500 mt-0.5">
+                            {count} {count === 1 ? 'student' : 'students'}
+                          </p>
                         </div>
 
-                        <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                        <div className="flex items-center gap-1 shrink-0">
                           <button
                             type="button"
                             onClick={() => {
                               setStudentClassFilter(cls);
                               setActiveTab('students');
                             }}
-                            className="h-8 px-2.5 text-xs font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer"
+                            className="h-8 px-2.5 text-xs font-medium text-zinc-600 hover:text-zinc-950 hover:bg-zinc-100 rounded-lg transition-colors cursor-pointer"
                           >
-                            <Users className="w-3.5 h-3.5" />
-                            <span>Students</span>
+                            Students
                           </button>
 
                           <button
@@ -1006,15 +1049,15 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                               setRenameClassInput(cls);
                               setConfirmDeleteClass(null);
                             }}
-                            className="h-8 px-2.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200/80 rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer"
+                            className="h-8 px-2.5 text-xs font-medium text-zinc-600 hover:text-zinc-950 hover:bg-zinc-100 rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer"
                           >
-                            <Pencil className="w-3.5 h-3.5" />
+                            <Pencil className="w-3 h-3" />
                             <span>Rename</span>
                           </button>
 
-                          {count === 0 && (
-                            confirmDeleteClass === cls ? (
-                              <div className="flex items-center gap-1">
+                          {count === 0 &&
+                            (confirmDeleteClass === cls ? (
+                              <div className="flex items-center gap-1 pl-1">
                                 <button
                                   type="button"
                                   disabled={busy}
@@ -1026,7 +1069,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => setConfirmDeleteClass(null)}
-                                  className="h-8 px-2 text-xs text-slate-500 hover:text-slate-900 cursor-pointer"
+                                  className="h-8 px-2 text-xs text-zinc-500 hover:text-zinc-900 cursor-pointer"
                                 >
                                   Cancel
                                 </button>
@@ -1036,12 +1079,11 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                                 type="button"
                                 onClick={() => setConfirmDeleteClass(cls)}
                                 aria-label={`Delete empty class ${cls}`}
-                                className="h-8 px-2.5 text-xs font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200/80 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                                className="h-8 w-8 text-zinc-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
-                            )
-                          )}
+                            ))}
                         </div>
                       </>
                     )}
@@ -1054,35 +1096,36 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       )}
 
       {/* ========================================================================
-          TAB 3: STUDENTS (CREATE NEW + EDIT ALL INFORMATION)
+          TAB 3: STUDENTS
       ======================================================================== */}
       {activeTab === 'students' && (
         <div className="space-y-4">
           {/* Toolbar */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
             <div className="flex flex-wrap items-center gap-2 flex-1">
               <div className="relative flex-1 min-w-[200px]">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3 pointer-events-none" />
+                <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-2.5 pointer-events-none" />
                 <input
                   type="text"
                   value={studentSearch}
                   onChange={(e) => setStudentSearch(e.target.value)}
                   placeholder="Search student name, roll #, or section..."
-                  className="w-full h-10 pl-9 pr-8 text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-slate-900"
+                  className="w-full h-9 pl-9 pr-8 text-xs bg-white border border-zinc-200/90 rounded-xl focus:outline-none focus:border-zinc-900"
                 />
                 {studentSearch && (
                   <button
                     type="button"
                     onClick={() => setStudentSearch('')}
-                    className="absolute right-2.5 top-3 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    className="absolute right-2.5 top-2.5 text-zinc-400 hover:text-zinc-700 cursor-pointer"
                   >
-                    <X className="w-4 h-4" />
+                    <X className="w-3.5 h-3.5" />
                   </button>
                 )}
               </div>
 
               <CustomSelect
                 ariaLabel="Filter students by class section"
+                size="sm"
                 value={studentClassFilter}
                 onChange={setStudentClassFilter}
                 menuMinWidth={190}
@@ -1098,6 +1141,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
 
               <CustomSelect
                 ariaLabel="Filter students by active status"
+                size="sm"
                 value={studentStatusFilter}
                 onChange={(val) =>
                   setStudentStatusFilter(val as 'ALL' | 'Active' | 'Inactive')
@@ -1122,9 +1166,9 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                 }
                 setShowCreateStudentCard((v) => !v);
               }}
-              className="h-10 px-4 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-xl inline-flex items-center justify-center gap-1.5 shadow-xs shrink-0 cursor-pointer"
+              className="h-9 px-3.5 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 rounded-xl inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
             >
-              <Plus className="w-4 h-4" />
+              <Plus className="w-3.5 h-3.5" />
               <span>{showCreateStudentCard ? 'Close Form' : 'New Student'}</span>
             </button>
           </div>
@@ -1133,16 +1177,16 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
           {showCreateStudentCard && (
             <form
               onSubmit={handleCreateStudentSubmit}
-              className="bg-white border border-slate-200/90 rounded-2xl p-5 shadow-xs space-y-4"
+              className="bg-white border border-zinc-200/80 rounded-2xl p-5 space-y-4"
             >
-              <div className="flex items-center justify-between pb-2.5 border-b border-slate-100">
-                <h2 className="text-base font-semibold text-slate-900 font-display">
+              <div className="flex items-center justify-between pb-3 border-b border-zinc-100">
+                <h2 className="text-sm font-semibold text-zinc-950 font-display">
                   Add New Student
                 </h2>
                 <button
                   type="button"
                   onClick={() => setShowCreateStudentCard(false)}
-                  className="text-xs text-slate-500 hover:text-slate-900 cursor-pointer"
+                  className="text-xs text-zinc-500 hover:text-zinc-900 cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -1150,7 +1194,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
                 <div className="sm:col-span-4">
-                  <label htmlFor="admin-create-stu-name" className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label htmlFor="admin-create-stu-name" className="block text-xs font-medium text-zinc-700 mb-1.5">
                     Full Name *
                   </label>
                   <input
@@ -1159,12 +1203,12 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                     value={createStuName}
                     onChange={(e) => setCreateStuName(e.target.value)}
                     placeholder="Student full name"
-                    className="w-full h-10 px-3 text-sm bg-slate-50/80 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:border-slate-900"
+                    className="w-full h-10 px-3 text-sm bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900"
                   />
                 </div>
 
                 <div className="sm:col-span-2">
-                  <label htmlFor="admin-create-stu-gr" className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label htmlFor="admin-create-stu-gr" className="block text-xs font-medium text-zinc-700 mb-1.5">
                     GR Number
                   </label>
                   <input
@@ -1173,12 +1217,12 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                     value={createStuGrNumber}
                     onChange={(e) => setCreateStuGrNumber(e.target.value)}
                     placeholder="Optional"
-                    className="w-full h-10 px-3 text-sm font-mono bg-slate-50/80 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:border-slate-900"
+                    className="w-full h-10 px-3 text-sm tabular-nums bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900"
                   />
                 </div>
 
                 <div className="sm:col-span-2">
-                  <label htmlFor="admin-create-stu-class" className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label htmlFor="admin-create-stu-class" className="block text-xs font-medium text-zinc-700 mb-1.5">
                     Class *
                   </label>
                   <CustomSelect
@@ -1193,7 +1237,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                 </div>
 
                 <div className="sm:col-span-2">
-                  <label htmlFor="admin-create-stu-roll" className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label htmlFor="admin-create-stu-roll" className="block text-xs font-medium text-zinc-700 mb-1.5">
                     Roll Number *
                   </label>
                   <input
@@ -1202,12 +1246,12 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                     value={createStuRoll}
                     onChange={(e) => setCreateStuRoll(e.target.value)}
                     placeholder="e.g. 31"
-                    className="w-full h-10 px-3 text-sm font-mono bg-slate-50/80 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:border-slate-900"
+                    className="w-full h-10 px-3 text-sm tabular-nums bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900"
                   />
                 </div>
 
                 <div className="sm:col-span-2">
-                  <label htmlFor="admin-create-stu-status" className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label htmlFor="admin-create-stu-status" className="block text-xs font-medium text-zinc-700 mb-1.5">
                     Status
                   </label>
                   <CustomSelect
@@ -1229,7 +1273,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                 <button
                   type="submit"
                   disabled={busy}
-                  className="h-9 px-4 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-xl inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  className="h-9 px-4 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 rounded-xl inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                 >
                   <Check className="w-3.5 h-3.5" />
                   <span>Save Student</span>
@@ -1239,56 +1283,58 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
           )}
 
           {/* Student List */}
-          <div className="bg-white border border-slate-200/90 rounded-2xl shadow-xs overflow-hidden">
-            <div className="px-5 py-3 bg-slate-50/70 border-b border-slate-100 flex items-center justify-between text-xs text-slate-500">
-              <span>
-                Showing <strong className="text-slate-900 font-mono">{filteredStudents.length}</strong>{' '}
-                of <span className="font-mono">{students.length}</span> students
+          <div className="bg-white border border-zinc-200/80 rounded-2xl overflow-hidden">
+            <div className="px-5 py-3 border-b border-zinc-100 flex items-center justify-between text-xs text-zinc-500">
+              <span className="tabular-nums">
+                Showing <strong className="text-zinc-900 font-medium">{filteredStudents.length}</strong>{' '}
+                of {students.length} students
               </span>
-              <span>Click Edit to update name, class section, roll number, or status</span>
             </div>
 
-            <div className="divide-y divide-slate-100 max-h-[560px] overflow-y-auto smooth-scroll-list">
+            <div className="divide-y divide-zinc-100 max-h-[560px] overflow-y-auto overscroll-contain">
               {filteredStudents.length === 0 ? (
-                <div className="py-12 text-center text-xs text-slate-500">
+                <div className="py-12 text-center text-xs text-zinc-500">
                   No students match your current search or filter.
                 </div>
               ) : (
-                filteredStudents.map((stu) => (
+                filteredStudents.slice(0, adminVisibleStudents).map((stu) => (
                   <div
                     key={stu.student_id}
-                    className="list-row-opt px-4 sm:px-5 py-3 flex items-center justify-between gap-3 hover:bg-slate-50/70 transition-colors"
+                    className="list-row-opt px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-zinc-50 transition-colors duration-75"
                   >
-                    <div className="flex items-center gap-3 min-w-0 flex-1">
-                      <span className="w-8 h-8 rounded-lg bg-slate-100 text-slate-700 font-mono tabular-nums text-xs font-semibold flex items-center justify-center shrink-0">
+                    <div className="flex items-center gap-3.5 min-w-0 flex-1">
+                      <span className="w-8 h-8 rounded-lg bg-zinc-100 text-zinc-600 tabular-nums text-xs font-medium flex items-center justify-center shrink-0">
                         {stu.roll_number}
                       </span>
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-sm font-semibold text-slate-900 truncate">
-                            {stu.full_name}
-                          </span>
-                          {stu.active_status === 'Inactive' && (
-                            <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-rose-50 text-rose-700 border border-rose-200">
-                              Inactive
-                            </span>
+                        <p className="text-sm font-medium text-zinc-950 truncate">
+                          {formatStudentName(stu.full_name) || stu.full_name}
+                        </p>
+                        <div className="flex items-center gap-1.5 text-xs text-zinc-500 mt-0.5">
+                          <span>{stu.section}</span>
+                          {stu.gr_number && (
+                            <>
+                              <span className="text-zinc-300" aria-hidden="true">·</span>
+                              <span className="tabular-nums text-xs text-zinc-400">
+                                GR {stu.gr_number}
+                              </span>
+                            </>
                           )}
-                        </div>
-                        <div className="flex items-center gap-2 text-xs text-slate-500 mt-0.5">
-                          <span className="font-medium text-teal-800">{stu.section}</span>
-                          <span className="text-slate-300">·</span>
-                          <span className="font-mono text-[11px] text-slate-400">
-                            {stu.gr_number ? `GR No: ${stu.gr_number}` : 'GR No: Not set'}
-                          </span>
+                          {stu.active_status === 'Inactive' && (
+                            <>
+                              <span className="text-zinc-300" aria-hidden="true">·</span>
+                              <span className="text-rose-600 font-medium">Inactive</span>
+                            </>
+                          )}
                         </div>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex items-center gap-1 shrink-0">
                       <button
                         type="button"
                         onClick={() => openEditStudentModal(stu)}
-                        className="h-8 px-3 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200/80 rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                        className="h-8 px-2.5 text-xs font-medium text-zinc-600 hover:text-zinc-950 hover:bg-zinc-100 rounded-lg inline-flex items-center gap-1.5 transition-colors duration-75 cursor-pointer"
                       >
                         <Pencil className="w-3.5 h-3.5" />
                         <span>Edit</span>
@@ -1296,7 +1342,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                       <button
                         type="button"
                         onClick={() => onOpenStudentProfile(stu.student_id)}
-                        className="h-8 px-2.5 text-xs font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 rounded-lg transition-colors cursor-pointer hidden sm:inline-flex items-center"
+                        className="h-8 px-2.5 text-xs font-medium text-zinc-600 hover:text-zinc-950 hover:bg-zinc-100 rounded-lg transition-colors duration-75 cursor-pointer hidden sm:inline-flex items-center"
                       >
                         Profile
                       </button>
@@ -1305,28 +1351,50 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                 ))
               )}
             </div>
+
+            {filteredStudents.length > adminVisibleStudents && (
+              <div className="px-5 py-2.5 border-t border-zinc-100 bg-zinc-50/70 flex items-center justify-between gap-3 text-xs">
+                <span className="text-zinc-500 tabular-nums">
+                  Showing {adminVisibleStudents} of {filteredStudents.length}
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setAdminVisibleStudents((c) => c + 60)}
+                    className="px-2.5 py-1 text-xs font-medium text-zinc-800 bg-white border border-zinc-200 hover:bg-zinc-100 rounded-lg transition-colors duration-75 cursor-pointer"
+                  >
+                    Load more
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAdminVisibleStudents(filteredStudents.length)}
+                    className="text-xs font-medium text-zinc-500 hover:text-zinc-900 transition-colors duration-75 cursor-pointer"
+                  >
+                    Show all
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
 
       {/* ========================================================================
-          TAB 4: INFIRMARY HOURS (SCHOOL HOURS VS NIGHT CLASSIFICATION)
+          TAB 4: INFIRMARY HOURS
       ======================================================================== */}
       {activeTab === 'hours' && onUpdateSchoolHours && (
-        <div className="max-w-xl bg-white border border-slate-200/90 rounded-2xl p-4 sm:p-6 shadow-[0_1px_2px_rgba(15,23,42,0.03)] space-y-5">
-          <div className="pb-3 border-b border-slate-100">
-            <h2 className="text-base font-semibold text-slate-900 font-display">
-              School Hours vs. Night Visit Timings
+        <div className="max-w-xl bg-white border border-zinc-200/80 rounded-2xl p-5 sm:p-6 space-y-5">
+          <div className="pb-3 border-b border-zinc-100">
+            <h2 className="text-sm font-semibold text-zinc-950 font-display">
+              School Hours Window
             </h2>
-            <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-              Visits recorded within this window are tagged as{' '}
-              <strong className="text-teal-800">School Hours</strong>; visits outside it are tagged as{' '}
-              <strong className="text-indigo-700">Night</strong>. Staff can still manually override on any visit.
+            <p className="text-xs text-zinc-500 mt-1 leading-relaxed">
+              Visits within this window are tagged as School Hours; visits outside it are tagged as Night.
             </p>
           </div>
 
           <div className="space-y-1.5">
-            <span className="block text-[11px] font-semibold text-slate-500">Quick Timings</span>
+            <span className="block text-xs font-medium text-zinc-500">Quick Presets</span>
             <div className="grid grid-cols-3 sm:flex sm:flex-wrap gap-1.5">
               {[
                 { short: '7:30 – 3:30', label: '7:30 AM – 3:30 PM', start: '07:30', end: '15:30' },
@@ -1342,10 +1410,10 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                       setHoursStart(preset.start);
                       setHoursEnd(preset.end);
                     }}
-                    className={`h-9 sm:h-8 px-2 sm:px-3 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap text-center font-mono sm:font-sans cursor-pointer ${
+                    className={`h-8 px-3 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap text-center cursor-pointer ${
                       isSelected
-                        ? 'bg-slate-900 text-white border-slate-900 font-semibold'
-                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                        ? 'bg-zinc-900 text-white border-zinc-900 font-semibold'
+                        : 'bg-white text-zinc-700 border-zinc-200/90 hover:bg-zinc-50'
                     }`}
                   >
                     <span className="sm:hidden">{preset.short}</span>
@@ -1375,8 +1443,8 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
           >
             <div className="grid grid-cols-2 gap-3 sm:gap-4">
               <div>
-                <label htmlFor="school-hours-start" className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  School Hours Start
+                <label htmlFor="school-hours-start" className="block text-xs font-medium text-zinc-700 mb-1.5">
+                  Start Time
                 </label>
                 <input
                   id="school-hours-start"
@@ -1384,12 +1452,12 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                   required
                   value={hoursStart}
                   onChange={(e) => setHoursStart(e.target.value)}
-                  className="w-full h-11 sm:h-10 px-3 text-sm font-mono tabular-nums bg-slate-50/80 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:border-slate-900"
+                  className="w-full h-10 px-3 text-sm tabular-nums bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900"
                 />
               </div>
               <div>
-                <label htmlFor="school-hours-end" className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  School Hours End
+                <label htmlFor="school-hours-end" className="block text-xs font-medium text-zinc-700 mb-1.5">
+                  End Time
                 </label>
                 <input
                   id="school-hours-end"
@@ -1397,27 +1465,27 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                   required
                   value={hoursEnd}
                   onChange={(e) => setHoursEnd(e.target.value)}
-                  className="w-full h-11 sm:h-10 px-3 text-sm font-mono tabular-nums bg-slate-50/80 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:border-slate-900"
+                  className="w-full h-10 px-3 text-sm tabular-nums bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900"
                 />
               </div>
             </div>
 
             {hoursStart && hoursEnd && hoursEnd <= hoursStart ? (
-              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-medium text-red-700">
-                School Hours End must be later than School Hours Start.
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-medium text-rose-700">
+                End time must be later than start time.
               </div>
             ) : (
-              <div className="rounded-xl bg-slate-50/90 border border-slate-200/70 grid grid-cols-2 divide-x divide-slate-200/80">
-                <div className="p-3 sm:p-3.5 min-w-0">
-                  <span className="block text-[11px] font-semibold text-teal-800">School Hours</span>
-                  <span className="block text-xs font-mono tabular-nums font-semibold text-slate-900 mt-0.5">
+              <div className="rounded-xl bg-zinc-50/80 border border-zinc-200/70 grid grid-cols-2 divide-x divide-zinc-200/80">
+                <div className="p-3.5 min-w-0">
+                  <span className="block text-xs font-medium text-zinc-500">School Hours</span>
+                  <span className="block text-xs tabular-nums font-semibold text-zinc-900 mt-0.5">
                     {formatHHMMTo12h(hoursStart)} – {formatHHMMTo12h(hoursEnd)}
                   </span>
                 </div>
-                <div className="p-3 sm:p-3.5 min-w-0">
-                  <span className="block text-[11px] font-semibold text-indigo-700">Night / After-Hours</span>
-                  <span className="block text-xs text-slate-600 mt-0.5">
-                    Before {formatHHMMTo12h(hoursStart)} or after {formatHHMMTo12h(hoursEnd)}
+                <div className="p-3.5 min-w-0">
+                  <span className="block text-xs font-medium text-zinc-500">Night / After-Hours</span>
+                  <span className="block text-xs text-zinc-600 mt-0.5">
+                    Outside school window
                   </span>
                 </div>
               </div>
@@ -1430,17 +1498,17 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                   setHoursStart(DEFAULT_INFIRMARY_SETTINGS.school_hours_start);
                   setHoursEnd(DEFAULT_INFIRMARY_SETTINGS.school_hours_end);
                 }}
-                className="h-10 px-2 text-xs font-medium text-slate-500 hover:text-slate-900 cursor-pointer"
+                className="h-9 px-2 text-xs font-medium text-zinc-500 hover:text-zinc-900 cursor-pointer"
               >
                 Reset default
               </button>
               <button
                 type="submit"
                 disabled={busy || !hoursStart || !hoursEnd || hoursEnd <= hoursStart}
-                className="h-10 px-4 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-xl inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer whitespace-nowrap shrink-0"
+                className="h-9 px-4 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 rounded-xl inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer whitespace-nowrap shrink-0"
               >
-                <Check className="w-4 h-4" />
-                <span>{busy ? 'Saving...' : 'Save School Hours'}</span>
+                <Check className="w-3.5 h-3.5" />
+                <span>{busy ? 'Saving...' : 'Save Hours'}</span>
               </button>
             </div>
           </form>
@@ -1448,27 +1516,224 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       )}
 
       {/* ========================================================================
+          TAB 5: ACTIVITY & SECURITY AUDIT LOG (ADMIN ONLY)
+      ======================================================================== */}
+      {activeTab === 'audit' && onFetchSecurityAudit && (
+        <div data-testid="admin-audit-panel" className="space-y-5">
+          {/* Posture Strip */}
+          <div className="bg-white border border-zinc-200/80 rounded-2xl grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-zinc-100 overflow-hidden">
+            <div className="px-5 py-4">
+              <div className="text-xs font-medium text-zinc-500">Active Sessions</div>
+              <div className="text-2xl font-semibold text-zinc-950 font-display tabular-nums mt-1">
+                {auditData && auditData.ok ? auditData.activeSessions ?? 0 : '—'}
+              </div>
+              <div className="text-[11px] text-zinc-400 mt-0.5">
+                Signed-in devices right now
+              </div>
+            </div>
+            <div className="px-5 py-4">
+              <div className="text-xs font-medium text-zinc-500">Protected Staff Accounts</div>
+              <div className="text-2xl font-semibold text-teal-700 font-display tabular-nums mt-1">
+                {auditData && auditData.ok
+                  ? `${auditData.hashedUsersCount ?? 0} / ${auditData.totalUsersCount ?? users.length}`
+                  : '—'}
+              </div>
+              <div className="text-[11px] text-zinc-400 mt-0.5">
+                Salted password hashes verified
+              </div>
+            </div>
+            <div className="px-5 py-4">
+              <div className="text-xs font-medium text-zinc-500">Recorded Events</div>
+              <div className="text-2xl font-semibold text-zinc-950 font-display tabular-nums mt-1">
+                {auditData && auditData.ok ? (auditData.recentEvents || []).length : '—'}
+              </div>
+              <div className="text-[11px] text-zinc-400 mt-0.5">
+                Latest server security trail (up to 50)
+              </div>
+            </div>
+          </div>
+
+          {/* Audit Event Ledger */}
+          <div className="bg-white border border-zinc-200/80 rounded-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-zinc-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-zinc-100 text-zinc-700 flex items-center justify-center shrink-0 mt-0.5">
+                  <ShieldCheck className="w-4 h-4" />
+                </div>
+                <div>
+                  <h2 className="text-sm font-semibold text-zinc-950 font-display">
+                    Security &amp; Activity Audit Trail
+                  </h2>
+                  <p className="text-xs text-zinc-500 mt-0.5">
+                    Sign-ins, protected exports, staff changes, and blocked access attempts.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                data-testid="admin-audit-refresh-btn"
+                disabled={auditLoading}
+                onClick={() => void loadSecurityAudit()}
+                className="h-8 px-3 rounded-xl text-xs font-medium text-zinc-700 bg-white border border-zinc-200/90 hover:bg-zinc-50 inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer whitespace-nowrap self-start sm:self-center"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 text-zinc-500 ${auditLoading ? 'animate-spin' : ''}`} />
+                <span>{auditLoading ? 'Refreshing...' : 'Refresh'}</span>
+              </button>
+            </div>
+
+            {/* Category Filters + Search */}
+            <div className="px-5 py-3 border-b border-zinc-100 bg-zinc-50/50 flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+              <div
+                role="group"
+                aria-label="Filter security events by category"
+                className="inline-flex flex-wrap items-center gap-1 p-1 bg-zinc-200/60 rounded-xl w-fit"
+              >
+                {(
+                  [
+                    { key: 'all', label: 'All' },
+                    { key: 'access', label: 'Access' },
+                    { key: 'exports', label: 'Exports' },
+                    { key: 'admin', label: 'Admin' },
+                    { key: 'alerts', label: 'Alerts' },
+                  ] as Array<{ key: AuditEventCategory; label: string }>
+                ).map((cat) => (
+                  <button
+                    key={cat.key}
+                    type="button"
+                    data-testid={`admin-audit-filter-${cat.key}`}
+                    onClick={() => setAuditCategory(cat.key)}
+                    className={`px-2.5 py-1 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                      auditCategory === cat.key
+                        ? 'bg-white text-zinc-950 font-semibold shadow-2xs'
+                        : 'text-zinc-600 hover:text-zinc-900'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="relative w-full md:w-64">
+                <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  aria-label="Search security audit events"
+                  value={auditSearch}
+                  onChange={(e) => setAuditSearch(e.target.value)}
+                  placeholder="Filter by staff, event, or detail..."
+                  className="w-full h-8 pl-8 pr-7 text-xs bg-white border border-zinc-200/90 rounded-lg text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900"
+                />
+                {auditSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setAuditSearch('')}
+                    aria-label="Clear audit search"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {auditLoading && !auditData ? (
+              <div className="divide-y divide-zinc-100 p-5 space-y-3">
+                {[0, 1, 2, 3].map((idx) => (
+                  <div key={idx} className="h-9 rounded-lg bg-zinc-100/80 animate-pulse" />
+                ))}
+              </div>
+            ) : auditData && !auditData.ok ? (
+              <div className="p-6 text-center text-xs text-rose-700 flex flex-col items-center gap-2">
+                <AlertCircle className="w-5 h-5 text-rose-600" />
+                <p className="font-medium">{auditData.message || 'Unable to load security activity log.'}</p>
+              </div>
+            ) : filteredAuditEvents.length === 0 ? (
+              <div className="py-12 px-6 text-center text-xs text-zinc-500">
+                No security events match this filter.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-zinc-100 text-[11px] font-semibold uppercase tracking-wider text-zinc-400 bg-zinc-50/40">
+                      <th className="py-2.5 px-5 whitespace-nowrap">Time</th>
+                      <th className="py-2.5 px-4 whitespace-nowrap">Event</th>
+                      <th className="py-2.5 px-4 whitespace-nowrap">Staff</th>
+                      <th className="py-2.5 px-4">Details</th>
+                      <th className="py-2.5 px-5 text-right whitespace-nowrap">Source</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-100">
+                    {filteredAuditEvents.map((ev) => {
+                      const meta = formatAuditEventMeta(ev.type);
+                      const toneClass =
+                        meta.tone === 'teal'
+                          ? 'text-teal-700 font-semibold'
+                          : meta.tone === 'amber'
+                            ? 'text-amber-700 font-semibold'
+                            : meta.tone === 'rose'
+                              ? 'text-rose-700 font-semibold'
+                              : 'text-zinc-800 font-semibold';
+                      const parsed = new Date(ev.timestamp);
+                      const timeLabel = Number.isNaN(parsed.getTime())
+                        ? ev.timestamp
+                        : parsed.toLocaleString([], {
+                            month: 'short',
+                            day: 'numeric',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          });
+                      return (
+                        <tr key={ev.id} className="hover:bg-zinc-50/70 transition-colors">
+                          <td className="py-3 px-5 text-zinc-500 tabular-nums whitespace-nowrap">
+                            {timeLabel}
+                          </td>
+                          <td className={`py-3 px-4 whitespace-nowrap ${toneClass}`}>
+                            {meta.label}
+                          </td>
+                          <td className="py-3 px-4 font-medium text-zinc-900 whitespace-nowrap">
+                            {ev.actor || 'system'}
+                          </td>
+                          <td className="py-3 px-4 text-zinc-600 max-w-md">
+                            {ev.detail}
+                          </td>
+                          <td className="py-3 px-5 text-right text-zinc-400 tabular-nums whitespace-nowrap">
+                            {ev.ipMasked || '—'}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+      </div>
+
+      {/* ========================================================================
           EDIT STUDENT MODAL
       ======================================================================== */}
       <ModalDialog
         open={Boolean(editingStudent)}
         onClose={() => setEditingStudent(null)}
-        title="Edit Student Information"
+        title="Edit Student"
         subtitle={
           editingStudent
             ? editingStudent.gr_number
               ? `GR Number · ${editingStudent.gr_number}`
-              : 'GR Number · Not uploaded'
+              : 'GR Number not set'
             : undefined
         }
-        icon={<Pencil className="w-4 h-4 text-teal-700" />}
         titleId="edit-student-modal-title"
         footer={
           <>
             <button
               type="button"
               onClick={() => setEditingStudent(null)}
-              className="h-9 px-3.5 text-xs font-medium text-slate-600 hover:text-slate-900 bg-white border border-slate-200 hover:bg-slate-50 rounded-xl transition-colors cursor-pointer"
+              className="h-9 px-3.5 text-xs font-medium text-zinc-600 hover:text-zinc-900 bg-white border border-zinc-200/90 hover:bg-zinc-50 rounded-xl transition-colors cursor-pointer"
             >
               Cancel
             </button>
@@ -1476,7 +1741,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
               type="submit"
               form="admin-edit-student-form"
               disabled={busy}
-              className="h-9 px-4 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-xl inline-flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer disabled:opacity-60"
+              className="h-9 px-4 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
             >
               <Check className="w-3.5 h-3.5" />
               <span>Save Changes</span>
@@ -1490,7 +1755,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
           className="space-y-4"
         >
           <div>
-            <label htmlFor="edit-stu-name" className="block text-xs font-semibold text-slate-700 mb-1.5">
+            <label htmlFor="edit-stu-name" className="block text-xs font-medium text-zinc-700 mb-1.5">
               Full Name *
             </label>
             <input
@@ -1498,14 +1763,14 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
               type="text"
               value={editStuName}
               onChange={(e) => setEditStuName(e.target.value)}
-              className="w-full h-10 px-3 text-sm bg-slate-50/80 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10 transition-all"
+              className="w-full h-10 px-3 text-sm bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900 transition-colors"
             />
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label htmlFor="edit-stu-class" className="block text-xs font-semibold text-slate-700 mb-1.5">
-                Class (Section Name) *
+              <label htmlFor="edit-stu-class" className="block text-xs font-medium text-zinc-700 mb-1.5">
+                Class *
               </label>
               <CustomSelect
                 id="edit-stu-class"
@@ -1524,7 +1789,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
             </div>
 
             <div>
-              <label htmlFor="edit-stu-roll" className="block text-xs font-semibold text-slate-700 mb-1.5">
+              <label htmlFor="edit-stu-roll" className="block text-xs font-medium text-zinc-700 mb-1.5">
                 Roll Number *
               </label>
               <input
@@ -1532,13 +1797,13 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                 type="text"
                 value={editStuRoll}
                 onChange={(e) => setEditStuRoll(e.target.value)}
-                className="w-full h-10 px-3 text-sm font-mono bg-slate-50/80 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10 transition-all"
+                className="w-full h-10 px-3 text-sm tabular-nums bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900 transition-colors"
               />
             </div>
           </div>
 
           <div>
-            <label htmlFor="edit-stu-gr" className="block text-xs font-semibold text-slate-700 mb-1.5">
+            <label htmlFor="edit-stu-gr" className="block text-xs font-medium text-zinc-700 mb-1.5">
               GR Number
             </label>
             <input
@@ -1546,13 +1811,13 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
               type="text"
               value={editStuGrNumber}
               onChange={(e) => setEditStuGrNumber(e.target.value)}
-              placeholder="Optional — enter or upload later"
-              className="w-full h-10 px-3 text-sm font-mono bg-slate-50/80 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10 transition-all"
+              placeholder="Optional"
+              className="w-full h-10 px-3 text-sm tabular-nums bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900 transition-colors"
             />
           </div>
 
           <div>
-            <label htmlFor="edit-stu-status" className="block text-xs font-semibold text-slate-700 mb-1.5">
+            <label htmlFor="edit-stu-status" className="block text-xs font-medium text-zinc-700 mb-1.5">
               Enrollment Status
             </label>
             <CustomSelect

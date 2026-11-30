@@ -44,12 +44,14 @@ import {
   generateEncryptedExcelWorkbook,
   type ClinicalExcelTab,
 } from './serverExcel.ts';
+import { generateEncryptedMenstrualPdf } from './serverPdf.ts';
 import type { AuthRole, AuthUser } from './src/utils/auth.ts';
 import {
   normalizeSectionName,
   sanitizeClassSectionName,
   getAllClassSections,
   normalizeSheetSyncPayload,
+  formatStudentName,
   isPlaceholderSheetPassword,
   normalizeDatetimeString,
   normalizeDateOnlyString,
@@ -62,8 +64,12 @@ import {
   parseFractionalQuantity,
   classifyVisitShift,
   resolveVisitShiftPeriod,
+  classifyAppsScriptError,
+  type AppsScriptErrorKind,
+  type SheetsSyncHealth,
   generatePermanentId,
   calculateBmi,
+  isValidYearMonth,
   getCurrentAcademicYear,
   DEFAULT_INFIRMARY_SETTINGS,
   PURGED_TEST_VISIT_IDS,
@@ -82,6 +88,10 @@ import {
   type DoctorVisitSession,
   type DoctorVisitCase,
   getOpdImages,
+  getAttachmentMimeType,
+  getAttachmentExtension,
+  isValidClinicalAttachmentDataUrl,
+  CLINICAL_ATTACHMENT_DATA_URL_REGEX,
   type OpdRecord,
   type OpdImageAttachment,
   type OpdStatus,
@@ -90,7 +100,11 @@ import {
   type AnnualCheckupRecord,
   type AnnualCheckupFitness,
   type MenstrualLogRecord,
+  getMedicalReportImages,
+  type MedicalReportRecord,
+  type MedicalReportCategory,
   type InfirmarySettings,
+  normalizeVisitPresets,
 } from './src/utils/nurseLogic.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -122,6 +136,7 @@ interface ServerState {
   adminStudentOverrides?: Record<string, StudentRecord>;
   adminUserOverrides?: Record<string, AppUserRecord>;
   deletedUsernames?: string[];
+  deletedRecords?: Record<string, string[]>;
   classRenames?: Record<string, string>;
   adminSettingsOverride?: InfirmarySettings | null;
   pendingSheetQueue?: QueuedSheetWrite[];
@@ -140,7 +155,12 @@ function normalizeDbSections(db: NurseDatabase): NurseDatabase {
     if (seenStudentSlots.has(slotKey) || seenStudentIds.has(s.student_id)) continue;
     seenStudentSlots.add(slotKey);
     seenStudentIds.add(s.student_id);
-    students.push({ ...s, section, roll_number });
+    students.push({
+      ...s,
+      full_name: formatStudentName(s.full_name) || s.full_name,
+      section,
+      roll_number,
+    });
   }
 
   const seenVisitIds = new Set<string>();
@@ -156,7 +176,7 @@ function normalizeDbSections(db: NurseDatabase): NurseDatabase {
     }
     seenVisitIds.add(v.visit_id);
     const matched = students.find((s) => s.student_id === v.student_id);
-    const stuName = v.student_name || matched?.full_name || '';
+    const stuName = formatStudentName(v.student_name || matched?.full_name || '');
     const stuSec = normalizeSectionName(v.section || v.class || matched?.section || '');
     const rawR = String(v.roll_no || v.roll_number || matched?.roll_number || '').trim();
     const stuR = /^\d+$/.test(rawR) ? rawR.padStart(2, '0') : rawR;
@@ -232,7 +252,12 @@ function normalizeDbSections(db: NurseDatabase): NurseDatabase {
     });
   }
 
-  const dispatches = Array.isArray(db.dispatches) ? db.dispatches : [];
+  const dispatches = Array.isArray(db.dispatches)
+    ? db.dispatches.map((d) => ({
+        ...d,
+        student_name: formatStudentName(d.student_name) || d.student_name,
+      }))
+    : [];
   let users = Array.isArray(db.users) && db.users.length > 0 ? [...db.users] : [...SERVER_DEFAULT_USERS];
   const hasActiveAdmin = users.some(
     (u) => u.role === 'admin' && u.active_status !== 'Inactive' && Boolean(u.username)
@@ -250,10 +275,43 @@ function normalizeDbSections(db: NurseDatabase): NurseDatabase {
   const stockTransactions = Array.isArray(db.stockTransactions) ? db.stockTransactions : [];
   const bills = Array.isArray(db.bills) ? db.bills : [];
   const doctorVisits = Array.isArray(db.doctorVisits) ? db.doctorVisits : [];
-  const doctorVisitCases = Array.isArray(db.doctorVisitCases) ? db.doctorVisitCases : [];
-  const opdRecords = Array.isArray(db.opdRecords) ? db.opdRecords : [];
+  const doctorVisitCases = Array.isArray(db.doctorVisitCases)
+    ? db.doctorVisitCases.map((c) => ({
+        ...c,
+        ...(c.student_name ? { student_name: formatStudentName(c.student_name) } : {}),
+      }))
+    : [];
+  const opdRecords = Array.isArray(db.opdRecords)
+    ? db.opdRecords.map((o) => ({
+        ...o,
+        ...(o.student_name ? { student_name: formatStudentName(o.student_name) } : {}),
+      }))
+    : [];
   const medicalCamps = Array.isArray(db.medicalCamps) ? db.medicalCamps : [];
-  const campScreenings = Array.isArray(db.campScreenings) ? db.campScreenings : [];
+  const campScreenings = Array.isArray(db.campScreenings)
+    ? db.campScreenings.map((sc) => ({
+        ...sc,
+        ...(sc.student_name ? { student_name: formatStudentName(sc.student_name) } : {}),
+      }))
+    : [];
+  const annualCheckups = Array.isArray(db.annualCheckups)
+    ? db.annualCheckups.map((chk) => ({
+        ...chk,
+        ...(chk.student_name ? { student_name: formatStudentName(chk.student_name) } : {}),
+      }))
+    : [];
+  const menstrualLogs = Array.isArray(db.menstrualLogs)
+    ? db.menstrualLogs.map((m) => ({
+        ...m,
+        ...(m.student_name ? { student_name: formatStudentName(m.student_name) } : {}),
+      }))
+    : [];
+  const medicalReports = Array.isArray(db.medicalReports)
+    ? db.medicalReports.map((r) => ({
+        ...r,
+        ...(r.student_name ? { student_name: formatStudentName(r.student_name) } : {}),
+      }))
+    : [];
   const settings: InfirmarySettings = {
     school_hours_start: normalizeHHMM(
       db.settings?.school_hours_start,
@@ -263,7 +321,9 @@ function normalizeDbSections(db: NurseDatabase): NurseDatabase {
       db.settings?.school_hours_end,
       DEFAULT_INFIRMARY_SETTINGS.school_hours_end
     ),
+    custom_visit_presets: normalizeVisitPresets(db.settings?.custom_visit_presets),
     updated_at: db.settings?.updated_at,
+    presets_updated_at: db.settings?.presets_updated_at,
   };
 
   return {
@@ -283,15 +343,61 @@ function normalizeDbSections(db: NurseDatabase): NurseDatabase {
     opdRecords,
     medicalCamps,
     campScreenings,
+    annualCheckups,
+    menstrualLogs,
+    medicalReports,
     settings,
   };
+}
+
+type DeletableEntityType =
+  | 'medicines'
+  | 'items'
+  | 'bills'
+  | 'doctorVisits'
+  | 'doctorVisitCases'
+  | 'opdRecords'
+  | 'medicalCamps'
+  | 'campScreenings'
+  | 'annualCheckups'
+  | 'menstrualLogs'
+  | 'medicalReports';
+
+function recordDeletedEntityIds(entityType: DeletableEntityType, ids: string[]): void {
+  const cleanIds = ids.map((id) => String(id || '').trim()).filter(Boolean);
+  if (cleanIds.length === 0) return;
+  const current = serverState.deletedRecords || {};
+  const nextSet = new Set(current[entityType] || []);
+  for (const id of cleanIds) nextSet.add(id);
+  serverState.deletedRecords = {
+    ...current,
+    [entityType]: Array.from(nextSet),
+  };
+}
+
+function clearDeletedEntityIds(entityType: DeletableEntityType, ids: string[]): void {
+  const removeSet = new Set(ids.map((id) => String(id || '').trim()).filter(Boolean));
+  if (removeSet.size === 0 || !serverState.deletedRecords?.[entityType]?.length) return;
+  const remaining = serverState.deletedRecords[entityType].filter((id) => !removeSet.has(id));
+  const next = { ...serverState.deletedRecords };
+  if (remaining.length > 0) {
+    next[entityType] = remaining;
+  } else {
+    delete next[entityType];
+  }
+  serverState.deletedRecords = next;
 }
 
 function applyAdminOverridesToDb(
   baseDb: NurseDatabase,
   state: Pick<
     ServerState,
-    'adminStudentOverrides' | 'adminUserOverrides' | 'deletedUsernames' | 'classRenames' | 'adminSettingsOverride'
+    | 'adminStudentOverrides'
+    | 'adminUserOverrides'
+    | 'deletedUsernames'
+    | 'deletedRecords'
+    | 'classRenames'
+    | 'adminSettingsOverride'
   >
 ): NurseDatabase {
   const classRenames = state.classRenames || {};
@@ -311,11 +417,19 @@ function applyAdminOverridesToDb(
   const studentMap = new Map<string, StudentRecord>();
   for (const s of baseDb.students) {
     const mappedSec = mapClass(s.section);
-    studentMap.set(s.student_id, { ...s, section: mappedSec });
+    studentMap.set(s.student_id, {
+      ...s,
+      full_name: formatStudentName(s.full_name) || s.full_name,
+      section: mappedSec,
+    });
   }
   for (const [sid, overrideStu] of Object.entries(studentOverrides)) {
     const mappedSec = mapClass(overrideStu.section);
-    studentMap.set(sid, { ...overrideStu, section: mappedSec });
+    studentMap.set(sid, {
+      ...overrideStu,
+      full_name: formatStudentName(overrideStu.full_name) || overrideStu.full_name,
+      section: mappedSec,
+    });
   }
   const mergedStudents = Array.from(studentMap.values());
 
@@ -351,15 +465,21 @@ function applyAdminOverridesToDb(
           state.adminSettingsOverride.school_hours_end,
           DEFAULT_INFIRMARY_SETTINGS.school_hours_end
         ),
+        custom_visit_presets: normalizeVisitPresets(baseDb.settings?.custom_visit_presets),
         updated_at: state.adminSettingsOverride.updated_at,
+        presets_updated_at: baseDb.settings?.presets_updated_at,
       }
-    : baseDb.settings || DEFAULT_INFIRMARY_SETTINGS;
+    : {
+        ...(baseDb.settings || DEFAULT_INFIRMARY_SETTINGS),
+        custom_visit_presets: normalizeVisitPresets(baseDb.settings?.custom_visit_presets),
+      };
 
   const mergedVisits = baseDb.visits.map((v) => {
     const stu = studentMap.get(v.student_id);
     const baseUpdated = !stu
       ? {
           ...v,
+          ...(v.student_name ? { student_name: formatStudentName(v.student_name) } : {}),
           section: mapClass(v.section || v.class || ''),
           class: mapClass(v.class || v.section || ''),
         }
@@ -382,7 +502,13 @@ function applyAdminOverridesToDb(
 
   const mergedDispatches = (baseDb.dispatches || []).map((d) => {
     const stu = studentMap.get(d.student_id);
-    if (!stu) return { ...d, section: mapClass(d.section) };
+    if (!stu) {
+      return {
+        ...d,
+        student_name: formatStudentName(d.student_name) || d.student_name,
+        section: mapClass(d.section),
+      };
+    }
     return {
       ...d,
       student_name: stu.full_name,
@@ -391,11 +517,84 @@ function applyAdminOverridesToDb(
     };
   });
 
+  const syncStudentName = <
+    T extends {
+      student_id: string;
+      student_name?: string;
+      section?: string;
+      roll_number?: string;
+    },
+  >(
+    rows?: T[]
+  ): T[] =>
+    (rows || []).map((row) => {
+      const stu = studentMap.get(row.student_id);
+      if (stu) {
+        return {
+          ...row,
+          student_name: stu.full_name,
+          section: stu.section,
+          roll_number: stu.roll_number,
+        };
+      }
+      return {
+        ...row,
+        ...(row.student_name
+          ? { student_name: formatStudentName(row.student_name) || row.student_name }
+          : {}),
+        ...(row.section ? { section: mapClass(row.section) } : {}),
+      };
+    });
+
+  const deletedMap = state.deletedRecords || {};
+  const filterTombstones = <T>(
+    rows: T[] | undefined,
+    entityType: DeletableEntityType,
+    getId: (row: T) => string
+  ): T[] => {
+    const list = rows || [];
+    const tombstones = deletedMap[entityType];
+    if (!Array.isArray(tombstones) || tombstones.length === 0) return list;
+    const deletedIds = new Set(tombstones);
+    return list.filter((row) => !deletedIds.has(getId(row)));
+  };
+
   return {
     ...baseDb,
     students: mergedStudents,
     visits: mergedVisits,
     dispatches: mergedDispatches,
+    medicines: filterTombstones(baseDb.medicines, 'medicines', (m) => m.medicine_id),
+    items: filterTombstones(baseDb.items, 'items', (it) => it.item_id),
+    bills: filterTombstones(baseDb.bills, 'bills', (b) => b.bill_id),
+    doctorVisits: filterTombstones(baseDb.doctorVisits, 'doctorVisits', (d) => d.doctor_visit_id),
+    doctorVisitCases: filterTombstones(
+      syncStudentName(baseDb.doctorVisitCases),
+      'doctorVisitCases',
+      (c) => c.case_id
+    ),
+    opdRecords: filterTombstones(syncStudentName(baseDb.opdRecords), 'opdRecords', (o) => o.opd_id),
+    medicalCamps: filterTombstones(baseDb.medicalCamps, 'medicalCamps', (c) => c.camp_id),
+    campScreenings: filterTombstones(
+      syncStudentName(baseDb.campScreenings),
+      'campScreenings',
+      (sc) => sc.screening_id
+    ),
+    annualCheckups: filterTombstones(
+      syncStudentName(baseDb.annualCheckups),
+      'annualCheckups',
+      (chk) => chk.checkup_id
+    ),
+    menstrualLogs: filterTombstones(
+      syncStudentName(baseDb.menstrualLogs),
+      'menstrualLogs',
+      (m) => m.menstrual_id
+    ),
+    medicalReports: filterTombstones(
+      syncStudentName(baseDb.medicalReports),
+      'medicalReports',
+      (r) => r.report_id
+    ),
     users: mergedUsers,
     classes: mergedClasses,
     settings: effectiveSettings,
@@ -506,11 +705,17 @@ function loadServerState(): ServerState {
           adminStudentOverrides: parsed.adminStudentOverrides || {},
           adminUserOverrides: parsed.adminUserOverrides || {},
           deletedUsernames: Array.isArray(parsed.deletedUsernames) ? parsed.deletedUsernames : [],
+          deletedRecords:
+            parsed.deletedRecords && typeof parsed.deletedRecords === 'object'
+              ? parsed.deletedRecords
+              : {},
           classRenames: parsed.classRenames || {},
           adminSettingsOverride: parsed.adminSettingsOverride || null,
           pendingSheetQueue: Array.isArray(parsed.pendingSheetQueue) ? parsed.pendingSheetQueue : [],
         };
         loaded.db = normalizeDbSections(applyAdminOverridesToDb(loaded.db, loaded));
+        // Self-heal any medicine/item stock balances reverted by an earlier stale Google Sheets pull
+        loaded.db = normalizeDbSections(normalizeSheetSyncPayload({}, loaded.db));
         // Automatically heal any accounts poisoned by Google Sheet placeholder passwords & hash with salted scrypt
         loaded.db.users = healPoisonedPlaceholderUsers(loaded.db.users || []);
         if (loaded.adminUserOverrides) {
@@ -542,6 +747,7 @@ function loadServerState(): ServerState {
     adminStudentOverrides: {},
     adminUserOverrides: {},
     deletedUsernames: [],
+    deletedRecords: {},
     classRenames: {},
     adminSettingsOverride: null,
     pendingSheetQueue: [],
@@ -572,8 +778,29 @@ function computeDbSignature(db: NurseDatabase): string {
     campScreenings: db.campScreenings || [],
     annualCheckups: db.annualCheckups || [],
     menstrualLogs: db.menstrualLogs || [],
+    medicalReports: db.medicalReports || [],
     settings: db.settings || DEFAULT_INFIRMARY_SETTINGS,
   });
+}
+
+function writeEncryptedStateAtomically(state: ServerState): void {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+  }
+  const encryptedEnvelope = encryptStateFileEnvelope(JSON.stringify(state));
+  const tmpFile = `${STATE_FILE}.tmp.${process.pid}.${Date.now()}`;
+  fs.writeFileSync(tmpFile, encryptedEnvelope, { encoding: 'utf-8', mode: 0o600 });
+  try {
+    fs.chmodSync(tmpFile, 0o600);
+  } catch {
+    // Ignore chmod on non-POSIX filesystems
+  }
+  fs.renameSync(tmpFile, STATE_FILE);
+  try {
+    fs.chmodSync(STATE_FILE, 0o600);
+  } catch {
+    // Ignore chmod on non-POSIX filesystems
+  }
 }
 
 function saveServerState(state: ServerState, force: boolean = false): boolean {
@@ -582,17 +809,8 @@ function saveServerState(state: ServerState, force: boolean = false): boolean {
     return false;
   }
   try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
-    }
     state.updatedAt = new Date().toISOString();
-    const encryptedEnvelope = encryptStateFileEnvelope(JSON.stringify(state));
-    fs.writeFileSync(STATE_FILE, encryptedEnvelope, { encoding: 'utf-8', mode: 0o600 });
-    try {
-      fs.chmodSync(STATE_FILE, 0o600);
-    } catch {
-      // Ignore chmod on non-POSIX filesystems
-    }
+    writeEncryptedStateAtomically(state);
     lastSavedDbSignature = sig;
     return true;
   } catch (err) {
@@ -622,6 +840,9 @@ function broadcastStateUpdate(sourceDeviceId: string = '') {
       type: 'state-update',
       sourceDeviceId,
       ...safe,
+      ...(role === 'admin' || role === 'nurse'
+        ? { sheetsSyncHealth: getSheetsSyncHealth() }
+        : {}),
     });
     payloadCache.set(role, serialized);
     return serialized;
@@ -668,12 +889,109 @@ function safeParseJsonObject(rawText: string): Record<string, unknown> | null {
   }
 }
 
+const SHEETS_PERMISSION_COOLDOWN_MS = 10 * 60 * 1000; // 10 min pause on write-permission denial
+let sheetsWriteBlockedUntil = 0;
+let sheetsWriteBlockReason: string | null = null;
+let sheetsWriteBlockLogged = false;
+let lastRemoteVisitIds: Set<string> | null = null;
+let lastRemoteTxnIds: Set<string> | null = null;
+let lastSheetsSyncAt: string | null = null;
+let lastSheetsSyncMessage: string | null = null;
+
+function getSheetsSyncHealth(): SheetsSyncHealth {
+  const queue = serverState.pendingSheetQueue || [];
+  let unsyncedVisitsCount = 0;
+  if (lastRemoteVisitIds) {
+    for (const v of serverState.db.visits || []) {
+      if (v.visit_id && !lastRemoteVisitIds.has(v.visit_id)) {
+        unsyncedVisitsCount += 1;
+      }
+    }
+  } else {
+    unsyncedVisitsCount = queue.filter(
+      (q) => q.action === 'createVisit' || q.action === 'recordVisit'
+    ).length;
+  }
+
+  let unsyncedStockTxnsCount = 0;
+  if (lastRemoteTxnIds) {
+    for (const t of serverState.db.stockTransactions || []) {
+      if (t.txn_id && !lastRemoteTxnIds.has(t.txn_id)) {
+        unsyncedStockTxnsCount += 1;
+      }
+    }
+  } else {
+    unsyncedStockTxnsCount = queue.filter(
+      (q) => q.action === 'addStockTransaction' || q.action === 'upsertMedicine' || q.action === 'upsertItem'
+    ).length;
+  }
+
+  const unsyncedCount = Math.max(unsyncedVisitsCount + unsyncedStockTxnsCount, queue.length);
+  return {
+    writeBlocked: Boolean(sheetsWriteBlockReason),
+    unsyncedCount,
+    unsyncedVisitsCount,
+    unsyncedStockTxnsCount,
+    lastError: sheetsWriteBlockReason,
+    lastSyncedAt: lastSheetsSyncAt,
+  };
+}
+
+function resetSheetsWriteCircuitBreaker(): void {
+  sheetsWriteBlockedUntil = 0;
+  sheetsWriteBlockReason = null;
+  sheetsWriteBlockLogged = false;
+}
+
+function isSheetsWriteBlocked(): boolean {
+  if (sheetsWriteBlockedUntil > Date.now()) {
+    return true;
+  }
+  if (sheetsWriteBlockedUntil !== 0) {
+    // Cooldown expired — allow one fresh probe without losing last reason until write succeeds
+    sheetsWriteBlockedUntil = 0;
+    sheetsWriteBlockLogged = false;
+  }
+  return false;
+}
+
+function recordSheetsWritePermissionBlock(friendlyMessage: string): void {
+  const wasBlocked = Boolean(sheetsWriteBlockReason);
+  sheetsWriteBlockedUntil = Date.now() + SHEETS_PERMISSION_COOLDOWN_MS;
+  sheetsWriteBlockReason = friendlyMessage;
+  const health = getSheetsSyncHealth();
+  lastSheetsSyncAt = new Date().toISOString();
+  lastSheetsSyncMessage =
+    health.unsyncedCount > 0
+      ? `Read from Google Sheets, but ${health.unsyncedVisitsCount} visit(s) and ${health.unsyncedStockTxnsCount} stock update(s) are waiting for Sheet write permission. ${friendlyMessage}`
+      : friendlyMessage;
+  if (!sheetsWriteBlockLogged) {
+    sheetsWriteBlockLogged = true;
+    console.warn(`[Google Sheets] ${friendlyMessage}`);
+  }
+  if (!wasBlocked) {
+    broadcastStateUpdate('sheets-health');
+  }
+}
+
 async function forwardToAppsScriptWithData(
   payload: Record<string, unknown>,
   timeoutMs: number = 15000
-): Promise<{ ok: boolean; data: Record<string, unknown> | null }> {
+): Promise<{
+  ok: boolean;
+  data: Record<string, unknown> | null;
+  errorKind?: AppsScriptErrorKind;
+  errorMessage?: string;
+}> {
   const url = serverState.appsScriptUrl.trim();
-  if (!url) return { ok: false, data: null };
+  if (!url) {
+    return {
+      ok: false,
+      data: null,
+      errorKind: 'other',
+      errorMessage: 'No Google Apps Script URL configured.',
+    };
+  }
   try {
     const res = await fetchWithTimeout(
       url,
@@ -685,22 +1003,67 @@ async function forwardToAppsScriptWithData(
       },
       timeoutMs
     );
-    if (!res.ok) return { ok: false, data: null };
+    if (!res.ok) {
+      return {
+        ok: false,
+        data: null,
+        errorKind: 'other',
+        errorMessage: `Google Sheets returned HTTP ${res.status}.`,
+      };
+    }
     const rawText = await res.text();
     const data = safeParseJsonObject(rawText);
-    if (!data) return { ok: false, data: null };
+    if (!data) {
+      return {
+        ok: false,
+        data: null,
+        errorKind: 'other',
+        errorMessage: 'Google Sheets returned a non-JSON response (check Web App access permissions).',
+      };
+    }
     if (data.status === 'error') {
-      const msg = String(data.message || '');
-      if (msg.toLowerCase().includes('duplicate')) {
+      const classified = classifyAppsScriptError(data.message);
+      if (classified.kind === 'duplicate') {
+        resetSheetsWriteCircuitBreaker();
         return { ok: true, data };
       }
-      console.error('Google Apps Script error for action', payload.action, ':', msg);
-      return { ok: false, data };
+      if (classified.kind === 'permission') {
+        recordSheetsWritePermissionBlock(classified.friendlyMessage);
+        return {
+          ok: false,
+          data,
+          errorKind: 'permission',
+          errorMessage: classified.friendlyMessage,
+        };
+      }
+      if (classified.kind === 'lock_timeout') {
+        console.warn(`[Google Sheets] Action "${String(payload.action || '')}" hit lock timeout; retrying later.`);
+        return {
+          ok: false,
+          data,
+          errorKind: 'lock_timeout',
+          errorMessage: classified.friendlyMessage,
+        };
+      }
+      console.error(
+        'Google Apps Script error for action',
+        payload.action,
+        ':',
+        classified.friendlyMessage
+      );
+      return {
+        ok: false,
+        data,
+        errorKind: classified.kind,
+        errorMessage: classified.friendlyMessage,
+      };
     }
+    resetSheetsWriteCircuitBreaker();
     return { ok: true, data };
   } catch (err) {
-    console.error('Background Google Sheets forward error:', err instanceof Error ? err.message : err);
-    return { ok: false, data: null };
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn('[Google Sheets] Network error forwarding action:', msg);
+    return { ok: false, data: null, errorKind: 'other', errorMessage: msg };
   }
 }
 
@@ -719,16 +1082,7 @@ function markLocalMutation(): void {
 
 function persistStateMetadataOnly(): void {
   try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
-    }
-    const encryptedEnvelope = encryptStateFileEnvelope(JSON.stringify(serverState));
-    fs.writeFileSync(STATE_FILE, encryptedEnvelope, { encoding: 'utf-8', mode: 0o600 });
-    try {
-      fs.chmodSync(STATE_FILE, 0o600);
-    } catch {
-      // Ignore chmod on non-POSIX filesystems
-    }
+    writeEncryptedStateAtomically(serverState);
   } catch (err) {
     console.error('Failed to persist queue state:', err);
   }
@@ -810,6 +1164,21 @@ function enqueueSheetWritesBatch(
 }
 
 function onSheetWriteSucceeded(item: QueuedSheetWrite): void {
+  // Keep in-memory remote ID caches immediately consistent with confirmed queued writes
+  if (item.action === 'createVisit' || item.action === 'recordVisit') {
+    const vid = String((item.payload.visit as { visit_id?: string } | undefined)?.visit_id || '').trim();
+    if (vid && lastRemoteVisitIds) {
+      lastRemoteVisitIds.add(vid);
+    }
+  } else if (item.action === 'addStockTransaction') {
+    const tid = String(
+      (item.payload.transaction as { txn_id?: string } | undefined)?.txn_id || ''
+    ).trim();
+    if (tid && lastRemoteTxnIds) {
+      lastRemoteTxnIds.add(tid);
+    }
+  }
+
   const remainingQueue = serverState.pendingSheetQueue || [];
   const hasNewerForSameEntity = Boolean(
     item.entityKey && remainingQueue.some((q) => q.entityKey === item.entityKey)
@@ -859,6 +1228,28 @@ function onSheetWriteSucceeded(item: QueuedSheetWrite): void {
       }
       serverState.adminStudentOverrides = nextStuOverrides;
     }
+  } else if (item.action === 'deleteMedicine' && item.payload.medicine_id) {
+    clearDeletedEntityIds('medicines', [String(item.payload.medicine_id)]);
+  } else if (item.action === 'deleteItem' && item.payload.item_id) {
+    clearDeletedEntityIds('items', [String(item.payload.item_id)]);
+  } else if (item.action === 'deleteBill' && item.payload.bill_id) {
+    clearDeletedEntityIds('bills', [String(item.payload.bill_id)]);
+  } else if (item.action === 'deleteDoctorVisit' && item.payload.doctor_visit_id) {
+    clearDeletedEntityIds('doctorVisits', [String(item.payload.doctor_visit_id)]);
+  } else if (item.action === 'deleteDoctorVisitCase' && item.payload.case_id) {
+    clearDeletedEntityIds('doctorVisitCases', [String(item.payload.case_id)]);
+  } else if (item.action === 'deleteOpd' && item.payload.opd_id) {
+    clearDeletedEntityIds('opdRecords', [String(item.payload.opd_id)]);
+  } else if (item.action === 'deleteMedicalCamp' && item.payload.camp_id) {
+    clearDeletedEntityIds('medicalCamps', [String(item.payload.camp_id)]);
+  } else if (item.action === 'deleteCampScreening' && item.payload.screening_id) {
+    clearDeletedEntityIds('campScreenings', [String(item.payload.screening_id)]);
+  } else if (item.action === 'deleteAnnualCheckup' && item.payload.checkup_id) {
+    clearDeletedEntityIds('annualCheckups', [String(item.payload.checkup_id)]);
+  } else if (item.action === 'deleteMenstrualLog' && item.payload.menstrual_id) {
+    clearDeletedEntityIds('menstrualLogs', [String(item.payload.menstrual_id)]);
+  } else if (item.action === 'deleteMedicalReport' && item.payload.report_id) {
+    clearDeletedEntityIds('medicalReports', [String(item.payload.report_id)]);
   }
 }
 
@@ -866,6 +1257,7 @@ async function drainSheetWriteQueue(): Promise<void> {
   if (sheetWriteWorkerRunning) return;
   const url = serverState.appsScriptUrl.trim();
   if (!url) return;
+  if (isSheetsWriteBlocked()) return;
 
   if (sheetWriteRetryTimer) {
     clearTimeout(sheetWriteRetryTimer);
@@ -875,6 +1267,9 @@ async function drainSheetWriteQueue(): Promise<void> {
   sheetWriteWorkerRunning = true;
   try {
     while (serverState.pendingSheetQueue && serverState.pendingSheetQueue.length > 0) {
+      if (isSheetsWriteBlocked()) {
+        break;
+      }
       const now = Date.now();
       const readyIdx = serverState.pendingSheetQueue.findIndex(
         (item) => !item.nextRetryAt || item.nextRetryAt <= now
@@ -902,11 +1297,23 @@ async function drainSheetWriteQueue(): Promise<void> {
         );
         onSheetWriteSucceeded(item);
         persistStateMetadataOnly();
+      } else if (result.errorKind === 'permission') {
+        // Keep the record safely queued locally and pause retries until permissions are restored
+        const resumeAt = Date.now() + SHEETS_PERMISSION_COOLDOWN_MS;
+        serverState.pendingSheetQueue = (serverState.pendingSheetQueue || []).map((q) =>
+          q.id === item.id ? { ...q, nextRetryAt: resumeAt } : q
+        );
+        persistStateMetadataOnly();
+        sheetWriteRetryTimer = setTimeout(() => {
+          sheetWriteRetryTimer = null;
+          void drainSheetWriteQueue();
+        }, SHEETS_PERMISSION_COOLDOWN_MS);
+        break;
       } else {
         const nextAttempts = (item.attempts || 0) + 1;
         if (nextAttempts >= MAX_SHEET_WRITE_ATTEMPTS) {
-          console.error(
-            `Dropping Google Sheets write "${item.action}" after ${nextAttempts} failed attempts.`
+          console.warn(
+            `[Google Sheets] Deferred write "${item.action}" after ${nextAttempts} failed attempts (local record preserved).`
           );
           serverState.pendingSheetQueue = (serverState.pendingSheetQueue || []).filter(
             (q) => q.id !== item.id
@@ -951,16 +1358,295 @@ async function flushSheetWriteQueue(maxWaitMs: number = 18000): Promise<void> {
   }
 }
 
-async function pushMissingToAppsScript(remoteData: {
+interface RemoteBackfillPayload {
   students?: Array<Partial<StudentRecord>>;
   visits?: Array<Partial<VisitRecord>>;
   measurements?: Array<Partial<Record<keyof MeasurementRecord, string | number>>>;
   healthProfiles?: Array<Partial<HealthProfileRecord>>;
-}): Promise<number> {
+  medicines?: Array<Partial<MedicineInventoryRecord>>;
+  items?: Array<Partial<ItemInventoryRecord>>;
+  stockTransactions?: Array<Partial<StockTransactionRecord>>;
+  bills?: Array<Partial<BillRecord>>;
+  doctorVisits?: Array<Partial<DoctorVisitSession>>;
+  doctorVisitCases?: Array<Partial<DoctorVisitCase>>;
+  opdRecords?: Array<Partial<OpdRecord>>;
+  medicalCamps?: Array<Partial<MedicalCampRecord>>;
+  campScreenings?: Array<Partial<CampScreeningRecord>>;
+  annualCheckups?: Array<Partial<AnnualCheckupRecord>>;
+  menstrualLogs?: Array<Partial<MenstrualLogRecord>>;
+  medicalReports?: Array<Partial<MedicalReportRecord>>;
+}
+
+function isTimestampNewer(localTs?: string, remoteTs?: string): boolean {
+  const localMs = localTs ? Date.parse(localTs) : Number.NaN;
+  const remoteMs = remoteTs ? Date.parse(remoteTs) : Number.NaN;
+  if (Number.isFinite(localMs) && Number.isFinite(remoteMs)) {
+    return localMs > remoteMs;
+  }
+  return Boolean(localTs && !remoteTs);
+}
+
+function getAttachmentExtFromMime(mimeType: string): 'pdf' | 'doc' | 'docx' | 'png' | 'webp' | 'jpg' {
+  const lower = mimeType.toLowerCase();
+  if (lower === 'application/pdf' || lower.includes('pdf')) return 'pdf';
+  if (
+    lower === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+    lower.includes('wordprocessingml')
+  ) {
+    return 'docx';
+  }
+  if (lower === 'application/msword' || lower.includes('msword')) return 'doc';
+  if (lower.includes('png')) return 'png';
+  if (lower.includes('webp')) return 'webp';
+  return 'jpg';
+}
+
+const ALLOWED_CLINICAL_UPLOAD_MIMES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'application/pdf',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+]);
+
+async function uploadImageDataUrlToDrive(params: {
+  action: 'uploadBillImage' | 'uploadOpdImage' | 'uploadMedicalReportImage';
+  idField: 'bill_id' | 'opd_id' | 'report_id';
+  recordId: string;
+  filenameBase: string;
+  imageDataUrl: string;
+  originalFileName?: string;
+}): Promise<{ drive_file_id?: string; image_url?: string } | null> {
+  if (!serverState.appsScriptUrl.trim()) return null;
+  const commaIdx = params.imageDataUrl.indexOf(',');
+  if (commaIdx === -1) return null;
+  const header = params.imageDataUrl.slice(0, commaIdx);
+  const mimeMatch = header.match(/data:([^;]+);base64/i);
+  const rawMime = mimeMatch ? mimeMatch[1].trim().toLowerCase() : 'image/jpeg';
+  if (!ALLOWED_CLINICAL_UPLOAD_MIMES.has(rawMime)) return null;
+  const mimeType = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+  const base64Data = params.imageDataUrl.slice(commaIdx + 1).trim();
+  if (!base64Data) return null;
+  const ext = getAttachmentExtFromMime(mimeType);
+  const stemSlug = params.originalFileName
+    ? params.originalFileName
+        .replace(/\.[^.]+$/, '')
+        .replace(/[^a-zA-Z0-9._-]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 32)
+    : '';
+  const filename = stemSlug
+    ? `${params.filenameBase}_${stemSlug}.${ext}`
+    : `${params.filenameBase}.${ext}`;
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const driveUpload = await forwardToAppsScriptWithData(
+      {
+        action: params.action,
+        [params.idField]: params.recordId,
+        filename,
+        mimeType,
+        base64Data,
+      },
+      30000
+    );
+    if (driveUpload.ok && driveUpload.data) {
+      const rawFileId =
+        typeof driveUpload.data.drive_file_id === 'string'
+          ? driveUpload.data.drive_file_id.trim()
+          : '';
+      const drive_file_id = /^[a-zA-Z0-9_-]{10,120}$/.test(rawFileId)
+        ? rawFileId.slice(0, 128)
+        : undefined;
+      const rawUrl =
+        typeof driveUpload.data.image_url === 'string'
+          ? driveUpload.data.image_url.trim()
+          : '';
+      const image_url =
+        rawUrl && /^https:\/\/[^\s]+$/i.test(rawUrl)
+          ? rawUrl.slice(0, 400)
+          : drive_file_id
+            ? `https://drive.google.com/uc?export=view&id=${encodeURIComponent(drive_file_id)}`
+            : undefined;
+      if (drive_file_id || image_url) {
+        return { drive_file_id, image_url };
+      }
+    }
+    if (driveUpload.errorKind === 'permission' || driveUpload.errorKind === 'unsupported') {
+      break;
+    }
+    if (attempt === 0) {
+      await new Promise((resolve) => setTimeout(resolve, 800));
+    }
+  }
+  return null;
+}
+
+let pendingDriveUploadInFlight = false;
+
+/**
+ * Retries archiving any local OPD, Student Medical Report, or Bill files (images, PDFs, Word docs)
+ * that were saved locally (image_data_url) while Google Drive was temporarily unreachable.
+ */
+async function retryPendingAttachmentDriveUploads(maxUploads: number = 6): Promise<number> {
+  if (pendingDriveUploadInFlight) return 0;
+  if (!serverState.appsScriptUrl.trim() || isSheetsWriteBlocked()) return 0;
+  pendingDriveUploadInFlight = true;
+  let uploadedCount = 0;
+  let stateChanged = false;
+  try {
+    // 1. Pending OPD slip / report attachments
+    const nextOpd = [...(serverState.db.opdRecords || [])];
+    for (let idx = 0; idx < nextOpd.length && uploadedCount < maxUploads; idx++) {
+      const record = nextOpd[idx];
+      const imgs = getOpdImages(record);
+      const needsUpload = imgs.some((img) => img.image_data_url && !img.drive_file_id && !img.image_url);
+      if (!needsUpload) continue;
+      const safeStuSlug = (record.student_name || 'Student').replace(/[^a-zA-Z0-9]+/g, '_').slice(0, 24) || 'Student';
+      let recordUpdated = false;
+      const updatedImgs: OpdImageAttachment[] = [];
+      for (let i = 0; i < imgs.length; i++) {
+        const img = imgs[i];
+        if (img.image_data_url && !img.drive_file_id && !img.image_url && uploadedCount < maxUploads) {
+          const suffix = imgs.length > 1 ? `_${i + 1}` : '';
+          const uploaded = await uploadImageDataUrlToDrive({
+            action: 'uploadOpdImage',
+            idField: 'opd_id',
+            recordId: record.opd_id,
+            filenameBase: `${record.opd_id}_${safeStuSlug}${suffix}`,
+            imageDataUrl: img.image_data_url,
+            originalFileName: img.file_name || img.label,
+          });
+          if (uploaded) {
+            uploadedCount++;
+            recordUpdated = true;
+            updatedImgs.push({
+              ...img,
+              drive_file_id: uploaded.drive_file_id,
+              image_url: uploaded.image_url,
+            });
+            continue;
+          }
+        }
+        updatedImgs.push(img);
+      }
+      if (recordUpdated) {
+        const primary = updatedImgs[0];
+        nextOpd[idx] = {
+          ...record,
+          drive_file_id: primary?.drive_file_id,
+          image_url: primary?.image_url,
+          image_data_url: primary?.image_data_url,
+          images: updatedImgs,
+        };
+        stateChanged = true;
+      }
+    }
+    if (stateChanged) {
+      serverState.db.opdRecords = nextOpd;
+    }
+
+    // 2. Pending Student Medical Report attachments
+    let reportsChanged = false;
+    const nextReports = [...(serverState.db.medicalReports || [])];
+    for (let idx = 0; idx < nextReports.length && uploadedCount < maxUploads; idx++) {
+      const record = nextReports[idx];
+      const imgs = getMedicalReportImages(record);
+      const needsUpload = imgs.some((img) => img.image_data_url && !img.drive_file_id && !img.image_url);
+      if (!needsUpload) continue;
+      const safeStuSlug = (record.student_name || 'Student').replace(/[^a-zA-Z0-9]+/g, '_').slice(0, 24) || 'Student';
+      let recordUpdated = false;
+      const updatedImgs: OpdImageAttachment[] = [];
+      for (let i = 0; i < imgs.length; i++) {
+        const img = imgs[i];
+        if (img.image_data_url && !img.drive_file_id && !img.image_url && uploadedCount < maxUploads) {
+          const suffix = imgs.length > 1 ? `_p${i + 1}` : '';
+          const uploaded = await uploadImageDataUrlToDrive({
+            action: 'uploadMedicalReportImage',
+            idField: 'report_id',
+            recordId: record.report_id,
+            filenameBase: `${record.report_id}_${safeStuSlug}${suffix}`,
+            imageDataUrl: img.image_data_url,
+            originalFileName: img.file_name || img.label,
+          });
+          if (uploaded) {
+            uploadedCount++;
+            recordUpdated = true;
+            updatedImgs.push({
+              ...img,
+              drive_file_id: uploaded.drive_file_id,
+              image_url: uploaded.image_url,
+            });
+            continue;
+          }
+        }
+        updatedImgs.push(img);
+      }
+      if (recordUpdated) {
+        const primary = updatedImgs[0];
+        nextReports[idx] = {
+          ...record,
+          drive_file_id: primary?.drive_file_id,
+          image_url: primary?.image_url,
+          image_data_url: primary?.image_data_url,
+          images: updatedImgs,
+        };
+        reportsChanged = true;
+        stateChanged = true;
+      }
+    }
+    if (reportsChanged) {
+      serverState.db.medicalReports = nextReports;
+    }
+
+    // 3. Pending Bill receipt images
+    let billsChanged = false;
+    const nextBills = [...(serverState.db.bills || [])];
+    for (let idx = 0; idx < nextBills.length && uploadedCount < maxUploads; idx++) {
+      const bill = nextBills[idx];
+      if (!bill.image_data_url || bill.drive_file_id || bill.image_url) continue;
+      const safeVendorSlug = (bill.vendor_name || 'Bill').replace(/[^a-zA-Z0-9]+/g, '_').slice(0, 28) || 'Bill';
+      const uploaded = await uploadImageDataUrlToDrive({
+        action: 'uploadBillImage',
+        idField: 'bill_id',
+        recordId: bill.bill_id,
+        filenameBase: `${bill.bill_id}_${safeVendorSlug}`,
+        imageDataUrl: bill.image_data_url,
+      });
+      if (uploaded) {
+        uploadedCount++;
+        nextBills[idx] = {
+          ...bill,
+          drive_file_id: uploaded.drive_file_id,
+          image_url: uploaded.image_url,
+        };
+        billsChanged = true;
+        stateChanged = true;
+      }
+    }
+    if (billsChanged) {
+      serverState.db.bills = nextBills;
+    }
+
+    if (stateChanged) {
+      saveServerState(serverState, true);
+      broadcastStateUpdate('drive-backfill');
+    }
+  } finally {
+    pendingDriveUploadInFlight = false;
+  }
+  return uploadedCount;
+}
+
+async function pushMissingToAppsScript(remoteData: RemoteBackfillPayload): Promise<number> {
   const url = serverState.appsScriptUrl.trim();
   if (!url) return 0;
+  if (isSheetsWriteBlocked()) return 0;
 
-  let pushedCount = 0;
+  // First retry any OPD, Medical Report, or Bill photos that still only exist locally
+  await retryPendingAttachmentDriveUploads(6);
 
   const remoteVisitIds = new Set(
     (Array.isArray(remoteData.visits) ? remoteData.visits : [])
@@ -972,17 +1658,6 @@ async function pushMissingToAppsScript(remoteData: {
     .filter((v) => v.visit_id && !remoteVisitIds.has(v.visit_id))
     .reverse();
 
-  for (const visit of missingVisits) {
-    const ok = await forwardToAppsScript({
-      action: 'createVisit',
-      visit,
-    });
-    if (ok) {
-      remoteVisitIds.add(visit.visit_id);
-      pushedCount++;
-    }
-  }
-
   const remoteMeasIds = new Set(
     (Array.isArray(remoteData.measurements) ? remoteData.measurements : [])
       .map((m) => String(m?.measurement_id || '').trim())
@@ -991,17 +1666,6 @@ async function pushMissingToAppsScript(remoteData: {
   const missingMeasurements = [...serverState.db.measurements]
     .filter((m) => m.measurement_id && !remoteMeasIds.has(m.measurement_id))
     .reverse();
-
-  for (const measurement of missingMeasurements) {
-    const ok = await forwardToAppsScript({
-      action: 'addMeasurement',
-      measurement,
-    });
-    if (ok) {
-      remoteMeasIds.add(measurement.measurement_id);
-      pushedCount++;
-    }
-  }
 
   const remoteProfileIds = new Set(
     (Array.isArray(remoteData.healthProfiles) ? remoteData.healthProfiles : [])
@@ -1012,14 +1676,314 @@ async function pushMissingToAppsScript(remoteData: {
     .filter((h) => h.health_record_id && !remoteProfileIds.has(h.health_record_id))
     .reverse();
 
+  const remoteTxnIds = new Set(
+    (Array.isArray(remoteData.stockTransactions) ? remoteData.stockTransactions : [])
+      .map((t) => String(t?.txn_id || '').trim())
+      .filter(Boolean)
+  );
+  const missingStockTxns = [...(serverState.db.stockTransactions || [])]
+    .filter((t) => t.txn_id && !remoteTxnIds.has(t.txn_id))
+    .reverse();
+
+  const remoteMedById = new Map<string, Partial<MedicineInventoryRecord>>();
+  for (const rm of Array.isArray(remoteData.medicines) ? remoteData.medicines : []) {
+    const id = String(rm?.medicine_id || '').trim();
+    if (id) remoteMedById.set(id, rm);
+  }
+  const changedMedicines = (serverState.db.medicines || []).filter((m) => {
+    const rm = remoteMedById.get(m.medicine_id);
+    if (!rm) return true;
+    const remoteStock = Number(rm.current_stock);
+    return (
+      isTimestampNewer(m.updated_at, String(rm.updated_at || '')) ||
+      (Number.isFinite(remoteStock) && remoteStock !== m.current_stock && !isTimestampNewer(String(rm.updated_at || ''), m.updated_at))
+    );
+  });
+
+  const remoteItemById = new Map<string, Partial<ItemInventoryRecord>>();
+  for (const ri of Array.isArray(remoteData.items) ? remoteData.items : []) {
+    const id = String(ri?.item_id || '').trim();
+    if (id) remoteItemById.set(id, ri);
+  }
+  const changedItems = (serverState.db.items || []).filter((it) => {
+    const ri = remoteItemById.get(it.item_id);
+    if (!ri) return true;
+    const remoteStock = Number(ri.current_stock);
+    return (
+      isTimestampNewer(it.updated_at, String(ri.updated_at || '')) ||
+      (Number.isFinite(remoteStock) && remoteStock !== it.current_stock && !isTimestampNewer(String(ri.updated_at || ''), it.updated_at))
+    );
+  });
+
+  const remoteBillIds = new Set(
+    (Array.isArray(remoteData.bills) ? remoteData.bills : [])
+      .map((b) => String(b?.bill_id || '').trim())
+      .filter(Boolean)
+  );
+  const missingBills = (serverState.db.bills || [])
+    .filter((b) => b.bill_id && !remoteBillIds.has(b.bill_id))
+    .map(({ image_data_url: _omit, ...rest }) => rest);
+
+  const remoteDocVisitIds = new Set(
+    (Array.isArray(remoteData.doctorVisits) ? remoteData.doctorVisits : [])
+      .map((d) => String(d?.doctor_visit_id || '').trim())
+      .filter(Boolean)
+  );
+  const missingDoctorVisits = (serverState.db.doctorVisits || []).filter(
+    (d) => d.doctor_visit_id && !remoteDocVisitIds.has(d.doctor_visit_id)
+  );
+
+  const remoteDocCaseIds = new Set(
+    (Array.isArray(remoteData.doctorVisitCases) ? remoteData.doctorVisitCases : [])
+      .map((c) => String(c?.case_id || '').trim())
+      .filter(Boolean)
+  );
+  const missingDoctorVisitCases = (serverState.db.doctorVisitCases || []).filter(
+    (c) => c.case_id && !remoteDocCaseIds.has(c.case_id)
+  );
+
+  const remoteOpdById = new Map<string, Partial<OpdRecord>>();
+  for (const o of Array.isArray(remoteData.opdRecords) ? remoteData.opdRecords : []) {
+    const id = String(o?.opd_id || '').trim();
+    if (id) remoteOpdById.set(id, o);
+  }
+  const missingOpdRecords = (serverState.db.opdRecords || [])
+    .filter((o) => {
+      if (!o.opd_id) return false;
+      const remote = remoteOpdById.get(o.opd_id);
+      if (!remote) return true;
+      const localDriveIds = getOpdImages(o).map((i) => i.drive_file_id).filter(Boolean).join('\n');
+      const remoteDriveIds = String(remote.drive_file_id || '').trim();
+      return Boolean(localDriveIds && localDriveIds !== remoteDriveIds);
+    })
+    .map((o) => {
+      const imgs = getOpdImages(o);
+      const { image_data_url: _omit, images: _omitImages, ...rest } = o;
+      return {
+        ...rest,
+        drive_file_id: imgs.map((i) => i.drive_file_id).filter(Boolean).join('\n'),
+        image_url: imgs.map((i) => i.image_url).filter(Boolean).join('\n'),
+      };
+    });
+
+  const remoteCampIds = new Set(
+    (Array.isArray(remoteData.medicalCamps) ? remoteData.medicalCamps : [])
+      .map((c) => String(c?.camp_id || '').trim())
+      .filter(Boolean)
+  );
+  const missingMedicalCamps = (serverState.db.medicalCamps || []).filter(
+    (c) => c.camp_id && !remoteCampIds.has(c.camp_id)
+  );
+
+  const remoteScreeningIds = new Set(
+    (Array.isArray(remoteData.campScreenings) ? remoteData.campScreenings : [])
+      .map((s) => String(s?.screening_id || '').trim())
+      .filter(Boolean)
+  );
+  const missingCampScreenings = (serverState.db.campScreenings || []).filter(
+    (s) => s.screening_id && !remoteScreeningIds.has(s.screening_id)
+  );
+
+  const remoteCheckupIds = new Set(
+    (Array.isArray(remoteData.annualCheckups) ? remoteData.annualCheckups : [])
+      .map((c) => String(c?.checkup_id || '').trim())
+      .filter(Boolean)
+  );
+  const missingAnnualCheckups = (serverState.db.annualCheckups || []).filter(
+    (c) => c.checkup_id && !remoteCheckupIds.has(c.checkup_id)
+  );
+
+  const remoteMenstrualIds = new Set(
+    (Array.isArray(remoteData.menstrualLogs) ? remoteData.menstrualLogs : [])
+      .map((m) => String(m?.menstrual_id || '').trim())
+      .filter(Boolean)
+  );
+  const missingMenstrualLogs = (serverState.db.menstrualLogs || []).filter(
+    (m) => m.menstrual_id && !remoteMenstrualIds.has(m.menstrual_id)
+  );
+
+  const remoteMedicalReportsById = new Map<string, Partial<MedicalReportRecord>>();
+  for (const r of Array.isArray(remoteData.medicalReports) ? remoteData.medicalReports : []) {
+    const id = String(r?.report_id || '').trim();
+    if (id) remoteMedicalReportsById.set(id, r);
+  }
+  const missingMedicalReports = (serverState.db.medicalReports || [])
+    .filter((r) => {
+      if (!r.report_id) return false;
+      const remote = remoteMedicalReportsById.get(r.report_id);
+      if (!remote) return true;
+      const localDriveIds = getMedicalReportImages(r).map((i) => i.drive_file_id).filter(Boolean).join('\n');
+      const remoteDriveIds = String(remote.drive_file_id || '').trim();
+      return Boolean(localDriveIds && localDriveIds !== remoteDriveIds);
+    })
+    .map((r) => {
+      const imgs = getMedicalReportImages(r);
+      const { image_data_url: _omit, images: _omitImages, ...rest } = r;
+      return {
+        ...rest,
+        drive_file_id: imgs.map((i) => i.drive_file_id).filter(Boolean).join('\n'),
+        image_url: imgs.map((i) => i.image_url).filter(Boolean).join('\n'),
+      };
+    });
+
+  const totalMissing =
+    missingVisits.length +
+    missingMeasurements.length +
+    missingProfiles.length +
+    missingStockTxns.length +
+    changedMedicines.length +
+    changedItems.length +
+    missingBills.length +
+    missingDoctorVisits.length +
+    missingDoctorVisitCases.length +
+    missingOpdRecords.length +
+    missingMedicalCamps.length +
+    missingCampScreenings.length +
+    missingAnnualCheckups.length +
+    missingMenstrualLogs.length +
+    missingMedicalReports.length;
+
+  if (totalMissing === 0) return 0;
+
+  // Use a single atomic syncFullDatabase batch call whenever records need backfill
+  // (avoids dozens of sequential LockService round-trips and covers every clinical & stock tab)
+  const batchRes = await forwardToAppsScriptWithData(
+    {
+      action: 'syncFullDatabase',
+      db: {
+        visits: missingVisits,
+        measurements: missingMeasurements,
+        healthProfiles: missingProfiles,
+        medicines: changedMedicines,
+        items: changedItems,
+        stockTransactions: missingStockTxns,
+        bills: missingBills,
+        doctorVisits: missingDoctorVisits,
+        doctorVisitCases: missingDoctorVisitCases,
+        opdRecords: missingOpdRecords,
+        medicalCamps: missingMedicalCamps,
+        campScreenings: missingCampScreenings,
+        annualCheckups: missingAnnualCheckups,
+        menstrualLogs: missingMenstrualLogs,
+        medicalReports: missingMedicalReports,
+      },
+    },
+    60000
+  );
+  if (batchRes.ok) {
+    if (lastRemoteVisitIds) {
+      for (const v of missingVisits) lastRemoteVisitIds.add(v.visit_id);
+    }
+    if (lastRemoteTxnIds) {
+      for (const t of missingStockTxns) lastRemoteTxnIds.add(t.txn_id);
+    }
+    broadcastStateUpdate('sheets-backfill');
+    return totalMissing;
+  }
+  if (batchRes.errorKind === 'permission' || batchRes.errorKind === 'lock_timeout') {
+    return 0;
+  }
+  if (batchRes.errorKind !== 'unsupported') {
+    return 0;
+  }
+
+  // Fallback for legacy Apps Script deployments that do not support syncFullDatabase
+  let pushedCount = 0;
+  let consecutiveFailures = 0;
+
+  for (const visit of missingVisits) {
+    if (isSheetsWriteBlocked() || consecutiveFailures >= 2) break;
+    const res = await forwardToAppsScriptWithData({
+      action: 'createVisit',
+      visit,
+    }, 25000);
+    if (res.ok) {
+      remoteVisitIds.add(visit.visit_id);
+      lastRemoteVisitIds?.add(visit.visit_id);
+      pushedCount++;
+      consecutiveFailures = 0;
+    } else {
+      if (res.errorKind === 'permission') break;
+      consecutiveFailures++;
+    }
+  }
+
+  for (const med of changedMedicines) {
+    if (isSheetsWriteBlocked() || consecutiveFailures >= 2) break;
+    const res = await forwardToAppsScriptWithData({
+      action: 'upsertMedicine',
+      medicine: med,
+    }, 25000);
+    if (res.ok) {
+      pushedCount++;
+      consecutiveFailures = 0;
+    } else {
+      if (res.errorKind === 'permission') break;
+      consecutiveFailures++;
+    }
+  }
+
+  for (const item of changedItems) {
+    if (isSheetsWriteBlocked() || consecutiveFailures >= 2) break;
+    const res = await forwardToAppsScriptWithData({
+      action: 'upsertItem',
+      item,
+    }, 25000);
+    if (res.ok) {
+      pushedCount++;
+      consecutiveFailures = 0;
+    } else {
+      if (res.errorKind === 'permission') break;
+      consecutiveFailures++;
+    }
+  }
+
+  for (const txn of missingStockTxns) {
+    if (isSheetsWriteBlocked() || consecutiveFailures >= 2) break;
+    const res = await forwardToAppsScriptWithData({
+      action: 'addStockTransaction',
+      transaction: txn,
+    }, 25000);
+    if (res.ok) {
+      remoteTxnIds.add(txn.txn_id);
+      lastRemoteTxnIds?.add(txn.txn_id);
+      pushedCount++;
+      consecutiveFailures = 0;
+    } else {
+      if (res.errorKind === 'permission') break;
+      consecutiveFailures++;
+    }
+  }
+
+  for (const measurement of missingMeasurements) {
+    if (isSheetsWriteBlocked() || consecutiveFailures >= 2) break;
+    const res = await forwardToAppsScriptWithData({
+      action: 'addMeasurement',
+      measurement,
+    }, 25000);
+    if (res.ok) {
+      remoteMeasIds.add(measurement.measurement_id);
+      pushedCount++;
+      consecutiveFailures = 0;
+    } else {
+      if (res.errorKind === 'permission') break;
+      consecutiveFailures++;
+    }
+  }
+
   for (const healthProfile of missingProfiles) {
-    const ok = await forwardToAppsScript({
+    if (isSheetsWriteBlocked() || consecutiveFailures >= 2) break;
+    const res = await forwardToAppsScriptWithData({
       action: 'addHealthProfile',
       healthProfile,
-    });
-    if (ok) {
+    }, 25000);
+    if (res.ok) {
       remoteProfileIds.add(healthProfile.health_record_id);
       pushedCount++;
+      consecutiveFailures = 0;
+    } else {
+      if (res.errorKind === 'permission') break;
+      consecutiveFailures++;
     }
   }
 
@@ -1029,12 +1993,7 @@ async function pushMissingToAppsScript(remoteData: {
 let inFlightSyncPromise: Promise<{ ok: boolean; message: string }> | null = null;
 let isPushingMissing = false;
 
-async function pushMissingInBackground(remotePayload: {
-  students?: Array<Partial<StudentRecord>>;
-  visits?: Array<Partial<VisitRecord>>;
-  measurements?: Array<Partial<Record<keyof MeasurementRecord, string | number>>>;
-  healthProfiles?: Array<Partial<HealthProfileRecord>>;
-}): Promise<void> {
+async function pushMissingInBackground(remotePayload: RemoteBackfillPayload): Promise<void> {
   if (isPushingMissing) return;
   isPushingMissing = true;
   try {
@@ -1045,9 +2004,6 @@ async function pushMissingInBackground(remotePayload: {
     isPushingMissing = false;
   }
 }
-
-let lastSheetsSyncAt: string | null = null;
-let lastSheetsSyncMessage: string | null = null;
 
 async function pullFromAppsScript(
   waitForPush: boolean = false,
@@ -1126,6 +2082,7 @@ async function pullFromAppsScript(
         campScreenings: data.campScreenings as Array<Partial<CampScreeningRecord>>,
         annualCheckups: data.annualCheckups as Array<Partial<AnnualCheckupRecord>>,
         menstrualLogs: data.menstrualLogs as Array<Partial<MenstrualLogRecord>>,
+        medicalReports: data.medicalReports as Array<Partial<MedicalReportRecord>>,
         settings: data.settings as
           | Partial<InfirmarySettings>
           | Array<{ setting_key?: string; setting_value?: string }>,
@@ -1145,6 +2102,7 @@ async function pullFromAppsScript(
         campScreenings: rawRemotePayload.campScreenings,
         annualCheckups: rawRemotePayload.annualCheckups,
         menstrualLogs: rawRemotePayload.menstrualLogs,
+        medicalReports: rawRemotePayload.medicalReports,
         settings: rawRemotePayload.settings,
       };
 
@@ -1158,6 +2116,71 @@ async function pullFromAppsScript(
         broadcastStateUpdate('sheets-sync');
       }
 
+      // Record which visit & stock-transaction IDs currently exist on Google Sheets so health counts are exact
+      lastRemoteVisitIds = new Set(
+        (Array.isArray(remotePayload.visits) ? remotePayload.visits : [])
+          .map((v) => String(v?.visit_id || '').trim())
+          .filter(Boolean)
+      );
+      lastRemoteTxnIds = new Set(
+        (Array.isArray(remotePayload.stockTransactions) ? remotePayload.stockTransactions : [])
+          .map((t) => String(t?.txn_id || '').trim())
+          .filter(Boolean)
+      );
+
+      // Prune queued visit/stock-transaction writes that Google Sheets already confirmed present
+      if (Array.isArray(serverState.pendingSheetQueue) && serverState.pendingSheetQueue.length > 0) {
+        const beforeLen = serverState.pendingSheetQueue.length;
+        serverState.pendingSheetQueue = serverState.pendingSheetQueue.filter((item) => {
+          if (item.id === inFlightQueueItemId) return true;
+          const key = String(item.entityKey || '');
+          if (item.action === 'createVisit' && key.startsWith('visit:')) {
+            return !lastRemoteVisitIds?.has(key.slice('visit:'.length));
+          }
+          if (item.action === 'addStockTransaction' && key.startsWith('txn:')) {
+            return !lastRemoteTxnIds?.has(key.slice('txn:'.length));
+          }
+          return true;
+        });
+        if (serverState.pendingSheetQueue.length !== beforeLen) {
+          persistStateMetadataOnly();
+        }
+      }
+
+      // Prune deletion tombstones once Google Sheets no longer contains those IDs
+      if (serverState.deletedRecords && Object.keys(serverState.deletedRecords).length > 0) {
+        const remoteIdSets: Record<DeletableEntityType, Set<string>> = {
+          medicines: new Set((remotePayload.medicines || []).map((r) => String(r?.medicine_id || '').trim()).filter(Boolean)),
+          items: new Set((remotePayload.items || []).map((r) => String(r?.item_id || '').trim()).filter(Boolean)),
+          bills: new Set((remotePayload.bills || []).map((r) => String(r?.bill_id || '').trim()).filter(Boolean)),
+          doctorVisits: new Set((remotePayload.doctorVisits || []).map((r) => String(r?.doctor_visit_id || '').trim()).filter(Boolean)),
+          doctorVisitCases: new Set((remotePayload.doctorVisitCases || []).map((r) => String(r?.case_id || '').trim()).filter(Boolean)),
+          opdRecords: new Set((remotePayload.opdRecords || []).map((r) => String(r?.opd_id || '').trim()).filter(Boolean)),
+          medicalCamps: new Set((remotePayload.medicalCamps || []).map((r) => String(r?.camp_id || '').trim()).filter(Boolean)),
+          campScreenings: new Set((remotePayload.campScreenings || []).map((r) => String(r?.screening_id || '').trim()).filter(Boolean)),
+          annualCheckups: new Set((remotePayload.annualCheckups || []).map((r) => String(r?.checkup_id || '').trim()).filter(Boolean)),
+          menstrualLogs: new Set((remotePayload.menstrualLogs || []).map((r) => String(r?.menstrual_id || '').trim()).filter(Boolean)),
+          medicalReports: new Set((remotePayload.medicalReports || []).map((r) => String(r?.report_id || '').trim()).filter(Boolean)),
+        };
+        const nextDeleted: Record<string, string[]> = {};
+        let tombstonesChanged = false;
+        for (const [entityKey, ids] of Object.entries(serverState.deletedRecords)) {
+          const remoteSet = remoteIdSets[entityKey as DeletableEntityType];
+          if (!remoteSet || !Array.isArray(ids)) continue;
+          const stillOnRemote = ids.filter((id) => remoteSet.has(id));
+          if (stillOnRemote.length !== ids.length) {
+            tombstonesChanged = true;
+          }
+          if (stillOnRemote.length > 0) {
+            nextDeleted[entityKey] = stillOnRemote;
+          }
+        }
+        if (tombstonesChanged) {
+          serverState.deletedRecords = nextDeleted;
+          persistStateMetadataOnly();
+        }
+      }
+
       // Push any local records missing from the Sheet without blocking UI sync checks
       if (waitForPush) {
         await pushMissingInBackground(remotePayload);
@@ -1165,7 +2188,12 @@ async function pullFromAppsScript(
         void pushMissingInBackground(remotePayload);
       }
 
-      const successMsg = `Synced with Google Sheets (${serverState.db.students.length} students, ${serverState.db.visits.length} visits).`;
+      const health = getSheetsSyncHealth();
+      const remoteVisitCount = lastRemoteVisitIds.size;
+      const successMsg =
+        health.writeBlocked && health.unsyncedCount > 0
+          ? `Read from Google Sheets (${serverState.db.students.length} students, ${remoteVisitCount} sheet visits), but ${health.unsyncedVisitsCount} visit(s) and ${health.unsyncedStockTxnsCount} stock update(s) are waiting for Sheet write permission. ${health.lastError || ''}`
+          : `Synced with Google Sheets (${serverState.db.students.length} students, ${serverState.db.visits.length} visits).`;
       lastSheetsSyncAt = new Date().toISOString();
       lastSheetsSyncMessage = successMsg;
 
@@ -1197,7 +2225,7 @@ async function pullFromAppsScript(
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
-  app.set('trust proxy', true);
+  app.set('trust proxy', 1);
   const httpServer = http.createServer(app);
   const PORT = Number(process.env.PORT) || 3000;
 
@@ -1207,15 +2235,19 @@ async function startServer() {
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader(
       'Permissions-Policy',
-      'camera=(), microphone=(), geolocation=(), payment=(), usb=(), magnetometer=(), gyroscope=()'
+      'camera=(self), microphone=(), geolocation=()'
     );
     res.setHeader('X-XSS-Protection', '0');
     res.setHeader('X-DNS-Prefetch-Control', 'off');
     res.setHeader('X-Download-Options', 'noopen');
     res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
+    const isDevMode = process.env.NODE_ENV !== 'production';
+    const scriptSrc = isDevMode
+      ? "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:"
+      : "script-src 'self' 'unsafe-inline' blob:";
     res.setHeader(
       'Content-Security-Policy',
-      "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; connect-src 'self' https://fonts.googleapis.com https://fonts.gstatic.com; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'"
+      `default-src 'self'; ${scriptSrc}; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; connect-src 'self' https://fonts.googleapis.com https://fonts.gstatic.com ws: wss: blob: data:; frame-src 'self' blob:; worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'`
     );
     if (req.secure || req.headers['x-forwarded-proto'] === 'https') {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
@@ -1428,6 +2460,9 @@ async function startServer() {
       expiresAt,
       user,
       ...safeState,
+      ...(user.role === 'admin' || user.role === 'nurse'
+        ? { sheetsSyncHealth: getSheetsSyncHealth() }
+        : {}),
       ...(user.role === 'admin'
         ? { lastSheetsSyncAt, lastSheetsSyncMessage }
         : {}),
@@ -1450,6 +2485,11 @@ async function startServer() {
     res.json({ status: 'ok', ticket });
   });
 
+  // Extends active session lifetime when staff click "Stay Signed In" on the idle timeout warning
+  app.post('/api/auth/keepalive', requireAuth, (_req: AuthedRequest, res) => {
+    res.json({ status: 'ok', serverTime: new Date().toISOString() });
+  });
+
   // Admin-only live cryptographic & security posture overview
   app.get('/api/security/status', requireAuth, requireAdmin, (_req: AuthedRequest, res) => {
     const users = serverState.db.users || [];
@@ -1461,7 +2501,7 @@ async function startServer() {
       hashedUsersCount,
       totalUsersCount: users.length,
       appsScriptEncryption: false,
-      recentEvents: getRecentSecurityEvents().slice(0, 20),
+      recentEvents: getRecentSecurityEvents().slice(0, 50),
     });
   });
 
@@ -1471,6 +2511,9 @@ async function startServer() {
     res.json({
       status: 'ok',
       ...safeState,
+      ...(req.authUser!.role === 'admin' || req.authUser!.role === 'nurse'
+        ? { sheetsSyncHealth: getSheetsSyncHealth() }
+        : {}),
       ...(req.authUser!.role === 'admin'
         ? { lastSheetsSyncAt, lastSheetsSyncMessage }
         : {}),
@@ -1491,9 +2534,12 @@ async function startServer() {
       return res.status(401).json({ status: 'error', message: 'Unauthorized stream connection.' });
     }
 
-    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
-    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    if (req.httpVersionMajor < 2) {
+      res.setHeader('Connection', 'keep-alive');
+    }
     res.flushHeaders?.();
 
     const entry: SseClientEntry = {
@@ -1552,8 +2598,38 @@ async function startServer() {
 
       if ((action === 'recordVisit' || action === 'createVisit') && body.visit) {
         const rawVisit = body.visit as VisitRecord;
-        const matched = serverState.db.students.find((s) => s.student_id === rawVisit.student_id);
-        const stuName = rawVisit.student_name || matched?.full_name || '';
+        const studentId = String(rawVisit.student_id || '').trim();
+        const reason = String(rawVisit.reason || '').trim().slice(0, 500);
+        const actionTaken = String(rawVisit.action_taken || '').trim().slice(0, 1000);
+        if (!studentId || !reason || !actionTaken) {
+          return res.status(400).json({
+            status: 'error',
+            message: 'Student, Reason for Visit, and Care Provided are required.',
+          });
+        }
+        const medStatus: 'given' | 'none' | 'not_recorded' =
+          rawVisit.medicine_status === 'given' ||
+          rawVisit.medicine_status === 'none' ||
+          rawVisit.medicine_status === 'not_recorded'
+            ? rawVisit.medicine_status
+            : 'none';
+        const rawMedName = String(rawVisit.medicine_name || '').trim().slice(0, 160);
+        if (medStatus === 'given' && !rawMedName) {
+          return res.status(400).json({
+            status: 'error',
+            message: 'Please specify the medicine name when Medicine Given is selected.',
+          });
+        }
+        const medName =
+          medStatus === 'none'
+            ? 'None (No medicine given)'
+            : medStatus === 'not_recorded'
+              ? 'Not recorded'
+              : rawMedName;
+
+        const matched = serverState.db.students.find((s) => s.student_id === studentId);
+        const rawStuName = String(rawVisit.student_name || matched?.full_name || '').trim();
+        const stuName = formatStudentName(rawStuName) || rawStuName;
         const stuSec = normalizeSectionName(rawVisit.section || rawVisit.class || matched?.section || '');
         const rawR = String(rawVisit.roll_no || rawVisit.roll_number || matched?.roll_number || '').trim();
         const stuR = /^\d+$/.test(rawR) ? rawR.padStart(2, '0') : rawR;
@@ -1565,15 +2641,23 @@ async function startServer() {
             : classifyVisitShift(normalizedDt, serverState.db.settings);
 
         const rawMedQty =
-          rawVisit.medicine_status === 'given' && rawVisit.medicine_id
+          medStatus === 'given' && rawVisit.medicine_id
             ? parseFractionalQuantity(rawVisit.medicine_qty) ?? 0
             : 0;
         const medQty = Math.min(10000, Math.max(0, rawMedQty));
         const rawItemQty = rawVisit.item_id ? parseFractionalQuantity(rawVisit.item_qty) ?? 0 : 0;
         const itemQty = Math.min(10000, Math.max(0, rawItemQty));
+        const visitId =
+          String(rawVisit.visit_id || '').trim() ||
+          generatePermanentId(
+            'VIS',
+            serverState.db.visits.map((v) => v.visit_id)
+          );
 
         const visit: VisitRecord = {
           ...rawVisit,
+          visit_id: visitId,
+          student_id: studentId,
           student_name: stuName,
           section: stuSec,
           class: stuSec,
@@ -1582,13 +2666,26 @@ async function startServer() {
           visit_datetime: normalizedDt,
           shift_period: shiftPeriod,
           shift_overridden: shiftOverridden,
-          medicine_id: rawVisit.medicine_status === 'given' && rawVisit.medicine_id ? String(rawVisit.medicine_id).trim() : undefined,
-          medicine_qty: medQty > 0 ? medQty : undefined,
+          reason,
+          observations: String(rawVisit.observations || '').trim().slice(0, 1000),
+          action_taken: actionTaken,
+          medicine_status: medStatus,
+          medicine_name: medName,
+          medicine_id: medStatus === 'given' && rawVisit.medicine_id ? String(rawVisit.medicine_id).trim() : undefined,
+          medicine_qty: medStatus === 'given' && medQty > 0 ? medQty : undefined,
           item_id: rawVisit.item_id ? String(rawVisit.item_id).trim() : undefined,
-          item_name: rawVisit.item_name ? String(rawVisit.item_name).trim() : undefined,
+          item_name: rawVisit.item_name ? String(rawVisit.item_name).trim().slice(0, 120) : undefined,
           item_qty: itemQty > 0 ? itemQty : undefined,
-          dosage: normalizeDosageString(rawVisit.dosage),
-          administration_time: normalizeTimeOnlyString(rawVisit.administration_time),
+          dosage: medStatus === 'given' ? normalizeDosageString(String(rawVisit.dosage || '').trim().slice(0, 60)) : '',
+          dosage_unit: medStatus === 'given' ? String(rawVisit.dosage_unit || '').trim().slice(0, 40) : '',
+          route: medStatus === 'given' ? String(rawVisit.route || '').trim().slice(0, 60) : '',
+          administration_time:
+            medStatus === 'given'
+              ? normalizeTimeOnlyString(String(rawVisit.administration_time || '').trim().slice(0, 20))
+              : '',
+          notes: String(rawVisit.notes || '').trim().slice(0, 1000),
+          recorded_by: String(rawVisit.recorded_by || '').trim().slice(0, 100) || req.authUser!.displayName,
+          created_at: rawVisit.created_at || new Date().toISOString(),
         };
         const exists = serverState.db.visits.some((v) => v.visit_id === visit.visit_id);
         const generatedTxns: StockTransactionRecord[] = [];
@@ -1605,7 +2702,7 @@ async function startServer() {
             const medIdx = meds.findIndex((m) => m.medicine_id === visit.medicine_id);
             if (medIdx !== -1) {
               const prevMed = meds[medIdx];
-              const nextStock = Math.max(0, Number((prevMed.current_stock - medQty).toFixed(2)));
+              const nextStock = Math.max(0, Number((prevMed.current_stock - medQty).toFixed(3)));
               const updatedMed: MedicineInventoryRecord = {
                 ...prevMed,
                 current_stock: nextStock,
@@ -1639,7 +2736,7 @@ async function startServer() {
             const itemIdx = items.findIndex((it) => it.item_id === visit.item_id);
             if (itemIdx !== -1) {
               const prevItem = items[itemIdx];
-              const nextStock = Math.max(0, Number((prevItem.current_stock - itemQty).toFixed(2)));
+              const nextStock = Math.max(0, Number((prevItem.current_stock - itemQty).toFixed(3)));
               const updatedItem: ItemInventoryRecord = {
                 ...prevItem,
                 current_stock: nextStock,
@@ -1723,7 +2820,210 @@ async function startServer() {
 
         return res.json({
           status: 'ok',
-          sheetSynced: true,
+          sheetSynced: !isSheetsWriteBlocked(),
+          ...(role === 'admin' || role === 'nurse'
+            ? { sheetsSyncHealth: getSheetsSyncHealth() }
+            : {}),
+          sheetQueued: true,
+          db: safeDb(),
+          updatedAt: serverState.updatedAt,
+        });
+      }
+
+      if (
+        (action === 'updateVisit' || action === 'updateVisitOutcome') &&
+        body.visit_id &&
+        body.updates &&
+        typeof body.updates === 'object'
+      ) {
+        const visitId = String(body.visit_id).trim();
+        const existingIdx = serverState.db.visits.findIndex((v) => v.visit_id === visitId);
+        if (existingIdx === -1) {
+          return res.status(404).json({
+            status: 'error',
+            message: 'Visit record not found.',
+          });
+        }
+
+        const prevVisit = serverState.db.visits[existingIdx];
+        const incomingUpdates = body.updates as Partial<VisitRecord>;
+        const rawUpdates: Partial<VisitRecord> =
+          action === 'updateVisitOutcome'
+            ? {
+                ...(incomingUpdates.notes !== undefined ? { notes: incomingUpdates.notes } : {}),
+                ...(incomingUpdates.action_taken !== undefined
+                  ? { action_taken: incomingUpdates.action_taken }
+                  : {}),
+              }
+            : incomingUpdates;
+        const matched = serverState.db.students.find((s) => s.student_id === prevVisit.student_id);
+        const stuName = prevVisit.student_name || matched?.full_name || '';
+        const stuSec = normalizeSectionName(
+          prevVisit.section || prevVisit.class || matched?.section || ''
+        );
+        const rawR = String(
+          prevVisit.roll_no || prevVisit.roll_number || matched?.roll_number || ''
+        ).trim();
+        const stuR = /^\d+$/.test(rawR) ? rawR.padStart(2, '0') : rawR;
+
+        const nextDatetime = rawUpdates.visit_datetime
+          ? normalizeDatetimeString(String(rawUpdates.visit_datetime))
+          : prevVisit.visit_datetime;
+        const shiftOverridden =
+          rawUpdates.shift_overridden !== undefined
+            ? Boolean(rawUpdates.shift_overridden)
+            : Boolean(prevVisit.shift_overridden);
+        const rawShiftPeriod = rawUpdates.shift_period ?? prevVisit.shift_period;
+        const shiftPeriod =
+          shiftOverridden && (rawShiftPeriod === 'school_hours' || rawShiftPeriod === 'night')
+            ? rawShiftPeriod
+            : classifyVisitShift(nextDatetime, serverState.db.settings);
+
+        const nextReason =
+          rawUpdates.reason !== undefined
+            ? String(rawUpdates.reason).trim().slice(0, 500)
+            : prevVisit.reason;
+        const nextAction =
+          rawUpdates.action_taken !== undefined
+            ? String(rawUpdates.action_taken).trim().slice(0, 1000)
+            : prevVisit.action_taken;
+        if (!nextReason || !nextAction) {
+          return res.status(400).json({
+            status: 'error',
+            message: 'Both Reason for Visit and Care Provided are required.',
+          });
+        }
+
+        const nextMedStatus: 'given' | 'none' | 'not_recorded' =
+          rawUpdates.medicine_status === 'given' ||
+          rawUpdates.medicine_status === 'none' ||
+          rawUpdates.medicine_status === 'not_recorded'
+            ? rawUpdates.medicine_status
+            : prevVisit.medicine_status;
+        const rawMedName =
+          rawUpdates.medicine_name !== undefined
+            ? String(rawUpdates.medicine_name).trim().slice(0, 160)
+            : prevVisit.medicine_name;
+        const nextMedName =
+          nextMedStatus === 'none'
+            ? 'None (No medicine given)'
+            : nextMedStatus === 'not_recorded'
+              ? 'Not recorded'
+              : rawMedName;
+        if (nextMedStatus === 'given' && !nextMedName) {
+          return res.status(400).json({
+            status: 'error',
+            message: 'Please specify the medicine name when Medicine Given is selected.',
+          });
+        }
+        const nextDosage =
+          nextMedStatus === 'given'
+            ? normalizeDosageString(
+                rawUpdates.dosage !== undefined
+                  ? String(rawUpdates.dosage).trim().slice(0, 60)
+                  : prevVisit.dosage
+              )
+            : '';
+        const nextDosageUnit =
+          nextMedStatus === 'given'
+            ? (rawUpdates.dosage_unit !== undefined
+                ? String(rawUpdates.dosage_unit).trim().slice(0, 40)
+                : prevVisit.dosage_unit)
+            : '';
+        const nextRoute =
+          nextMedStatus === 'given'
+            ? (rawUpdates.route !== undefined
+                ? String(rawUpdates.route).trim().slice(0, 60)
+                : prevVisit.route)
+            : '';
+        const nextAdminTime =
+          nextMedStatus === 'given'
+            ? normalizeTimeOnlyString(
+                rawUpdates.administration_time !== undefined
+                  ? String(rawUpdates.administration_time).trim().slice(0, 20)
+                  : prevVisit.administration_time
+              )
+            : '';
+
+        const nowIso = new Date().toISOString();
+        const updatedVisit: VisitRecord = {
+          ...prevVisit,
+          student_name: stuName,
+          section: stuSec,
+          class: stuSec,
+          roll_number: stuR,
+          roll_no: stuR,
+          visit_datetime: nextDatetime,
+          shift_period: shiftPeriod,
+          shift_overridden: shiftOverridden,
+          reason: nextReason,
+          observations:
+            rawUpdates.observations !== undefined
+              ? String(rawUpdates.observations).trim().slice(0, 1000)
+              : prevVisit.observations,
+          action_taken: nextAction,
+          medicine_status: nextMedStatus,
+          medicine_name: nextMedName,
+          medicine_id: nextMedStatus === 'given' ? prevVisit.medicine_id : undefined,
+          medicine_qty: nextMedStatus === 'given' ? prevVisit.medicine_qty : undefined,
+          dosage: nextDosage,
+          dosage_unit: nextDosageUnit,
+          route: nextRoute,
+          administration_time: nextAdminTime,
+          notes:
+            rawUpdates.notes !== undefined
+              ? String(rawUpdates.notes).trim().slice(0, 1000)
+              : prevVisit.notes,
+          recorded_by:
+            (rawUpdates.recorded_by !== undefined
+              ? String(rawUpdates.recorded_by).trim().slice(0, 100)
+              : prevVisit.recorded_by) ||
+            prevVisit.recorded_by ||
+            req.authUser!.displayName,
+          updated_at: nowIso,
+        };
+
+        serverState.db.visits = serverState.db.visits.map((v, idx) =>
+          idx === existingIdx ? updatedVisit : v
+        );
+        saveServerState(serverState, true);
+        broadcastStateUpdate(deviceId);
+
+        const protectSheetText = (val: string | undefined): string => {
+          const clean = String(val || '').trim();
+          if (!clean) return '';
+          if (/[/\-]/.test(clean) || /^0\d+$/.test(clean)) {
+            return `'${clean}`;
+          }
+          return clean;
+        };
+
+        enqueueSheetWrite(
+          {
+            action: 'updateVisit',
+            visit: {
+              ...updatedVisit,
+              medicine_id: updatedVisit.medicine_id ?? '',
+              medicine_qty: updatedVisit.medicine_qty ?? '',
+              dosage: protectSheetText(updatedVisit.dosage),
+              student_name: stuName,
+              full_name: stuName,
+              class: stuSec,
+              section: stuSec,
+              roll_no: protectSheetText(stuR),
+              roll_number: protectSheetText(stuR),
+            },
+          },
+          `visit:${updatedVisit.visit_id}`
+        );
+
+        return res.json({
+          status: 'ok',
+          visit: updatedVisit,
+          sheetSynced: !isSheetsWriteBlocked(),
+          ...(role === 'admin' || role === 'nurse'
+            ? { sheetsSyncHealth: getSheetsSyncHealth() }
+            : {}),
           sheetQueued: true,
           db: safeDb(),
           updatedAt: serverState.updatedAt,
@@ -1903,8 +3203,8 @@ async function startServer() {
           const medIdx = meds.findIndex((m) => m.medicine_id === medicineId);
           if (medIdx !== -1) {
             const prevMed = meds[medIdx];
-            totalMedDeducted = Number((medQtyPerStudent * createdVisits.length).toFixed(2));
-            const nextStock = Math.max(0, Number((prevMed.current_stock - totalMedDeducted).toFixed(2)));
+            totalMedDeducted = Number((medQtyPerStudent * createdVisits.length).toFixed(3));
+            const nextStock = Math.max(0, Number((prevMed.current_stock - totalMedDeducted).toFixed(3)));
             const updatedMed: MedicineInventoryRecord = {
               ...prevMed,
               current_stock: nextStock,
@@ -1925,7 +3225,7 @@ async function startServer() {
               balance_after: nextStock,
               reason: 'visit',
               reference_id: bulkRef,
-              notes: `Bulk visit (${createdVisits.length} students · ${medQtyPerStudent}/student): ${reason}`,
+              notes: `Bulk visit (${createdVisits.length} ${createdVisits.length === 1 ? 'student' : 'students'} · ${medQtyPerStudent}/student): ${reason}`,
               recorded_by: recordedBy,
               created_at: nowIso,
             });
@@ -1938,8 +3238,8 @@ async function startServer() {
           const itemIdx = items.findIndex((it) => it.item_id === itemId);
           if (itemIdx !== -1) {
             const prevItem = items[itemIdx];
-            totalItemDeducted = Number((itemQtyPerStudent * createdVisits.length).toFixed(2));
-            const nextStock = Math.max(0, Number((prevItem.current_stock - totalItemDeducted).toFixed(2)));
+            totalItemDeducted = Number((itemQtyPerStudent * createdVisits.length).toFixed(3));
+            const nextStock = Math.max(0, Number((prevItem.current_stock - totalItemDeducted).toFixed(3)));
             const updatedItem: ItemInventoryRecord = {
               ...prevItem,
               current_stock: nextStock,
@@ -1960,7 +3260,7 @@ async function startServer() {
               balance_after: nextStock,
               reason: 'visit',
               reference_id: bulkRef,
-              notes: `Bulk visit (${createdVisits.length} students · ${itemQtyPerStudent}/student): ${reason}`,
+              notes: `Bulk visit (${createdVisits.length} ${createdVisits.length === 1 ? 'student' : 'students'} · ${itemQtyPerStudent}/student): ${reason}`,
               recorded_by: recordedBy,
               created_at: nowIso,
             });
@@ -1987,22 +3287,33 @@ async function startServer() {
         };
 
         const sheetBatch: Array<{ payload: Record<string, unknown>; entityKey?: string }> = [];
-        for (const visit of createdVisits) {
+        const formattedBulkVisits = createdVisits.map((visit) => ({
+          ...visit,
+          dosage: protectSheetText(visit.dosage),
+          student_name: visit.student_name || '',
+          full_name: visit.student_name || '',
+          class: visit.section || '',
+          section: visit.section || '',
+          roll_no: protectSheetText(visit.roll_no),
+          roll_number: protectSheetText(visit.roll_number),
+        }));
+        if (formattedBulkVisits.length === 1) {
           sheetBatch.push({
             payload: {
               action: 'createVisit',
-              visit: {
-                ...visit,
-                dosage: protectSheetText(visit.dosage),
-                student_name: visit.student_name || '',
-                full_name: visit.student_name || '',
-                class: visit.section || '',
-                section: visit.section || '',
-                roll_no: protectSheetText(visit.roll_no),
-                roll_number: protectSheetText(visit.roll_number),
+              visit: formattedBulkVisits[0],
+            },
+            entityKey: `visit:${formattedBulkVisits[0].visit_id}`,
+          });
+        } else if (formattedBulkVisits.length > 1) {
+          sheetBatch.push({
+            payload: {
+              action: 'syncFullDatabase',
+              db: {
+                visits: [...formattedBulkVisits].reverse(),
               },
             },
-            entityKey: `visit:${visit.visit_id}`,
+            entityKey: `bulk-visits:${bulkRef}`,
           });
         }
         if (updatedMedForSheet) {
@@ -2031,7 +3342,10 @@ async function startServer() {
           visits: createdVisits,
           totalMedDeducted,
           totalItemDeducted,
-          sheetSynced: true,
+          sheetSynced: !isSheetsWriteBlocked(),
+          ...(role === 'admin' || role === 'nurse'
+            ? { sheetsSyncHealth: getSheetsSyncHealth() }
+            : {}),
           sheetQueued: true,
           db: safeDb(),
           updatedAt: serverState.updatedAt,
@@ -2046,7 +3360,7 @@ async function startServer() {
         const student: StudentRecord = {
           ...rawStudent,
           gr_number: cleanGr,
-          full_name: String(rawStudent.full_name || '').trim(),
+          full_name: formatStudentName(rawStudent.full_name),
           section: cleanSection,
           roll_number: /^\d+$/.test(rawRoll) ? rawRoll.padStart(2, '0') : rawRoll,
           active_status: rawStudent.active_status === 'Inactive' ? 'Inactive' : 'Active',
@@ -2068,7 +3382,10 @@ async function startServer() {
         enqueueSheetWrite({ action: 'createStudent', student }, `student:${student.student_id}`);
         return res.json({
           status: 'ok',
-          sheetSynced: true,
+          sheetSynced: !isSheetsWriteBlocked(),
+          ...(role === 'admin' || role === 'nurse'
+            ? { sheetsSyncHealth: getSheetsSyncHealth() }
+            : {}),
           sheetQueued: true,
           db: safeDb(),
           updatedAt: serverState.updatedAt,
@@ -2083,7 +3400,7 @@ async function startServer() {
         const updatedStudent: StudentRecord = {
           ...rawStudent,
           gr_number: cleanGr,
-          full_name: String(rawStudent.full_name || '').trim(),
+          full_name: formatStudentName(rawStudent.full_name),
           section: cleanSection,
           roll_number: /^\d+$/.test(rawRoll) ? rawRoll.padStart(2, '0') : rawRoll,
           active_status: rawStudent.active_status === 'Inactive' ? 'Inactive' : 'Active',
@@ -2169,6 +3486,16 @@ async function startServer() {
               }
             : m
         );
+        serverState.db.medicalReports = (serverState.db.medicalReports || []).map((r) =>
+          r.student_id === updatedStudent.student_id
+            ? {
+                ...r,
+                student_name: updatedStudent.full_name,
+                section: updatedStudent.section,
+                roll_number: updatedStudent.roll_number,
+              }
+            : r
+        );
         serverState.db.classes = getAllClassSections(serverState.db.students, [
           ...(serverState.db.classes || []),
           updatedStudent.section,
@@ -2188,7 +3515,10 @@ async function startServer() {
         );
         return res.json({
           status: 'ok',
-          sheetSynced: true,
+          sheetSynced: !isSheetsWriteBlocked(),
+          ...(role === 'admin' || role === 'nurse'
+            ? { sheetsSyncHealth: getSheetsSyncHealth() }
+            : {}),
           sheetQueued: true,
           db: safeDb(),
           updatedAt: serverState.updatedAt,
@@ -2196,14 +3526,45 @@ async function startServer() {
       }
 
       if (action === 'bulkImportStudents' && Array.isArray(body.students)) {
-        const incoming = (body.students as StudentRecord[]).map((s) => ({
-          ...s,
-          section: normalizeSectionName(s.section),
-        }));
+        const nowIso = new Date().toISOString();
         const replaceAll = Boolean(body.replaceAll);
+        const usedIds = new Set<string>(
+          replaceAll ? [] : serverState.db.students.map((s) => s.student_id)
+        );
+        const incoming: StudentRecord[] = [];
+        for (const rawStu of body.students as Array<Partial<StudentRecord>>) {
+          const formattedName = formatStudentName(String(rawStu?.full_name || '').trim()).slice(0, 120);
+          if (!formattedName) continue;
+          const rawRoll = String(rawStu?.roll_number || '').trim().slice(0, 20);
+          const normalizedRoll = /^\d+$/.test(rawRoll) ? rawRoll.padStart(2, '0') : rawRoll;
+          const rawGr = String(rawStu?.gr_number || '').trim().slice(0, 32);
+          const requestedId = String(rawStu?.student_id || '').trim();
+          const studentId =
+            requestedId && !usedIds.has(requestedId)
+              ? requestedId
+              : generatePermanentId('STU', Array.from(usedIds));
+          usedIds.add(studentId);
+          incoming.push({
+            student_id: studentId,
+            full_name: formattedName,
+            section: normalizeSectionName(String(rawStu?.section || '')),
+            roll_number: normalizedRoll,
+            ...(rawGr ? { gr_number: rawGr } : {}),
+            active_status: rawStu?.active_status === 'Inactive' ? 'Inactive' : 'Active',
+            created_at: rawStu?.created_at || nowIso,
+            updated_at: nowIso,
+          });
+        }
+        if (incoming.length === 0) {
+          return res.status(400).json({
+            status: 'error',
+            message: 'No valid student records found to import.',
+          });
+        }
         let newlyAdded: StudentRecord[] = [];
         if (replaceAll) {
           newlyAdded = incoming;
+          serverState.adminStudentOverrides = {};
           serverState.db.students = incoming;
         } else {
           const existingIds = new Set(serverState.db.students.map((s) => s.student_id));
@@ -2214,18 +3575,100 @@ async function startServer() {
         saveServerState(serverState, true);
         broadcastStateUpdate(deviceId);
         if (newlyAdded.length > 0) {
-          for (const student of newlyAdded) {
-            enqueueSheetWrite({ action: 'createStudent', student }, `student:${student.student_id}`);
+          const BATCH_SIZE = 150;
+          const batchEntries: Array<{ payload: Record<string, unknown>; entityKey?: string }> = [];
+          for (let i = 0; i < newlyAdded.length; i += BATCH_SIZE) {
+            batchEntries.push({
+              payload: {
+                action: 'syncStudentsBatch',
+                students: newlyAdded.slice(i, i + BATCH_SIZE),
+              },
+            });
           }
+          enqueueSheetWritesBatch(batchEntries);
         }
-        return res.json({ status: 'ok', db: safeDb(), updatedAt: serverState.updatedAt });
+        return res.json({
+          status: 'ok',
+          importedCount: newlyAdded.length,
+          sheetSynced: !isSheetsWriteBlocked(),
+          ...(role === 'admin' || role === 'nurse'
+            ? { sheetsSyncHealth: getSheetsSyncHealth() }
+            : {}),
+          sheetQueued: newlyAdded.length > 0,
+          db: safeDb(),
+          updatedAt: serverState.updatedAt,
+        });
       }
 
       if (action === 'addMeasurement' && body.measurement) {
         const rawMeas = body.measurement as MeasurementRecord;
+        const studentId = String(rawMeas.student_id || '').trim();
+        if (!studentId) {
+          return res.status(400).json({
+            status: 'error',
+            message: 'Please select a student before saving vitals.',
+          });
+        }
+        const rawHeight = rawMeas.height_cm === undefined || rawMeas.height_cm === null || String(rawMeas.height_cm).trim() === ''
+          ? 0
+          : Number(rawMeas.height_cm);
+        const rawWeight = rawMeas.weight_kg === undefined || rawMeas.weight_kg === null || String(rawMeas.weight_kg).trim() === ''
+          ? 0
+          : Number(rawMeas.weight_kg);
+        if (!Number.isFinite(rawHeight) || (rawHeight !== 0 && (rawHeight < 30 || rawHeight > 250))) {
+          return res.status(400).json({
+            status: 'error',
+            message: 'Height must be between 30 cm and 250 cm.',
+          });
+        }
+        if (!Number.isFinite(rawWeight) || (rawWeight !== 0 && (rawWeight < 5 || rawWeight > 200))) {
+          return res.status(400).json({
+            status: 'error',
+            message: 'Weight must be between 5 kg and 200 kg.',
+          });
+        }
+        const hbNum = Number(rawMeas.hb_g_dl);
+        const validHb =
+          rawMeas.hb_g_dl !== undefined &&
+          String(rawMeas.hb_g_dl).trim() !== '' &&
+          Number.isFinite(hbNum) &&
+          hbNum >= 1 &&
+          hbNum <= 30
+            ? Math.round(hbNum * 10) / 10
+            : undefined;
+        const temperature =
+          typeof rawMeas.temperature === 'string' && rawMeas.temperature.trim()
+            ? rawMeas.temperature.trim().slice(0, 24)
+            : undefined;
+        const skinProblem =
+          typeof rawMeas.skin_problem === 'string' && rawMeas.skin_problem.trim()
+            ? rawMeas.skin_problem.trim().slice(0, 250)
+            : undefined;
+        const notes = String(rawMeas.notes || '').trim().slice(0, 500);
+        if (rawHeight <= 0 && rawWeight <= 0 && validHb === undefined && !temperature && !skinProblem && !notes) {
+          return res.status(400).json({
+            status: 'error',
+            message: 'Please enter at least one measurement or vital value.',
+          });
+        }
+        const measurementId =
+          String(rawMeas.measurement_id || '').trim() ||
+          generatePermanentId(
+            'MSR',
+            serverState.db.measurements.map((m) => m.measurement_id)
+          );
         const measurement: MeasurementRecord = {
           ...rawMeas,
+          measurement_id: measurementId,
+          student_id: studentId,
+          height_cm: rawHeight > 0 ? Math.round(rawHeight * 10) / 10 : 0,
+          weight_kg: rawWeight > 0 ? Math.round(rawWeight * 10) / 10 : 0,
+          ...(validHb !== undefined ? { hb_g_dl: validHb } : { hb_g_dl: undefined }),
+          ...(temperature ? { temperature } : { temperature: undefined }),
+          ...(skinProblem ? { skin_problem: skinProblem } : { skin_problem: undefined }),
+          notes,
           measurement_date: normalizeDateOnlyString(rawMeas.measurement_date),
+          updated_at: rawMeas.updated_at || new Date().toISOString(),
         };
         const exists = serverState.db.measurements.some(
           (m) => m.measurement_id === measurement.measurement_id
@@ -2244,7 +3687,10 @@ async function startServer() {
         );
         return res.json({
           status: 'ok',
-          sheetSynced: true,
+          sheetSynced: !isSheetsWriteBlocked(),
+          ...(role === 'admin' || role === 'nurse'
+            ? { sheetsSyncHealth: getSheetsSyncHealth() }
+            : {}),
           sheetQueued: true,
           db: safeDb(),
           updatedAt: serverState.updatedAt,
@@ -2253,8 +3699,30 @@ async function startServer() {
 
       if (action === 'addHealthProfile' && body.healthProfile) {
         const rawProfile = body.healthProfile as HealthProfileRecord;
+        const studentId = String(rawProfile.student_id || '').trim();
+        const conditionOrNote = String(rawProfile.condition_or_note || '').trim().slice(0, 400);
+        if (!studentId || !conditionOrNote) {
+          return res.status(400).json({
+            status: 'error',
+            message: 'Student and medical condition or note are required.',
+          });
+        }
+        const status: 'Active' | 'Monitoring' | 'Resolved' =
+          rawProfile.status === 'Monitoring' || rawProfile.status === 'Resolved'
+            ? rawProfile.status
+            : 'Active';
+        const healthRecordId =
+          String(rawProfile.health_record_id || '').trim() ||
+          generatePermanentId(
+            'HPR',
+            serverState.db.healthProfiles.map((h) => h.health_record_id)
+          );
         const healthProfile: HealthProfileRecord = {
           ...rawProfile,
+          health_record_id: healthRecordId,
+          student_id: studentId,
+          condition_or_note: conditionOrNote,
+          status,
           date_recorded: normalizeDateOnlyString(rawProfile.date_recorded),
           last_reviewed: normalizeDateOnlyString(rawProfile.last_reviewed),
         };
@@ -2275,18 +3743,436 @@ async function startServer() {
         );
         return res.json({
           status: 'ok',
-          sheetSynced: true,
+          sheetSynced: !isSheetsWriteBlocked(),
+          ...(role === 'admin' || role === 'nurse'
+            ? { sheetsSyncHealth: getSheetsSyncHealth() }
+            : {}),
           sheetQueued: true,
           db: safeDb(),
           updatedAt: serverState.updatedAt,
         });
       }
 
+      if (action === 'bulkUpdateStudentSheet' && Array.isArray(body.rows)) {
+        const rawRows = body.rows as Array<Record<string, unknown>>;
+        if (rawRows.length === 0) {
+          return res.status(400).json({
+            status: 'error',
+            message: 'No student changes were submitted.',
+          });
+        }
+        if (rawRows.length > 350) {
+          return res.status(400).json({
+            status: 'error',
+            message: 'You can save at most 350 student rows per batch.',
+          });
+        }
+
+        const todayFallback = new Date().toISOString().slice(0, 10);
+        const batchDate = normalizeDateOnlyString(
+          typeof body.measurementDate === 'string' && body.measurementDate.trim()
+            ? body.measurementDate.trim()
+            : todayFallback
+        );
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(batchDate)) {
+          return res.status(400).json({
+            status: 'error',
+            message: 'Measurement date must be a valid YYYY-MM-DD date.',
+          });
+        }
+
+        const studentById = new Map<string, StudentRecord>(
+          serverState.db.students.map((s) => [s.student_id, s])
+        );
+        const healthById = new Map<string, HealthProfileRecord>(
+          serverState.db.healthProfiles.map((h) => [h.health_record_id, h])
+        );
+        const seenStudentIds = new Set<string>();
+
+        interface ValidatedSheetRow {
+          student: StudentRecord;
+          grNumber?: string;
+          measurement?: {
+            height_cm: number;
+            weight_kg: number;
+            hb_g_dl?: number;
+            temperature?: string;
+            skin_problem?: string;
+            notes: string;
+            measurement_date: string;
+          };
+          healthProfile?: {
+            health_record_id?: string;
+            condition_or_note: string;
+            status: 'Active' | 'Monitoring' | 'Resolved';
+          };
+        }
+
+        const validatedRows: ValidatedSheetRow[] = [];
+
+        for (let idx = 0; idx < rawRows.length; idx++) {
+          const item = rawRows[idx];
+          if (!item || typeof item !== 'object') {
+            return res.status(400).json({
+              status: 'error',
+              message: `Invalid data in row ${idx + 1}.`,
+            });
+          }
+          const studentId = typeof item.student_id === 'string' ? item.student_id.trim() : '';
+          const student = studentById.get(studentId);
+          if (!student) {
+            return res.status(400).json({
+              status: 'error',
+              message: `Student record not found for row ${idx + 1}.`,
+            });
+          }
+          if (seenStudentIds.has(studentId)) {
+            return res.status(400).json({
+              status: 'error',
+              message: `Duplicate student entry for ${student.full_name}.`,
+            });
+          }
+          seenStudentIds.add(studentId);
+
+          const validated: ValidatedSheetRow = { student };
+
+          if (item.gr_number !== undefined) {
+            if (typeof item.gr_number !== 'string') {
+              return res.status(400).json({
+                status: 'error',
+                message: `Invalid GR number for ${student.full_name}.`,
+              });
+            }
+            const cleanGr = item.gr_number.trim();
+            if (cleanGr.length > 40) {
+              return res.status(400).json({
+                status: 'error',
+                message: `GR number for ${student.full_name} must be 40 characters or fewer.`,
+              });
+            }
+            validated.grNumber = cleanGr;
+          }
+
+          if (item.measurement !== undefined && item.measurement !== null) {
+            if (typeof item.measurement !== 'object') {
+              return res.status(400).json({
+                status: 'error',
+                message: `Invalid measurement data for ${student.full_name}.`,
+              });
+            }
+            const m = item.measurement as Record<string, unknown>;
+            const rawH = m.height_cm === undefined || m.height_cm === null || m.height_cm === '' ? 0 : Number(m.height_cm);
+            const rawW = m.weight_kg === undefined || m.weight_kg === null || m.weight_kg === '' ? 0 : Number(m.weight_kg);
+            const hasH = Number.isFinite(rawH) && rawH > 0;
+            const hasW = Number.isFinite(rawW) && rawW > 0;
+            if (hasH !== hasW) {
+              return res.status(400).json({
+                status: 'error',
+                message: `Enter both height (cm) and weight (kg) for ${student.full_name}.`,
+              });
+            }
+            if (hasH && (rawH < 30 || rawH > 250)) {
+              return res.status(400).json({
+                status: 'error',
+                message: `Height for ${student.full_name} must be between 30 and 250 cm.`,
+              });
+            }
+            if (hasW && (rawW < 5 || rawW > 200)) {
+              return res.status(400).json({
+                status: 'error',
+                message: `Weight for ${student.full_name} must be between 5 and 200 kg.`,
+              });
+            }
+
+            let hbVal: number | undefined;
+            if (m.hb_g_dl !== undefined && m.hb_g_dl !== null && String(m.hb_g_dl).trim() !== '') {
+              const parsedHb = Number(m.hb_g_dl);
+              if (!Number.isFinite(parsedHb) || parsedHb < 1 || parsedHb > 30) {
+                return res.status(400).json({
+                  status: 'error',
+                  message: `HB (g/dl) for ${student.full_name} must be between 1 and 30 g/dl.`,
+                });
+              }
+              hbVal = Math.round(parsedHb * 10) / 10;
+            }
+            const tempStr = typeof m.temperature === 'string' ? m.temperature.trim().slice(0, 24) : '';
+            const skinStr = typeof m.skin_problem === 'string' ? m.skin_problem.trim().slice(0, 250) : '';
+            const notesStr = typeof m.notes === 'string' ? m.notes.trim().slice(0, 300) : '';
+
+            if (!hasH && hbVal === undefined && !tempStr && !skinStr) {
+              return res.status(400).json({
+                status: 'error',
+                message: `Enter height/weight, temperature, HB (g/dl), or skin problem for ${student.full_name}.`,
+              });
+            }
+
+            const measDate = normalizeDateOnlyString(
+              typeof m.measurement_date === 'string' && m.measurement_date.trim()
+                ? m.measurement_date.trim()
+                : batchDate
+            );
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(measDate)) {
+              return res.status(400).json({
+                status: 'error',
+                message: `Invalid measurement date for ${student.full_name}.`,
+              });
+            }
+            validated.measurement = {
+              height_cm: hasH ? Math.round(rawH * 10) / 10 : 0,
+              weight_kg: hasW ? Math.round(rawW * 10) / 10 : 0,
+              ...(hbVal !== undefined ? { hb_g_dl: hbVal } : {}),
+              ...(tempStr ? { temperature: tempStr } : {}),
+              ...(skinStr ? { skin_problem: skinStr } : {}),
+              notes: notesStr,
+              measurement_date: measDate,
+            };
+          }
+
+          if (item.healthProfile !== undefined && item.healthProfile !== null) {
+            if (typeof item.healthProfile !== 'object') {
+              return res.status(400).json({
+                status: 'error',
+                message: `Invalid medical condition data for ${student.full_name}.`,
+              });
+            }
+            const h = item.healthProfile as Record<string, unknown>;
+            const conditionText =
+              typeof h.condition_or_note === 'string' ? h.condition_or_note.trim() : '';
+            if (!conditionText || conditionText.length > 400) {
+              return res.status(400).json({
+                status: 'error',
+                message: `Medical condition note for ${student.full_name} must be 1 to 400 characters.`,
+              });
+            }
+            const statusVal = h.status;
+            if (statusVal !== 'Active' && statusVal !== 'Monitoring' && statusVal !== 'Resolved') {
+              return res.status(400).json({
+                status: 'error',
+                message: `Invalid condition status for ${student.full_name}.`,
+              });
+            }
+            let existingHealthId: string | undefined;
+            if (typeof h.health_record_id === 'string' && h.health_record_id.trim()) {
+              const candidateId = h.health_record_id.trim();
+              const existingRecord = healthById.get(candidateId);
+              if (!existingRecord || existingRecord.student_id !== student.student_id) {
+                return res.status(400).json({
+                  status: 'error',
+                  message: `Health record mismatch for ${student.full_name}. Please refresh and try again.`,
+                });
+              }
+              existingHealthId = candidateId;
+            }
+            validated.healthProfile = {
+              health_record_id: existingHealthId,
+              condition_or_note: conditionText,
+              status: statusVal,
+            };
+          }
+
+          validatedRows.push(validated);
+        }
+
+        const nowIso = new Date().toISOString();
+        const sheetBatch: Array<{ payload: Record<string, unknown>; entityKey?: string }> = [];
+        const allMeasurementIds = [
+          ...serverState.db.measurements.map((m) => m.measurement_id),
+          ...Array.from(PURGED_TEST_MEASUREMENT_IDS),
+        ];
+        const allHealthIds = [
+          ...serverState.db.healthProfiles.map((h) => h.health_record_id),
+          ...Array.from(PURGED_TEST_HEALTH_PROFILE_IDS),
+        ];
+
+        const updatedStudentsMap = new Map<string, StudentRecord>();
+        let updatedStudentsCount = 0;
+        let savedMeasurementsCount = 0;
+        let savedHealthProfilesCount = 0;
+        const touchedStudentIds = new Set<string>();
+
+        const nextMeasurements = [...serverState.db.measurements];
+        const nextHealthProfiles = [...serverState.db.healthProfiles];
+
+        for (const row of validatedRows) {
+          const sid = row.student.student_id;
+
+          if (row.grNumber !== undefined) {
+            const currentGr = String(row.student.gr_number || '').trim();
+            if (row.grNumber !== currentGr) {
+              const updatedStudent: StudentRecord = {
+                ...row.student,
+                gr_number: row.grNumber,
+                updated_at: nowIso,
+              };
+              updatedStudentsMap.set(sid, updatedStudent);
+              updatedStudentsCount += 1;
+              touchedStudentIds.add(sid);
+              sheetBatch.push({
+                payload: { action: 'updateStudent', student: updatedStudent },
+                entityKey: `student:${sid}`,
+              });
+            }
+          }
+
+          if (row.measurement) {
+            const { height_cm, weight_kg, hb_g_dl, temperature, skin_problem, notes, measurement_date } =
+              row.measurement;
+            const existingIdx = nextMeasurements.findIndex(
+              (m) =>
+                m.student_id === sid &&
+                normalizeDateOnlyString(m.measurement_date) === measurement_date
+            );
+            let savedMeas: MeasurementRecord;
+            if (existingIdx !== -1) {
+              savedMeas = {
+                ...nextMeasurements[existingIdx],
+                measurement_date,
+                height_cm,
+                weight_kg,
+                hb_g_dl,
+                temperature,
+                skin_problem,
+                notes,
+                updated_at: nowIso,
+              };
+              nextMeasurements[existingIdx] = savedMeas;
+            } else {
+              const newId = generatePermanentId('MSR', allMeasurementIds);
+              allMeasurementIds.push(newId);
+              savedMeas = {
+                measurement_id: newId,
+                student_id: sid,
+                measurement_date,
+                height_cm,
+                weight_kg,
+                ...(hb_g_dl !== undefined ? { hb_g_dl } : {}),
+                ...(temperature ? { temperature } : {}),
+                ...(skin_problem ? { skin_problem } : {}),
+                notes,
+                updated_at: nowIso,
+              };
+              nextMeasurements.unshift(savedMeas);
+            }
+            savedMeasurementsCount += 1;
+            touchedStudentIds.add(sid);
+            sheetBatch.push({
+              payload: { action: 'addMeasurement', measurement: savedMeas },
+              entityKey: `measurement:${savedMeas.measurement_id}`,
+            });
+          }
+
+          if (row.healthProfile) {
+            const { health_record_id, condition_or_note, status } = row.healthProfile;
+            let savedHealth: HealthProfileRecord;
+            if (health_record_id) {
+              const existingIdx = nextHealthProfiles.findIndex(
+                (h) => h.health_record_id === health_record_id && h.student_id === sid
+              );
+              if (existingIdx !== -1) {
+                savedHealth = {
+                  ...nextHealthProfiles[existingIdx],
+                  condition_or_note,
+                  status,
+                  last_reviewed: batchDate,
+                };
+                nextHealthProfiles[existingIdx] = savedHealth;
+              } else {
+                const newId = generatePermanentId('HPR', allHealthIds);
+                allHealthIds.push(newId);
+                savedHealth = {
+                  health_record_id: newId,
+                  student_id: sid,
+                  condition_or_note,
+                  status,
+                  date_recorded: batchDate,
+                  last_reviewed: batchDate,
+                };
+                nextHealthProfiles.unshift(savedHealth);
+              }
+            } else {
+              const newId = generatePermanentId('HPR', allHealthIds);
+              allHealthIds.push(newId);
+              savedHealth = {
+                health_record_id: newId,
+                student_id: sid,
+                condition_or_note,
+                status,
+                date_recorded: batchDate,
+                last_reviewed: batchDate,
+              };
+              nextHealthProfiles.unshift(savedHealth);
+            }
+            savedHealthProfilesCount += 1;
+            touchedStudentIds.add(sid);
+            sheetBatch.push({
+              payload: { action: 'addHealthProfile', healthProfile: savedHealth },
+              entityKey: `healthProfile:${savedHealth.health_record_id}`,
+            });
+          }
+        }
+
+        if (updatedStudentsMap.size > 0) {
+          serverState.db.students = serverState.db.students.map((s) =>
+            updatedStudentsMap.get(s.student_id) || s
+          );
+          const nextOverrides = { ...(serverState.adminStudentOverrides || {}) };
+          for (const [sid, stu] of updatedStudentsMap.entries()) {
+            nextOverrides[sid] = stu;
+          }
+          serverState.adminStudentOverrides = nextOverrides;
+        }
+        serverState.db.measurements = nextMeasurements;
+        serverState.db.healthProfiles = nextHealthProfiles;
+
+        if (sheetBatch.length > 0) {
+          saveServerState(serverState, true);
+          broadcastStateUpdate(deviceId);
+          enqueueSheetWritesBatch(sheetBatch);
+        }
+
+        return res.json({
+          status: 'ok',
+          summary: {
+            totalRowsUpdated: touchedStudentIds.size,
+            updatedStudentsCount,
+            savedMeasurementsCount,
+            savedHealthProfilesCount,
+          },
+          sheetSynced: !isSheetsWriteBlocked(),
+          ...(role === 'admin' || role === 'nurse'
+            ? { sheetsSyncHealth: getSheetsSyncHealth() }
+            : {}),
+          sheetQueued: sheetBatch.length > 0,
+          db: safeDb(),
+          updatedAt: serverState.updatedAt,
+        });
+      }
+
       if (action === 'dispatchStudent' && body.dispatch && body.dispatch.dispatch_id) {
+        const rawDispatch = body.dispatch as Record<string, unknown>;
+        const studentId = String(rawDispatch.student_id || '').trim();
+        const reason = String(rawDispatch.reason || '').trim().slice(0, 240);
+        if (!studentId || !reason) {
+          return res.status(400).json({
+            status: 'error',
+            message: 'Student and reason for sending to infirmary are required.',
+          });
+        }
+        const matched = serverState.db.students.find((s) => s.student_id === studentId);
+        const rawStuName = String(rawDispatch.student_name || matched?.full_name || '').trim();
         const dispatch = {
           ...body.dispatch,
+          dispatch_id: String(rawDispatch.dispatch_id).trim(),
+          student_id: studentId,
+          student_name: formatStudentName(rawStuName) || rawStuName,
+          section: normalizeSectionName(String(rawDispatch.section || matched?.section || '')),
+          roll_number: String(rawDispatch.roll_number || matched?.roll_number || '').trim(),
+          reason,
+          notes: String(rawDispatch.notes || '').trim().slice(0, 400),
+          status: 'in_transit' as const,
+          dispatched_at: String(rawDispatch.dispatched_at || new Date().toISOString()),
           // Server-enforced attribution so staff identity cannot be forged
-          dispatched_by: req.authUser!.displayName || body.dispatch.dispatched_by || 'Hostel Warden',
+          dispatched_by: req.authUser!.displayName || String(rawDispatch.dispatched_by || '').trim() || 'Hostel Warden',
         };
         const current = serverState.db.dispatches || [];
         const exists = current.some((d) => d.dispatch_id === dispatch.dispatch_id);
@@ -2304,13 +4190,27 @@ async function startServer() {
       }
 
       if (action === 'updateDispatchStatus' && body.dispatch_id && body.status) {
-        markLocalMutation();
+        const dispatchId = String(body.dispatch_id).trim();
+        const nextStatus = String(body.status).trim();
+        if (nextStatus !== 'in_transit' && nextStatus !== 'arrived' && nextStatus !== 'cancelled') {
+          return res.status(400).json({
+            status: 'error',
+            message: 'Invalid dispatch status.',
+          });
+        }
         const current = serverState.db.dispatches || [];
+        if (!current.some((d) => d.dispatch_id === dispatchId)) {
+          return res.status(404).json({
+            status: 'error',
+            message: 'Dispatch pass not found.',
+          });
+        }
+        markLocalMutation();
         serverState.db.dispatches = current.map((d) =>
-          d.dispatch_id === body.dispatch_id
+          d.dispatch_id === dispatchId
             ? {
                 ...d,
-                status: body.status,
+                status: nextStatus,
                 acknowledged_at: body.acknowledged_at || d.acknowledged_at || new Date().toISOString(),
               }
             : d
@@ -2376,6 +4276,24 @@ async function startServer() {
         serverState.db.dispatches = (serverState.db.dispatches || []).map((d) =>
           d.section.toLowerCase() === oldLower ? { ...d, section: newName } : d
         );
+        serverState.db.doctorVisitCases = (serverState.db.doctorVisitCases || []).map((c) =>
+          (c.section || '').toLowerCase() === oldLower ? { ...c, section: newName } : c
+        );
+        serverState.db.opdRecords = (serverState.db.opdRecords || []).map((o) =>
+          (o.section || '').toLowerCase() === oldLower ? { ...o, section: newName } : o
+        );
+        serverState.db.campScreenings = (serverState.db.campScreenings || []).map((sc) =>
+          (sc.section || '').toLowerCase() === oldLower ? { ...sc, section: newName } : sc
+        );
+        serverState.db.annualCheckups = (serverState.db.annualCheckups || []).map((chk) =>
+          (chk.section || '').toLowerCase() === oldLower ? { ...chk, section: newName } : chk
+        );
+        serverState.db.menstrualLogs = (serverState.db.menstrualLogs || []).map((m) =>
+          (m.section || '').toLowerCase() === oldLower ? { ...m, section: newName } : m
+        );
+        serverState.db.medicalReports = (serverState.db.medicalReports || []).map((r) =>
+          (r.section || '').toLowerCase() === oldLower ? { ...r, section: newName } : r
+        );
         const existingClasses = (serverState.db.classes || []).map((c) =>
           c.toLowerCase() === oldLower ? newName : c
         );
@@ -2419,6 +4337,15 @@ async function startServer() {
         serverState.db.classes = (serverState.db.classes || []).filter(
           (c) => c.toLowerCase() !== targetLower
         );
+        if (serverState.classRenames) {
+          const nextRenames: Record<string, string> = {};
+          for (const [k, v] of Object.entries(serverState.classRenames)) {
+            if (k.toLowerCase() !== targetLower && v.toLowerCase() !== targetLower) {
+              nextRenames[k] = v;
+            }
+          }
+          serverState.classRenames = nextRenames;
+        }
         saveServerState(serverState, true);
         broadcastStateUpdate(deviceId);
         return res.json({
@@ -2464,29 +4391,49 @@ async function startServer() {
           });
         }
 
-        const role: 'admin' | 'nurse' | 'warden' =
+        const targetRole: 'admin' | 'nurse' | 'warden' =
           raw.role === 'admin' ? 'admin' : raw.role === 'nurse' ? 'nurse' : 'warden';
         const userRecord: AppUserRecord = {
           username,
           password: storedPasswordHash,
-          role,
+          role: targetRole,
           display_name:
             String(raw.display_name || '').trim().slice(0, 80) ||
-            (role === 'admin'
+            (targetRole === 'admin'
               ? 'Infirmary Administrator'
-              : role === 'nurse'
+              : targetRole === 'nurse'
                 ? 'School Nurse'
                 : `${username} (Hostel Warden)`),
           badge_title:
             String(raw.badge_title || '').trim().slice(0, 60) ||
-            (role === 'admin'
+            (targetRole === 'admin'
               ? 'System Admin'
-              : role === 'nurse'
+              : targetRole === 'nurse'
                 ? 'Infirmary Nurse'
                 : 'Hostel Warden'),
           active_status: raw.active_status === 'Inactive' ? 'Inactive' : 'Active',
           updated_at: new Date().toISOString(),
         };
+
+        // Prevent demoting or deactivating the last remaining active administrator
+        if (existingUser && existingUser.role === 'admin' && existingUser.active_status !== 'Inactive') {
+          const willRemainActiveAdmin =
+            userRecord.role === 'admin' && userRecord.active_status === 'Active';
+          if (!willRemainActiveAdmin) {
+            const otherActiveAdmins = currentUsers.filter(
+              (u) =>
+                u.username.toLowerCase() !== username &&
+                u.role === 'admin' &&
+                u.active_status !== 'Inactive'
+            );
+            if (otherActiveAdmins.length === 0) {
+              return res.status(400).json({
+                status: 'error',
+                message: 'At least one active Administrator account must remain enabled.',
+              });
+            }
+          }
+        }
 
         serverState.db.users = existingUser
           ? currentUsers.map((u) => (u.username.toLowerCase() === username ? userRecord : u))
@@ -2501,7 +4448,7 @@ async function startServer() {
         saveServerState(serverState, true);
 
         // Revoke active sessions if password, role, or account status changed (except self password edit keeps current session only if active admin)
-        const roleChanged = Boolean(existingUser && existingUser.role !== role);
+        const roleChanged = Boolean(existingUser && existingUser.role !== targetRole);
         if (
           userRecord.active_status === 'Inactive' ||
           roleChanged ||
@@ -2512,14 +4459,17 @@ async function startServer() {
         recordSecurityEvent(
           'user_updated',
           req.authUser!.username,
-          `${existingUser ? 'Updated' : 'Created'} account "${username}" (${role})${passwordChanged ? ' + hashed password' : ''}`,
+          `${existingUser ? 'Updated' : 'Created'} account "${username}" (${targetRole})${passwordChanged ? ' + hashed password' : ''}`,
           req.ip
         );
         broadcastStateUpdate(deviceId);
         enqueueSheetWrite({ action: 'upsertUser', user: userRecord }, `user:${username}`);
         return res.json({
           status: 'ok',
-          sheetSynced: true,
+          sheetSynced: !isSheetsWriteBlocked(),
+          ...(role === 'admin' || role === 'nurse'
+            ? { sheetsSyncHealth: getSheetsSyncHealth() }
+            : {}),
           sheetQueued: true,
           user: { ...userRecord, password: '' },
           db: safeDb(),
@@ -2551,7 +4501,10 @@ async function startServer() {
         enqueueSheetWrite({ action: 'deleteUser', username: target }, `user:${target}`);
         return res.json({
           status: 'ok',
-          sheetSynced: true,
+          sheetSynced: !isSheetsWriteBlocked(),
+          ...(role === 'admin' || role === 'nurse'
+            ? { sheetsSyncHealth: getSheetsSyncHealth() }
+            : {}),
           sheetQueued: true,
           db: safeDb(),
           updatedAt: serverState.updatedAt,
@@ -2567,9 +4520,17 @@ async function startServer() {
             message: 'Please provide valid 24-hour times (HH:MM) for school hours start and end.',
           });
         }
+        if (end <= start) {
+          return res.status(400).json({
+            status: 'error',
+            message: 'School hours end time must be later than start time.',
+          });
+        }
         const nextSettings: InfirmarySettings = {
+          ...(serverState.db.settings || DEFAULT_INFIRMARY_SETTINGS),
           school_hours_start: start,
           school_hours_end: end,
+          custom_visit_presets: normalizeVisitPresets(serverState.db.settings?.custom_visit_presets),
           updated_at: new Date().toISOString(),
         };
         serverState.db.settings = nextSettings;
@@ -2602,7 +4563,60 @@ async function startServer() {
         );
         return res.json({
           status: 'ok',
-          sheetSynced: true,
+          sheetSynced: !isSheetsWriteBlocked(),
+          ...(role === 'admin' || role === 'nurse'
+            ? { sheetsSyncHealth: getSheetsSyncHealth() }
+            : {}),
+          sheetQueued: true,
+          settings: nextSettings,
+          db: safeDb(),
+          updatedAt: serverState.updatedAt,
+        });
+      }
+
+      if (action === 'saveVisitPresets') {
+        const nowIso = new Date().toISOString();
+        const normalizedPresets = normalizeVisitPresets(body.presets);
+        const currentSettings = serverState.db.settings || DEFAULT_INFIRMARY_SETTINGS;
+        const nextSettings: InfirmarySettings = {
+          ...currentSettings,
+          school_hours_start: normalizeHHMM(
+            currentSettings.school_hours_start,
+            DEFAULT_INFIRMARY_SETTINGS.school_hours_start
+          ),
+          school_hours_end: normalizeHHMM(
+            currentSettings.school_hours_end,
+            DEFAULT_INFIRMARY_SETTINGS.school_hours_end
+          ),
+          custom_visit_presets: normalizedPresets,
+          presets_updated_at: nowIso,
+        };
+        serverState.db.settings = nextSettings;
+        if (serverState.adminSettingsOverride) {
+          serverState.adminSettingsOverride = {
+            ...serverState.adminSettingsOverride,
+            custom_visit_presets: normalizedPresets,
+            presets_updated_at: nowIso,
+          };
+        }
+        saveServerState(serverState, true);
+        broadcastStateUpdate(deviceId);
+        enqueueSheetWrite(
+          {
+            action: 'updateSettings',
+            settings: {
+              visit_presets: JSON.stringify(normalizedPresets),
+              presets_updated_at: nowIso,
+            },
+          },
+          'settings:presets'
+        );
+        return res.json({
+          status: 'ok',
+          sheetSynced: !isSheetsWriteBlocked(),
+          ...(role === 'admin' || role === 'nurse'
+            ? { sheetsSyncHealth: getSheetsSyncHealth() }
+            : {}),
           sheetQueued: true,
           settings: nextSettings,
           db: safeDb(),
@@ -2676,7 +4690,10 @@ async function startServer() {
         }
         return res.json({
           status: 'ok',
-          sheetSynced: true,
+          sheetSynced: !isSheetsWriteBlocked(),
+          ...(role === 'admin' || role === 'nurse'
+            ? { sheetsSyncHealth: getSheetsSyncHealth() }
+            : {}),
           sheetQueued: true,
           medicine: record,
           db: safeDb(),
@@ -2689,12 +4706,16 @@ async function startServer() {
         serverState.db.medicines = (serverState.db.medicines || []).filter(
           (m) => m.medicine_id !== medId
         );
+        recordDeletedEntityIds('medicines', [medId]);
         saveServerState(serverState, true);
         broadcastStateUpdate(deviceId);
         enqueueSheetWrite({ action: 'deleteMedicine', medicine_id: medId }, `medicine:${medId}`);
         return res.json({
           status: 'ok',
-          sheetSynced: true,
+          sheetSynced: !isSheetsWriteBlocked(),
+          ...(role === 'admin' || role === 'nurse'
+            ? { sheetsSyncHealth: getSheetsSyncHealth() }
+            : {}),
           sheetQueued: true,
           db: safeDb(),
           updatedAt: serverState.updatedAt,
@@ -2761,7 +4782,10 @@ async function startServer() {
         }
         return res.json({
           status: 'ok',
-          sheetSynced: true,
+          sheetSynced: !isSheetsWriteBlocked(),
+          ...(role === 'admin' || role === 'nurse'
+            ? { sheetsSyncHealth: getSheetsSyncHealth() }
+            : {}),
           sheetQueued: true,
           item: record,
           db: safeDb(),
@@ -2772,12 +4796,16 @@ async function startServer() {
       if (action === 'deleteItem' && body.item_id) {
         const itemId = String(body.item_id).trim();
         serverState.db.items = (serverState.db.items || []).filter((it) => it.item_id !== itemId);
+        recordDeletedEntityIds('items', [itemId]);
         saveServerState(serverState, true);
         broadcastStateUpdate(deviceId);
         enqueueSheetWrite({ action: 'deleteItem', item_id: itemId }, `item:${itemId}`);
         return res.json({
           status: 'ok',
-          sheetSynced: true,
+          sheetSynced: !isSheetsWriteBlocked(),
+          ...(role === 'admin' || role === 'nurse'
+            ? { sheetsSyncHealth: getSheetsSyncHealth() }
+            : {}),
           sheetQueued: true,
           db: safeDb(),
           updatedAt: serverState.updatedAt,
@@ -2815,7 +4843,7 @@ async function startServer() {
             return res.status(404).json({ status: 'error', message: 'Medicine not found.' });
           }
           targetName = found.name;
-          nextBalance = Math.max(0, Number((found.current_stock + delta).toFixed(2)));
+          nextBalance = Math.max(0, Number((found.current_stock + delta).toFixed(3)));
           updatedMed = { ...found, current_stock: nextBalance, updated_at: nowIso };
           serverState.db.medicines = list.map((m) => (m.medicine_id === targetId ? updatedMed! : m));
         } else {
@@ -2825,7 +4853,7 @@ async function startServer() {
             return res.status(404).json({ status: 'error', message: 'Item not found.' });
           }
           targetName = found.name;
-          nextBalance = Math.max(0, Number((found.current_stock + delta).toFixed(2)));
+          nextBalance = Math.max(0, Number((found.current_stock + delta).toFixed(3)));
           updatedItem = { ...found, current_stock: nextBalance, updated_at: nowIso };
           serverState.db.items = list.map((it) => (it.item_id === targetId ? updatedItem! : it));
         }
@@ -2862,7 +4890,10 @@ async function startServer() {
 
         return res.json({
           status: 'ok',
-          sheetSynced: true,
+          sheetSynced: !isSheetsWriteBlocked(),
+          ...(role === 'admin' || role === 'nurse'
+            ? { sheetsSyncHealth: getSheetsSyncHealth() }
+            : {}),
           sheetQueued: true,
           transaction: txn,
           db: safeDb(),
@@ -2913,35 +4944,26 @@ async function startServer() {
             ? raw.image_data_url
             : undefined;
 
-        let driveFileId = String(raw.drive_file_id || '').trim() || undefined;
-        let imageUrl = String(raw.image_url || '').trim() || undefined;
+        let driveFileId = String(raw.drive_file_id || '').trim().slice(0, 128) || undefined;
+        const rawImageUrl = String(raw.image_url || '').trim();
+        let imageUrl =
+          rawImageUrl && /^https:\/\/[^\s]+$/i.test(rawImageUrl)
+            ? rawImageUrl.slice(0, 400)
+            : undefined;
 
         // Upload compressed bill photo to Google Drive via Apps Script (if provided)
-        if (imageDataUrl && !imageUrl) {
-          const commaIdx = imageDataUrl.indexOf(',');
-          const header = imageDataUrl.slice(0, commaIdx);
-          const mimeMatch = header.match(/data:(image\/[a-z+]+);base64/i);
-          const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
-          const base64Data = imageDataUrl.slice(commaIdx + 1);
+        if (imageDataUrl && !driveFileId && !imageUrl) {
           const safeVendorSlug = vendorName.replace(/[^a-zA-Z0-9]+/g, '_').slice(0, 28) || 'Bill';
-          const filename = `${billId}_${safeVendorSlug}.${mimeType.includes('png') ? 'png' : 'jpg'}`;
-          const driveUpload = await forwardToAppsScriptWithData(
-            {
-              action: 'uploadBillImage',
-              bill_id: billId,
-              filename,
-              mimeType,
-              base64Data,
-            },
-            20000
-          );
-          if (driveUpload.ok && driveUpload.data) {
-            if (typeof driveUpload.data.drive_file_id === 'string' && driveUpload.data.drive_file_id) {
-              driveFileId = driveUpload.data.drive_file_id;
-            }
-            if (typeof driveUpload.data.image_url === 'string' && driveUpload.data.image_url) {
-              imageUrl = driveUpload.data.image_url;
-            }
+          const uploaded = await uploadImageDataUrlToDrive({
+            action: 'uploadBillImage',
+            idField: 'bill_id',
+            recordId: billId,
+            filenameBase: `${billId}_${safeVendorSlug}`,
+            imageDataUrl,
+          });
+          if (uploaded) {
+            driveFileId = uploaded.drive_file_id || driveFileId;
+            imageUrl = uploaded.image_url || imageUrl;
           }
         }
 
@@ -3053,7 +5075,10 @@ async function startServer() {
 
         return res.json({
           status: 'ok',
-          sheetSynced: true,
+          sheetSynced: !isSheetsWriteBlocked(),
+          ...(role === 'admin' || role === 'nurse'
+            ? { sheetsSyncHealth: getSheetsSyncHealth() }
+            : {}),
           sheetQueued: true,
           driveUploaded: Boolean(driveFileId || imageUrl),
           bill: billRecord,
@@ -3097,30 +5122,17 @@ async function startServer() {
 
         if (incomingImageDataUrl && incomingImageDataUrl !== existing.image_data_url) {
           imageDataUrl = incomingImageDataUrl;
-          const commaIdx = incomingImageDataUrl.indexOf(',');
-          const header = incomingImageDataUrl.slice(0, commaIdx);
-          const mimeMatch = header.match(/data:(image\/[a-z+]+);base64/i);
-          const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
-          const base64Data = incomingImageDataUrl.slice(commaIdx + 1);
           const safeVendorSlug = vendorName.replace(/[^a-zA-Z0-9]+/g, '_').slice(0, 28) || 'Bill';
-          const filename = `${billId}_${safeVendorSlug}.${mimeType.includes('png') ? 'png' : 'jpg'}`;
-          const driveUpload = await forwardToAppsScriptWithData(
-            {
-              action: 'uploadBillImage',
-              bill_id: billId,
-              filename,
-              mimeType,
-              base64Data,
-            },
-            20000
-          );
-          if (driveUpload.ok && driveUpload.data) {
-            if (typeof driveUpload.data.drive_file_id === 'string' && driveUpload.data.drive_file_id) {
-              driveFileId = driveUpload.data.drive_file_id;
-            }
-            if (typeof driveUpload.data.image_url === 'string' && driveUpload.data.image_url) {
-              imageUrl = driveUpload.data.image_url;
-            }
+          const uploaded = await uploadImageDataUrlToDrive({
+            action: 'uploadBillImage',
+            idField: 'bill_id',
+            recordId: billId,
+            filenameBase: `${billId}_${safeVendorSlug}`,
+            imageDataUrl: incomingImageDataUrl,
+          });
+          if (uploaded) {
+            driveFileId = uploaded.drive_file_id || driveFileId;
+            imageUrl = uploaded.image_url || imageUrl;
           }
         }
 
@@ -3151,7 +5163,10 @@ async function startServer() {
         enqueueSheetWrite({ action: 'upsertBill', bill: billForSheet }, `bill:${updated.bill_id}`);
         return res.json({
           status: 'ok',
-          sheetSynced: true,
+          sheetSynced: !isSheetsWriteBlocked(),
+          ...(role === 'admin' || role === 'nurse'
+            ? { sheetsSyncHealth: getSheetsSyncHealth() }
+            : {}),
           sheetQueued: true,
           bill: updated,
           db: safeDb(),
@@ -3162,12 +5177,16 @@ async function startServer() {
       if (action === 'deleteBill' && body.bill_id) {
         const billId = String(body.bill_id).trim();
         serverState.db.bills = (serverState.db.bills || []).filter((b) => b.bill_id !== billId);
+        recordDeletedEntityIds('bills', [billId]);
         saveServerState(serverState, true);
         broadcastStateUpdate(deviceId);
         enqueueSheetWrite({ action: 'deleteBill', bill_id: billId }, `bill:${billId}`);
         return res.json({
           status: 'ok',
-          sheetSynced: true,
+          sheetSynced: !isSheetsWriteBlocked(),
+          ...(role === 'admin' || role === 'nurse'
+            ? { sheetsSyncHealth: getSheetsSyncHealth() }
+            : {}),
           sheetQueued: true,
           db: safeDb(),
           updatedAt: serverState.updatedAt,
@@ -3220,7 +5239,10 @@ async function startServer() {
         );
         return res.json({
           status: 'ok',
-          sheetSynced: true,
+          sheetSynced: !isSheetsWriteBlocked(),
+          ...(role === 'admin' || role === 'nurse'
+            ? { sheetsSyncHealth: getSheetsSyncHealth() }
+            : {}),
           sheetQueued: true,
           doctorVisit: sessionRecord,
           db: safeDb(),
@@ -3230,12 +5252,17 @@ async function startServer() {
 
       if (action === 'deleteDoctorVisit' && body.doctor_visit_id) {
         const visitId = String(body.doctor_visit_id).trim();
+        const removedCaseIds = (serverState.db.doctorVisitCases || [])
+          .filter((c) => c.doctor_visit_id === visitId)
+          .map((c) => c.case_id);
         serverState.db.doctorVisits = (serverState.db.doctorVisits || []).filter(
           (d) => d.doctor_visit_id !== visitId
         );
         serverState.db.doctorVisitCases = (serverState.db.doctorVisitCases || []).filter(
           (c) => c.doctor_visit_id !== visitId
         );
+        recordDeletedEntityIds('doctorVisits', [visitId]);
+        recordDeletedEntityIds('doctorVisitCases', removedCaseIds);
         saveServerState(serverState, true);
         broadcastStateUpdate(deviceId);
         enqueueSheetWrite(
@@ -3247,7 +5274,10 @@ async function startServer() {
         );
         return res.json({
           status: 'ok',
-          sheetSynced: true,
+          sheetSynced: !isSheetsWriteBlocked(),
+          ...(role === 'admin' || role === 'nurse'
+            ? { sheetsSyncHealth: getSheetsSyncHealth() }
+            : {}),
           sheetQueued: true,
           db: safeDb(),
           updatedAt: serverState.updatedAt,
@@ -3315,7 +5345,10 @@ async function startServer() {
         );
         return res.json({
           status: 'ok',
-          sheetSynced: true,
+          sheetSynced: !isSheetsWriteBlocked(),
+          ...(role === 'admin' || role === 'nurse'
+            ? { sheetsSyncHealth: getSheetsSyncHealth() }
+            : {}),
           sheetQueued: true,
           doctorVisitCase: caseRecord,
           db: safeDb(),
@@ -3328,6 +5361,7 @@ async function startServer() {
         serverState.db.doctorVisitCases = (serverState.db.doctorVisitCases || []).filter(
           (c) => c.case_id !== caseId
         );
+        recordDeletedEntityIds('doctorVisitCases', [caseId]);
         saveServerState(serverState, true);
         broadcastStateUpdate(deviceId);
         enqueueSheetWrite(
@@ -3339,7 +5373,10 @@ async function startServer() {
         );
         return res.json({
           status: 'ok',
-          sheetSynced: true,
+          sheetSynced: !isSheetsWriteBlocked(),
+          ...(role === 'admin' || role === 'nurse'
+            ? { sheetsSyncHealth: getSheetsSyncHealth() }
+            : {}),
           sheetQueued: true,
           db: safeDb(),
           updatedAt: serverState.updatedAt,
@@ -3348,9 +5385,17 @@ async function startServer() {
 
       const MAX_OPD_IMAGES = 15;
       const isValidOpdDataUrl = (val: unknown): val is string =>
-        typeof val === 'string' &&
-        /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(val) &&
-        val.length <= 2_500_000;
+        isValidClinicalAttachmentDataUrl(val, 8_000_000);
+      const sanitizeOpdMimeType = (val: unknown): string | undefined => {
+        if (typeof val !== 'string') return undefined;
+        const lower = val.trim().toLowerCase();
+        return ALLOWED_CLINICAL_UPLOAD_MIMES.has(lower) ? lower : undefined;
+      };
+      const sanitizeOpdFileName = (val: unknown): string | undefined => {
+        if (typeof val !== 'string') return undefined;
+        const clean = val.trim().replace(/[<>:"/\\|?*\x00-\x1F]/g, '_').slice(0, 110);
+        return clean || undefined;
+      };
       const sanitizeOpdHttpsUrl = (val: unknown): string | undefined =>
         typeof val === 'string' && /^https:\/\/[^\s]+$/i.test(val.trim())
           ? val.trim().slice(0, 400)
@@ -3385,8 +5430,12 @@ async function startServer() {
               const image_url = sanitizeOpdHttpsUrl(rec.image_url);
               const image_data_url = isValidOpdDataUrl(rec.image_data_url) ? rec.image_data_url : undefined;
               const label = String(rec.label || '').trim().slice(0, 80) || undefined;
+              const mime_type =
+                sanitizeOpdMimeType(rec.mime_type) ||
+                getAttachmentMimeType({ image_data_url, file_name: rec.file_name, label });
+              const file_name = sanitizeOpdFileName(rec.file_name);
               if (!drive_file_id && !image_url && !image_data_url) return null;
-              return { drive_file_id, image_url, image_data_url, label };
+              return { drive_file_id, image_url, image_data_url, label, mime_type, file_name };
             })
             .filter((x): x is OpdImageAttachment => x !== null);
         } else if (
@@ -3420,32 +5469,25 @@ async function startServer() {
           let drive_file_id = item.drive_file_id || matchedExisting?.drive_file_id;
           let image_url = item.image_url || matchedExisting?.image_url;
           const image_data_url = item.image_data_url || matchedExisting?.image_data_url;
+          const mime_type =
+            item.mime_type ||
+            matchedExisting?.mime_type ||
+            getAttachmentMimeType({ image_data_url, file_name: item.file_name, label: item.label });
+          const file_name = item.file_name || matchedExisting?.file_name;
 
           if (image_data_url && !drive_file_id && !image_url) {
-            const commaIdx = image_data_url.indexOf(',');
-            const header = image_data_url.slice(0, commaIdx);
-            const mimeMatch = header.match(/data:(image\/[a-z+]+);base64/i);
-            const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
-            const base64Data = image_data_url.slice(commaIdx + 1);
             const suffix = candidateList.length > 1 ? `_${i + 1}` : '';
-            const filename = `${opdId}_${safeStuSlug}${suffix}.${mimeType.includes('png') ? 'png' : 'jpg'}`;
-            const driveUpload = await forwardToAppsScriptWithData(
-              {
-                action: 'uploadOpdImage',
-                opd_id: opdId,
-                filename,
-                mimeType,
-                base64Data,
-              },
-              20000
-            );
-            if (driveUpload.ok && driveUpload.data) {
-              if (typeof driveUpload.data.drive_file_id === 'string' && driveUpload.data.drive_file_id) {
-                drive_file_id = driveUpload.data.drive_file_id;
-              }
-              if (typeof driveUpload.data.image_url === 'string' && driveUpload.data.image_url) {
-                image_url = driveUpload.data.image_url;
-              }
+            const uploaded = await uploadImageDataUrlToDrive({
+              action: 'uploadOpdImage',
+              idField: 'opd_id',
+              recordId: opdId,
+              filenameBase: `${opdId}_${safeStuSlug}${suffix}`,
+              imageDataUrl: image_data_url,
+              originalFileName: file_name || item.label,
+            });
+            if (uploaded) {
+              drive_file_id = uploaded.drive_file_id || drive_file_id;
+              image_url = uploaded.image_url || image_url;
             }
           }
 
@@ -3454,11 +5496,13 @@ async function startServer() {
             image_url,
             image_data_url,
             label: item.label,
+            mime_type,
+            file_name,
           };
         };
 
-        // Upload new photos in parallel batches of 4 so up to 15 photos finish quickly without timing out
-        const CONCURRENCY = 4;
+        // Upload new photos in parallel batches of 2 so multi-page OPD slips archive reliably without rate-limit errors
+        const CONCURRENCY = 2;
         for (let start = 0; start < candidateList.length; start += CONCURRENCY) {
           const batchIndices: number[] = [];
           for (let j = start; j < Math.min(start + CONCURRENCY, candidateList.length); j++) {
@@ -3540,7 +5584,10 @@ async function startServer() {
         );
         return res.json({
           status: 'ok',
-          sheetSynced: true,
+          sheetSynced: !isSheetsWriteBlocked(),
+          ...(role === 'admin' || role === 'nurse'
+            ? { sheetsSyncHealth: getSheetsSyncHealth() }
+            : {}),
           sheetQueued: true,
           driveUploaded: resolvedImages.some((img) => Boolean(img.drive_file_id || img.image_url)),
           opd: opdRecord,
@@ -3626,8 +5673,12 @@ async function startServer() {
         enqueueSheetWrite({ action: 'upsertOpd', opd: opdForSheet }, `opd:${updated.opd_id}`);
         return res.json({
           status: 'ok',
-          sheetSynced: true,
+          sheetSynced: !isSheetsWriteBlocked(),
+          ...(role === 'admin' || role === 'nurse'
+            ? { sheetsSyncHealth: getSheetsSyncHealth() }
+            : {}),
           sheetQueued: true,
+          driveUploaded: resolvedImages.some((img) => Boolean(img.drive_file_id || img.image_url)),
           opd: updated,
           db: safeDb(),
           updatedAt: serverState.updatedAt,
@@ -3639,12 +5690,16 @@ async function startServer() {
         serverState.db.opdRecords = (serverState.db.opdRecords || []).filter(
           (o) => o.opd_id !== opdId
         );
+        recordDeletedEntityIds('opdRecords', [opdId]);
         saveServerState(serverState, true);
         broadcastStateUpdate(deviceId);
         enqueueSheetWrite({ action: 'deleteOpd', opd_id: opdId }, `opd:${opdId}`);
         return res.json({
           status: 'ok',
-          sheetSynced: true,
+          sheetSynced: !isSheetsWriteBlocked(),
+          ...(role === 'admin' || role === 'nurse'
+            ? { sheetsSyncHealth: getSheetsSyncHealth() }
+            : {}),
           sheetQueued: true,
           db: safeDb(),
           updatedAt: serverState.updatedAt,
@@ -3696,7 +5751,10 @@ async function startServer() {
         );
         return res.json({
           status: 'ok',
-          sheetSynced: true,
+          sheetSynced: !isSheetsWriteBlocked(),
+          ...(role === 'admin' || role === 'nurse'
+            ? { sheetsSyncHealth: getSheetsSyncHealth() }
+            : {}),
           sheetQueued: true,
           medicalCamp: campRecord,
           db: safeDb(),
@@ -3706,12 +5764,17 @@ async function startServer() {
 
       if (action === 'deleteMedicalCamp' && body.camp_id) {
         const campId = String(body.camp_id).trim();
+        const removedScreeningIds = (serverState.db.campScreenings || [])
+          .filter((s) => s.camp_id === campId)
+          .map((s) => s.screening_id);
         serverState.db.medicalCamps = (serverState.db.medicalCamps || []).filter(
           (c) => c.camp_id !== campId
         );
         serverState.db.campScreenings = (serverState.db.campScreenings || []).filter(
           (s) => s.camp_id !== campId
         );
+        recordDeletedEntityIds('medicalCamps', [campId]);
+        recordDeletedEntityIds('campScreenings', removedScreeningIds);
         saveServerState(serverState, true);
         broadcastStateUpdate(deviceId);
         enqueueSheetWrite(
@@ -3723,7 +5786,10 @@ async function startServer() {
         );
         return res.json({
           status: 'ok',
-          sheetSynced: true,
+          sheetSynced: !isSheetsWriteBlocked(),
+          ...(role === 'admin' || role === 'nurse'
+            ? { sheetsSyncHealth: getSheetsSyncHealth() }
+            : {}),
           sheetQueued: true,
           db: safeDb(),
           updatedAt: serverState.updatedAt,
@@ -3788,7 +5854,10 @@ async function startServer() {
         );
         return res.json({
           status: 'ok',
-          sheetSynced: true,
+          sheetSynced: !isSheetsWriteBlocked(),
+          ...(role === 'admin' || role === 'nurse'
+            ? { sheetsSyncHealth: getSheetsSyncHealth() }
+            : {}),
           sheetQueued: true,
           campScreening: screeningRecord,
           db: safeDb(),
@@ -3801,6 +5870,7 @@ async function startServer() {
         serverState.db.campScreenings = (serverState.db.campScreenings || []).filter(
           (s) => s.screening_id !== screeningId
         );
+        recordDeletedEntityIds('campScreenings', [screeningId]);
         saveServerState(serverState, true);
         broadcastStateUpdate(deviceId);
         enqueueSheetWrite(
@@ -3812,7 +5882,10 @@ async function startServer() {
         );
         return res.json({
           status: 'ok',
-          sheetSynced: true,
+          sheetSynced: !isSheetsWriteBlocked(),
+          ...(role === 'admin' || role === 'nurse'
+            ? { sheetsSyncHealth: getSheetsSyncHealth() }
+            : {}),
           sheetQueued: true,
           db: safeDb(),
           updatedAt: serverState.updatedAt,
@@ -3919,7 +5992,10 @@ async function startServer() {
         );
         return res.json({
           status: 'ok',
-          sheetSynced: true,
+          sheetSynced: !isSheetsWriteBlocked(),
+          ...(role === 'admin' || role === 'nurse'
+            ? { sheetsSyncHealth: getSheetsSyncHealth() }
+            : {}),
           sheetQueued: true,
           annualCheckup: checkupRecord,
           db: safeDb(),
@@ -3932,6 +6008,7 @@ async function startServer() {
         serverState.db.annualCheckups = (serverState.db.annualCheckups || []).filter(
           (c) => c.checkup_id !== checkupId
         );
+        recordDeletedEntityIds('annualCheckups', [checkupId]);
         saveServerState(serverState, true);
         broadcastStateUpdate(deviceId);
         enqueueSheetWrite(
@@ -3943,7 +6020,10 @@ async function startServer() {
         );
         return res.json({
           status: 'ok',
-          sheetSynced: true,
+          sheetSynced: !isSheetsWriteBlocked(),
+          ...(role === 'admin' || role === 'nurse'
+            ? { sheetsSyncHealth: getSheetsSyncHealth() }
+            : {}),
           sheetQueued: true,
           db: safeDb(),
           updatedAt: serverState.updatedAt,
@@ -4084,7 +6164,10 @@ async function startServer() {
         }
         return res.json({
           status: 'ok',
-          sheetSynced: true,
+          sheetSynced: !isSheetsWriteBlocked(),
+          ...(role === 'admin' || role === 'nurse'
+            ? { sheetsSyncHealth: getSheetsSyncHealth() }
+            : {}),
           sheetQueued: true,
           menstrualLog: menstrualRecord,
           db: safeDb(),
@@ -4097,6 +6180,7 @@ async function startServer() {
         serverState.db.menstrualLogs = (serverState.db.menstrualLogs || []).filter(
           (m) => m.menstrual_id !== menstrualId
         );
+        recordDeletedEntityIds('menstrualLogs', [menstrualId]);
         saveServerState(serverState, true);
         broadcastStateUpdate(deviceId);
         enqueueSheetWrite(
@@ -4108,7 +6192,346 @@ async function startServer() {
         );
         return res.json({
           status: 'ok',
-          sheetSynced: true,
+          sheetSynced: !isSheetsWriteBlocked(),
+          ...(role === 'admin' || role === 'nurse'
+            ? { sheetsSyncHealth: getSheetsSyncHealth() }
+            : {}),
+          sheetQueued: true,
+          db: safeDb(),
+          updatedAt: serverState.updatedAt,
+        });
+      }
+
+      // ---- STUDENT MEDICAL REPORTS (Multi-Page Photo Uploads + Google Drive Archiving) ----
+      const MAX_MEDICAL_REPORT_IMAGES = 10;
+      const VALID_REPORT_CATEGORIES = new Set<MedicalReportCategory>([
+        'Lab Test',
+        'Prescription',
+        'Scan / X-Ray',
+        'Vaccination',
+        'Specialist Note',
+        'Discharge Summary',
+        'Other',
+      ]);
+      const isValidReportDataUrl = (val: unknown): val is string =>
+        isValidClinicalAttachmentDataUrl(val, 8_000_000);
+      const sanitizeReportMimeType = (val: unknown): string | undefined => {
+        if (typeof val !== 'string') return undefined;
+        const lower = val.trim().toLowerCase();
+        return ALLOWED_CLINICAL_UPLOAD_MIMES.has(lower) ? lower : undefined;
+      };
+      const sanitizeReportFileName = (val: unknown): string | undefined => {
+        if (typeof val !== 'string') return undefined;
+        const clean = val.trim().replace(/[<>:"/\\|?*\x00-\x1F]/g, '_').slice(0, 110);
+        return clean || undefined;
+      };
+      const sanitizeReportHttpsUrl = (val: unknown): string | undefined =>
+        typeof val === 'string' && /^https:\/\/[^\s]+$/i.test(val.trim())
+          ? val.trim().slice(0, 400)
+          : undefined;
+      const serializeReportForSheet = (record: MedicalReportRecord) => {
+        const imgs = getMedicalReportImages(record);
+        const driveIds = imgs.map((i) => i.drive_file_id).filter(Boolean).join('\n');
+        const imageUrls = imgs.map((i) => i.image_url).filter(Boolean).join('\n');
+        const { image_data_url: _omitImg, images: _omitImages, ...rest } = record;
+        return {
+          ...rest,
+          drive_file_id: driveIds,
+          image_url: imageUrls,
+        };
+      };
+      const processIncomingReportImages = async (
+        reportId: string,
+        studentName: string,
+        raw: Partial<MedicalReportRecord>,
+        existing?: MedicalReportRecord
+      ): Promise<OpdImageAttachment[]> => {
+        const existingImages = getMedicalReportImages(existing);
+        let candidateList: OpdImageAttachment[];
+
+        if (Array.isArray(raw.images)) {
+          candidateList = raw.images
+            .slice(0, MAX_MEDICAL_REPORT_IMAGES)
+            .map((item): OpdImageAttachment | null => {
+              if (!item || typeof item !== 'object') return null;
+              const rec = item as Partial<OpdImageAttachment>;
+              const drive_file_id = String(rec.drive_file_id || '').trim().slice(0, 128) || undefined;
+              const image_url = sanitizeReportHttpsUrl(rec.image_url);
+              const image_data_url = isValidReportDataUrl(rec.image_data_url) ? rec.image_data_url : undefined;
+              const label = String(rec.label || '').trim().slice(0, 80) || undefined;
+              const mime_type =
+                sanitizeReportMimeType(rec.mime_type) ||
+                getAttachmentMimeType({ image_data_url, file_name: rec.file_name, label });
+              const file_name = sanitizeReportFileName(rec.file_name);
+              if (!drive_file_id && !image_url && !image_data_url) return null;
+              return { drive_file_id, image_url, image_data_url, label, mime_type, file_name };
+            })
+            .filter((x): x is OpdImageAttachment => x !== null);
+        } else if (
+          raw.image_data_url !== undefined ||
+          raw.image_url !== undefined ||
+          raw.drive_file_id !== undefined
+        ) {
+          const drive_file_id = String(raw.drive_file_id || '').trim().slice(0, 128) || undefined;
+          const image_url = sanitizeReportHttpsUrl(raw.image_url);
+          const image_data_url = isValidReportDataUrl(raw.image_data_url) ? raw.image_data_url : undefined;
+          candidateList =
+            drive_file_id || image_url || image_data_url
+              ? [{ drive_file_id, image_url, image_data_url }]
+              : [];
+        } else {
+          candidateList = existingImages;
+        }
+
+        const safeStuSlug = studentName.replace(/[^a-zA-Z0-9]+/g, '_').slice(0, 24) || 'Student';
+        const resolved: OpdImageAttachment[] = new Array(candidateList.length);
+
+        const processOne = async (i: number): Promise<void> => {
+          const item = candidateList[i];
+          const matchedExisting = existingImages.find(
+            (ex) =>
+              (item.drive_file_id && ex.drive_file_id === item.drive_file_id) ||
+              (item.image_url && ex.image_url === item.image_url) ||
+              (item.image_data_url && ex.image_data_url === item.image_data_url)
+          );
+
+          let drive_file_id = item.drive_file_id || matchedExisting?.drive_file_id;
+          let image_url = item.image_url || matchedExisting?.image_url;
+          const image_data_url = item.image_data_url || matchedExisting?.image_data_url;
+          const mime_type =
+            item.mime_type ||
+            matchedExisting?.mime_type ||
+            getAttachmentMimeType({ image_data_url, file_name: item.file_name, label: item.label });
+          const file_name = item.file_name || matchedExisting?.file_name;
+
+          if (image_data_url && !drive_file_id && !image_url) {
+            const suffix = candidateList.length > 1 ? `_p${i + 1}` : '';
+            const uploaded = await uploadImageDataUrlToDrive({
+              action: 'uploadMedicalReportImage',
+              idField: 'report_id',
+              recordId: reportId,
+              filenameBase: `${reportId}_${safeStuSlug}${suffix}`,
+              imageDataUrl: image_data_url,
+              originalFileName: file_name || item.label,
+            });
+            if (uploaded) {
+              drive_file_id = uploaded.drive_file_id || drive_file_id;
+              image_url = uploaded.image_url || image_url;
+            }
+          }
+
+          resolved[i] = {
+            drive_file_id,
+            image_url,
+            image_data_url,
+            label: item.label,
+            mime_type,
+            file_name,
+          };
+        };
+
+        // Upload report pages in parallel batches of 2 for reliable multi-page archiving
+        const CONCURRENCY = 2;
+        for (let start = 0; start < candidateList.length; start += CONCURRENCY) {
+          const batchIndices: number[] = [];
+          for (let j = start; j < Math.min(start + CONCURRENCY, candidateList.length); j++) {
+            batchIndices.push(j);
+          }
+          await Promise.all(batchIndices.map((idx) => processOne(idx)));
+        }
+
+        return resolved;
+      };
+
+      if (action === 'createMedicalReport' && body.medicalReport) {
+        const raw = body.medicalReport as Partial<MedicalReportRecord>;
+        const studentId = String(raw.student_id || '').trim();
+        const reportTitle = String(raw.report_title || '').trim().slice(0, 160);
+        if (!studentId || !reportTitle) {
+          return res.status(400).json({
+            status: 'error',
+            message: 'Student and report title are required.',
+          });
+        }
+        const student = serverState.db.students.find((s) => s.student_id === studentId);
+        if (!student) {
+          return res.status(404).json({ status: 'error', message: 'Selected student not found.' });
+        }
+        const existingList = serverState.db.medicalReports || [];
+        const reportId = generatePermanentId(
+          'RPT',
+          existingList.map((r) => r.report_id)
+        );
+        const nowIso = new Date().toISOString();
+        const rawCat = String(raw.category || 'Lab Test').trim() as MedicalReportCategory;
+        const category: MedicalReportCategory = VALID_REPORT_CATEGORIES.has(rawCat)
+          ? rawCat
+          : 'Other';
+        const resolvedImages = await processIncomingReportImages(reportId, student.full_name, raw);
+        if (resolvedImages.length === 0) {
+          return res.status(400).json({
+            status: 'error',
+            message: 'Please attach at least one medical report image.',
+          });
+        }
+        const primaryImg = resolvedImages[0];
+        const reportRecord: MedicalReportRecord = {
+          report_id: reportId,
+          student_id: student.student_id,
+          student_name: student.full_name,
+          section: student.section,
+          roll_number: student.roll_number,
+          report_date: normalizeDateOnlyString(String(raw.report_date || ''), nowIso.slice(0, 10)),
+          report_title: reportTitle,
+          category,
+          hospital_or_lab: String(raw.hospital_or_lab || '').trim().slice(0, 140) || undefined,
+          doctor_name: String(raw.doctor_name || '').trim().slice(0, 100) || undefined,
+          summary_notes: String(raw.summary_notes || '').trim().slice(0, 600) || undefined,
+          drive_file_id: primaryImg?.drive_file_id,
+          image_url: primaryImg?.image_url,
+          image_data_url: primaryImg?.image_data_url,
+          images: resolvedImages,
+          recorded_by: req.authUser!.displayName,
+          created_at: nowIso,
+          updated_at: nowIso,
+        };
+
+        serverState.db.medicalReports = [reportRecord, ...existingList];
+        saveServerState(serverState, true);
+        broadcastStateUpdate(deviceId);
+
+        enqueueSheetWrite(
+          {
+            action: 'upsertMedicalReport',
+            medicalReport: serializeReportForSheet(reportRecord),
+          },
+          `medicalReport:${reportRecord.report_id}`
+        );
+        return res.json({
+          status: 'ok',
+          sheetSynced: !isSheetsWriteBlocked(),
+          ...(role === 'admin' || role === 'nurse'
+            ? { sheetsSyncHealth: getSheetsSyncHealth() }
+            : {}),
+          sheetQueued: true,
+          driveUploaded: resolvedImages.some((img) => Boolean(img.drive_file_id || img.image_url)),
+          medicalReport: reportRecord,
+          db: safeDb(),
+          updatedAt: serverState.updatedAt,
+        });
+      }
+
+      if (action === 'updateMedicalReport' && body.medicalReport && body.medicalReport.report_id) {
+        const raw = body.medicalReport as Partial<MedicalReportRecord>;
+        const reportId = String(raw.report_id).trim();
+        const existingList = serverState.db.medicalReports || [];
+        const existing = existingList.find((r) => r.report_id === reportId);
+        if (!existing) {
+          return res.status(404).json({ status: 'error', message: 'Medical report not found.' });
+        }
+        const studentId = raw.student_id ? String(raw.student_id).trim() : existing.student_id;
+        const student = serverState.db.students.find((s) => s.student_id === studentId);
+        const reportTitle =
+          raw.report_title !== undefined
+            ? String(raw.report_title).trim().slice(0, 160) || existing.report_title
+            : existing.report_title;
+        const rawCat = String(raw.category || existing.category).trim() as MedicalReportCategory;
+        const category: MedicalReportCategory = VALID_REPORT_CATEGORIES.has(rawCat)
+          ? rawCat
+          : 'Other';
+        const resolvedImages = await processIncomingReportImages(
+          reportId,
+          student?.full_name || existing.student_name || 'Student',
+          raw,
+          existing
+        );
+        if (resolvedImages.length === 0) {
+          return res.status(400).json({
+            status: 'error',
+            message: 'At least one medical report image is required.',
+          });
+        }
+        const primaryImg = resolvedImages[0];
+        const nowIso = new Date().toISOString();
+        const updated: MedicalReportRecord = {
+          ...existing,
+          student_id: student?.student_id || existing.student_id,
+          student_name: student?.full_name || existing.student_name,
+          section: student?.section || existing.section,
+          roll_number: student?.roll_number || existing.roll_number,
+          report_date:
+            raw.report_date !== undefined
+              ? normalizeDateOnlyString(String(raw.report_date), existing.report_date)
+              : existing.report_date,
+          report_title: reportTitle,
+          category,
+          hospital_or_lab:
+            raw.hospital_or_lab !== undefined
+              ? String(raw.hospital_or_lab).trim().slice(0, 140) || undefined
+              : existing.hospital_or_lab,
+          doctor_name:
+            raw.doctor_name !== undefined
+              ? String(raw.doctor_name).trim().slice(0, 100) || undefined
+              : existing.doctor_name,
+          summary_notes:
+            raw.summary_notes !== undefined
+              ? String(raw.summary_notes).trim().slice(0, 600) || undefined
+              : existing.summary_notes,
+          drive_file_id: primaryImg?.drive_file_id,
+          image_url: primaryImg?.image_url,
+          image_data_url: primaryImg?.image_data_url,
+          images: resolvedImages,
+          updated_at: nowIso,
+        };
+
+        serverState.db.medicalReports = existingList.map((r) =>
+          r.report_id === reportId ? updated : r
+        );
+        saveServerState(serverState, true);
+        broadcastStateUpdate(deviceId);
+
+        enqueueSheetWrite(
+          {
+            action: 'upsertMedicalReport',
+            medicalReport: serializeReportForSheet(updated),
+          },
+          `medicalReport:${updated.report_id}`
+        );
+        return res.json({
+          status: 'ok',
+          sheetSynced: !isSheetsWriteBlocked(),
+          ...(role === 'admin' || role === 'nurse'
+            ? { sheetsSyncHealth: getSheetsSyncHealth() }
+            : {}),
+          sheetQueued: true,
+          driveUploaded: resolvedImages.some((img) => Boolean(img.drive_file_id || img.image_url)),
+          medicalReport: updated,
+          db: safeDb(),
+          updatedAt: serverState.updatedAt,
+        });
+      }
+
+      if (action === 'deleteMedicalReport' && body.report_id) {
+        const reportId = String(body.report_id).trim();
+        serverState.db.medicalReports = (serverState.db.medicalReports || []).filter(
+          (r) => r.report_id !== reportId
+        );
+        recordDeletedEntityIds('medicalReports', [reportId]);
+        saveServerState(serverState, true);
+        broadcastStateUpdate(deviceId);
+        enqueueSheetWrite(
+          {
+            action: 'deleteMedicalReport',
+            report_id: reportId,
+          },
+          `medicalReport:${reportId}`
+        );
+        return res.json({
+          status: 'ok',
+          sheetSynced: !isSheetsWriteBlocked(),
+          ...(role === 'admin' || role === 'nurse'
+            ? { sheetsSyncHealth: getSheetsSyncHealth() }
+            : {}),
           sheetQueued: true,
           db: safeDb(),
           updatedAt: serverState.updatedAt,
@@ -4167,6 +6590,7 @@ async function startServer() {
       serverState.autoSyncEnabled = body.autoSyncEnabled;
     }
 
+    resetSheetsWriteCircuitBreaker();
     saveServerState(serverState, true);
     recordSecurityEvent('config_changed', req.authUser!.username, 'Updated Google Sheets backup configuration', req.ip);
     broadcastStateUpdate(String(body.deviceId || 'config'));
@@ -4176,10 +6600,20 @@ async function startServer() {
     if (serverState.appsScriptUrl && body.triggerSync) {
       await flushSheetWriteQueue(15000);
       if (body.pushBackup) {
+        await retryPendingAttachmentDriveUploads(12);
         const billsForSheet = (serverState.db.bills || []).map(({ image_data_url: _omit, ...rest }) => rest);
         const opdForSheet = (serverState.db.opdRecords || []).map((o) => {
           const imgs = getOpdImages(o);
           const { image_data_url: _omit, images: _omitImages, ...rest } = o;
+          return {
+            ...rest,
+            drive_file_id: imgs.map((i) => i.drive_file_id).filter(Boolean).join('\n'),
+            image_url: imgs.map((i) => i.image_url).filter(Boolean).join('\n'),
+          };
+        });
+        const medicalReportsForSheet = (serverState.db.medicalReports || []).map((r) => {
+          const imgs = getMedicalReportImages(r);
+          const { image_data_url: _omit, images: _omitImages, ...rest } = r;
           return {
             ...rest,
             drive_file_id: imgs.map((i) => i.drive_file_id).filter(Boolean).join('\n'),
@@ -4191,6 +6625,10 @@ async function startServer() {
               ...serverState.db.settings,
               school_hours_start: `'${normalizeHHMM(serverState.db.settings.school_hours_start, DEFAULT_INFIRMARY_SETTINGS.school_hours_start)}`,
               school_hours_end: `'${normalizeHHMM(serverState.db.settings.school_hours_end, DEFAULT_INFIRMARY_SETTINGS.school_hours_end)}`,
+              visit_presets: JSON.stringify(
+                normalizeVisitPresets(serverState.db.settings.custom_visit_presets)
+              ),
+              presets_updated_at: serverState.db.settings.presets_updated_at || '',
             }
           : undefined;
         await forwardToAppsScript({
@@ -4199,6 +6637,7 @@ async function startServer() {
             ...serverState.db,
             bills: billsForSheet,
             opdRecords: opdForSheet,
+            medicalReports: medicalReportsForSheet,
             users: ensureUsersHashed(serverState.db.users || []).users,
             settings: safeSettingsForSheet,
           },
@@ -4213,6 +6652,7 @@ async function startServer() {
           ? `Backup link updated & synced (${serverState.db.students.length} students, ${serverState.db.visits.length} visits).`
           : `Backup link saved. ${syncResult.message}`,
         ...updatedSafe,
+        sheetsSyncHealth: getSheetsSyncHealth(),
       });
     }
 
@@ -4220,27 +6660,41 @@ async function startServer() {
       status: 'ok',
       message: 'Apps Script Web App link saved.',
       ...safeState,
+      sheetsSyncHealth: getSheetsSyncHealth(),
     });
   });
 
   // 5. Pull latest records from Google Sheets & push any missing local records (Admin ONLY)
   app.post('/api/sheets-sync', requireAuth, requireAdmin, async (_req: AuthedRequest, res) => {
-    const result = await pullFromAppsScript(false, true);
+    resetSheetsWriteCircuitBreaker();
+    const result = await pullFromAppsScript(true, true);
     const safeState = sanitizeStateForRole(serverState, 'admin', DEFAULT_APPS_SCRIPT_URL);
     res.json({
       status: result.ok ? 'ok' : 'error',
       message: result.message,
       ...safeState,
+      sheetsSyncHealth: getSheetsSyncHealth(),
     });
   });
 
   // 6. Push full shared database in plain readable format to Google Sheets (Admin ONLY)
   app.post('/api/sheets-push', requireAuth, requireAdmin, async (_req: AuthedRequest, res) => {
+    resetSheetsWriteCircuitBreaker();
     await flushSheetWriteQueue(15000);
+    await retryPendingAttachmentDriveUploads(12);
     const billsForSheet = (serverState.db.bills || []).map(({ image_data_url: _omit, ...rest }) => rest);
     const opdForSheet = (serverState.db.opdRecords || []).map((o) => {
       const imgs = getOpdImages(o);
       const { image_data_url: _omit, images: _omitImages, ...rest } = o;
+      return {
+        ...rest,
+        drive_file_id: imgs.map((i) => i.drive_file_id).filter(Boolean).join('\n'),
+        image_url: imgs.map((i) => i.image_url).filter(Boolean).join('\n'),
+      };
+    });
+    const medicalReportsForSheet = (serverState.db.medicalReports || []).map((r) => {
+      const imgs = getMedicalReportImages(r);
+      const { image_data_url: _omit, images: _omitImages, ...rest } = r;
       return {
         ...rest,
         drive_file_id: imgs.map((i) => i.drive_file_id).filter(Boolean).join('\n'),
@@ -4252,30 +6706,85 @@ async function startServer() {
           ...serverState.db.settings,
           school_hours_start: `'${normalizeHHMM(serverState.db.settings.school_hours_start, DEFAULT_INFIRMARY_SETTINGS.school_hours_start)}`,
           school_hours_end: `'${normalizeHHMM(serverState.db.settings.school_hours_end, DEFAULT_INFIRMARY_SETTINGS.school_hours_end)}`,
+          visit_presets: JSON.stringify(
+            normalizeVisitPresets(serverState.db.settings.custom_visit_presets)
+          ),
+          presets_updated_at: serverState.db.settings.presets_updated_at || '',
         }
       : undefined;
-    const pushedFull = await forwardToAppsScript({
-      action: 'syncFullDatabase',
-      db: {
-        ...serverState.db,
-        bills: billsForSheet,
-        opdRecords: opdForSheet,
-        users: ensureUsersHashed(serverState.db.users || []).users,
-        settings: safeSettingsForSheet,
+    const pushStartedAt = new Date().toISOString();
+    const pushRes = await forwardToAppsScriptWithData(
+      {
+        action: 'syncFullDatabase',
+        db: {
+          ...serverState.db,
+          bills: billsForSheet,
+          opdRecords: opdForSheet,
+          medicalReports: medicalReportsForSheet,
+          users: ensureUsersHashed(serverState.db.users || []).users,
+          settings: safeSettingsForSheet,
+        },
       },
-    });
-    const result = await pullFromAppsScript(true, true);
-    if (!pushedFull && !result.ok) {
+      60000
+    );
+    if (!pushRes.ok) {
+      const errMsg =
+        pushRes.errorMessage ||
+        'Unable to push backup to Google Sheets. Check spreadsheet write permissions.';
+      lastSheetsSyncAt = new Date().toISOString();
+      lastSheetsSyncMessage = errMsg;
       return res.status(502).json({
         status: 'error',
-        message: result.message || 'Unable to push backup to Google Sheets.',
+        message: errMsg,
+        sheetsSyncHealth: getSheetsSyncHealth(),
       });
     }
+    // Prune already-pushed items from pendingSheetQueue so they are not replayed redundantly
+    if (Array.isArray(serverState.pendingSheetQueue) && serverState.pendingSheetQueue.length > 0) {
+      const coveredByFullSync = new Set([
+        'createVisit',
+        'updateVisit',
+        'addMeasurement',
+        'addHealthProfile',
+        'createStudent',
+        'updateStudent',
+        'syncStudentsBatch',
+        'bulkUpdateStudentSheet',
+        'upsertUser',
+        'upsertMedicine',
+        'upsertItem',
+        'addStockTransaction',
+        'upsertBill',
+        'upsertDoctorVisit',
+        'upsertDoctorVisitCase',
+        'upsertOpd',
+        'upsertMedicalCamp',
+        'upsertCampScreening',
+        'upsertAnnualCheckup',
+        'upsertMenstrualLog',
+        'upsertMedicalReport',
+        'updateSettings',
+      ]);
+      const beforeLen = serverState.pendingSheetQueue.length;
+      serverState.pendingSheetQueue = serverState.pendingSheetQueue.filter(
+        (item) =>
+          item.id === inFlightQueueItemId ||
+          !coveredByFullSync.has(item.action) ||
+          item.createdAt > pushStartedAt
+      );
+      if (serverState.pendingSheetQueue.length !== beforeLen) {
+        persistStateMetadataOnly();
+      }
+    }
+    const result = await pullFromAppsScript(false, true);
     const safeState = sanitizeStateForRole(serverState, 'admin', DEFAULT_APPS_SCRIPT_URL);
     return res.json({
       status: 'ok',
-      message: `Backup pushed to Google Sheets: ${serverState.db.students.length} students, ${serverState.db.visits.length} visits, and ${(serverState.db.users || []).length} staff accounts.`,
+      message: result.ok
+        ? `Backup pushed to Google Sheets: ${serverState.db.students.length} students, ${serverState.db.visits.length} visits, and ${(serverState.db.users || []).length} staff accounts.`
+        : `Backup pushed to Google Sheets. ${result.message}`,
       ...safeState,
+      sheetsSyncHealth: getSheetsSyncHealth(),
     });
   });
 
@@ -4300,16 +6809,30 @@ async function startServer() {
       return res.status(400).json({
         status: 'error',
         message:
-          'Invalid sheet requested. Allowed sheets: Students, Visits, Measurements, Health Profiles, Medicines, Items, Bills, Stock Ledger, Doctor Visits, External OPD, Medical Camps, Annual Checkups, Menstrual Log, or All.',
+          'Invalid sheet requested. Allowed sheets: Students, Visits, Measurements, Health Profiles, Medicines, Items, Bills, Stock Ledger, Doctor Visits, External OPD, Medical Camps, Annual Checkups, Medical Reports, Menstrual Log, or All.',
       });
     }
 
+    const rawMonth = req.body?.month != null ? String(req.body.month).trim() : '';
+    if (rawMonth && !isValidYearMonth(rawMonth)) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'Invalid month format. Expected YYYY-MM (for example, 2026-11).',
+      });
+    }
+    const validMonth = rawMonth || null;
+
     try {
-      const { buffer, filename } = await generateEncryptedExcelWorkbook(serverState.db, tab);
+      const { buffer, filename } = await generateEncryptedExcelWorkbook(serverState.db, tab, {
+        month: validMonth,
+      });
+      const periodNote = validMonth ? ` (${validMonth})` : '';
       recordSecurityEvent(
         'excel_exported',
         req.authUser!.username,
-        `Downloaded password-protected Excel sheet: ${tab}`,
+        tab === 'Menstrual Log'
+          ? `Downloaded password-protected Excel sheet: ${tab}${periodNote}`
+          : `Downloaded Excel sheet: ${tab}${periodNote}`,
         req.ip
       );
       res.setHeader(
@@ -4323,8 +6846,312 @@ async function startServer() {
       console.error('Excel export error:', err);
       return res.status(500).json({
         status: 'error',
-        message: 'Unable to generate password-protected Excel file right now.',
+        message: 'Unable to generate Excel file right now.',
       });
+    }
+  });
+
+  // 8. Download password-protected Menstrual Log PDF (Admin & Nurse ONLY — encrypted server-side)
+  app.post('/api/export/menstrual-pdf', requireAuth, async (req: AuthedRequest, res) => {
+    const role = req.authUser!.role;
+    if (role !== 'admin' && role !== 'nurse') {
+      recordSecurityEvent(
+        'rbac_blocked',
+        req.authUser!.username,
+        `Role "${role}" blocked from downloading private Menstrual Log PDF`,
+        req.ip
+      );
+      return res.status(403).json({
+        status: 'error',
+        message: 'Only School Nurse and Administrator accounts can download the Menstrual Log PDF.',
+      });
+    }
+
+    const rawMonth = req.body?.month != null ? String(req.body.month).trim() : '';
+    if (rawMonth && !isValidYearMonth(rawMonth)) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'Invalid month format. Expected YYYY-MM (for example, 2026-11).',
+      });
+    }
+    const validMonth = rawMonth || null;
+
+    try {
+      const { buffer, filename } = generateEncryptedMenstrualPdf(serverState.db, {
+        month: validMonth,
+      });
+      const periodNote = validMonth ? ` (${validMonth})` : '';
+      recordSecurityEvent(
+        'pdf_exported',
+        req.authUser!.username,
+        `Downloaded password-protected PDF register: Menstrual Log${periodNote}`,
+        req.ip
+      );
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      return res.send(buffer);
+    } catch (err) {
+      console.error('Menstrual PDF export error:', err);
+      return res.status(500).json({
+        status: 'error',
+        message: 'Unable to generate password-protected Menstrual Log PDF right now.',
+      });
+    }
+  });
+
+  // 9. Authenticated SSRF-safe proxy for archived Drive clinical images (Bills, OPD Slips & Medical Reports)
+  app.get('/api/drive-image/:fileId', requireAuth, async (req: AuthedRequest, res) => {
+    const role = req.authUser!.role;
+    if (role !== 'admin' && role !== 'nurse') {
+      return res.status(403).json({
+        status: 'error',
+        message: 'Only Nurse and Administrator accounts can access clinical attachments.',
+      });
+    }
+    const fileId = String(req.params.fileId || '').trim();
+    if (!/^[a-zA-Z0-9_-]{10,120}$/.test(fileId)) {
+      return res.status(400).json({ status: 'error', message: 'Invalid image file reference.' });
+    }
+
+    const extractDriveIdFromUrl = (rawUrl: string | undefined): string | null => {
+      if (!rawUrl) return null;
+      const trimmed = rawUrl.trim();
+      const qMatch = trimmed.match(/[?&]id=([a-zA-Z0-9_-]{10,120})/);
+      if (qMatch) return qMatch[1];
+      const pMatch = trimmed.match(/\/file\/d\/([a-zA-Z0-9_-]{10,120})/);
+      if (pMatch) return pMatch[1];
+      return null;
+    };
+
+    // Verify fileId belongs to a known Bill, OPD record, or Medical Report and capture any cached metadata
+    let matchedAttachment: OpdImageAttachment | null = null;
+    for (const r of serverState.db.medicalReports || []) {
+      const imgs = getMedicalReportImages(r);
+      const imgMatch = imgs.find(
+        (img) => img.drive_file_id === fileId || extractDriveIdFromUrl(img.image_url) === fileId
+      );
+      if (imgMatch) {
+        matchedAttachment = imgMatch;
+        break;
+      }
+      if (r.drive_file_id === fileId || extractDriveIdFromUrl(r.image_url) === fileId) {
+        matchedAttachment = {
+          drive_file_id: r.drive_file_id,
+          image_url: r.image_url,
+          image_data_url: r.image_data_url,
+        };
+        break;
+      }
+    }
+    if (!matchedAttachment) {
+      for (const o of serverState.db.opdRecords || []) {
+        const imgs = getOpdImages(o);
+        const imgMatch = imgs.find(
+          (img) => img.drive_file_id === fileId || extractDriveIdFromUrl(img.image_url) === fileId
+        );
+        if (imgMatch) {
+          matchedAttachment = imgMatch;
+          break;
+        }
+        if (o.drive_file_id === fileId || extractDriveIdFromUrl(o.image_url) === fileId) {
+          matchedAttachment = {
+            drive_file_id: o.drive_file_id,
+            image_url: o.image_url,
+            image_data_url: o.image_data_url,
+          };
+          break;
+        }
+      }
+    }
+    if (!matchedAttachment) {
+      const billMatch = (serverState.db.bills || []).find(
+        (b) => b.drive_file_id === fileId || extractDriveIdFromUrl(b.image_url) === fileId
+      );
+      if (billMatch) {
+        matchedAttachment = {
+          drive_file_id: billMatch.drive_file_id,
+          image_url: billMatch.image_url,
+          image_data_url: billMatch.image_data_url,
+        };
+      }
+    }
+
+    if (!matchedAttachment) {
+      return res.status(404).json({ status: 'error', message: 'Attachment not found.' });
+    }
+
+    const ALLOWED_ATTACHMENT_MIME_TYPES = new Set([
+      'image/jpeg',
+      'image/jpg',
+      'image/png',
+      'image/webp',
+      'image/gif',
+      'image/bmp',
+      'image/avif',
+      'application/pdf',
+      'application/msword',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    ]);
+
+    const sendAttachmentBytes = (
+      buf: Buffer,
+      mimeType: string,
+      remoteFileName?: string
+    ) => {
+      const lowerMime = mimeType.toLowerCase();
+      const ext = getAttachmentExtension({
+        mime_type: lowerMime,
+        file_name: remoteFileName || matchedAttachment?.file_name,
+        label: matchedAttachment?.label,
+      });
+      const rawName =
+        remoteFileName ||
+        matchedAttachment?.file_name ||
+        matchedAttachment?.label ||
+        `clinical_attachment.${ext}`;
+      const asciiSafe = rawName.replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 96) || `attachment.${ext}`;
+      const finalName = asciiSafe.toLowerCase().endsWith(`.${ext}`)
+        ? asciiSafe
+        : `${asciiSafe}.${ext}`;
+      const isWord =
+        lowerMime === 'application/msword' ||
+        lowerMime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+      const dispType = isWord ? 'attachment' : 'inline';
+
+      res.setHeader('Content-Type', lowerMime);
+      res.setHeader('Content-Disposition', `${dispType}; filename="${finalName}"`);
+      res.setHeader('Cache-Control', 'private, max-age=86400');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+      return res.send(buf);
+    };
+
+    const isAllowedDriveHost = (rawUrl: string): boolean => {
+      try {
+        const parsed = new URL(rawUrl);
+        if (parsed.protocol !== 'https:') return false;
+        const h = parsed.hostname.toLowerCase();
+        return (
+          h === 'drive.google.com' ||
+          h === 'docs.google.com' ||
+          h === 'drive.usercontent.google.com' ||
+          h.endsWith('.googleusercontent.com')
+        );
+      } catch {
+        return false;
+      }
+    };
+
+    const fetchDriveImage = async (startUrl: string): Promise<{ buf: Buffer; contentType: string } | null> => {
+      let currentUrl = startUrl;
+      for (let hop = 0; hop < 5; hop++) {
+        if (!isAllowedDriveHost(currentUrl)) return null;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 12000);
+        try {
+          const resp = await fetch(currentUrl, {
+            method: 'GET',
+            redirect: 'manual',
+            signal: controller.signal,
+          });
+          if (resp.status >= 300 && resp.status < 400) {
+            const loc = resp.headers.get('location');
+            if (!loc) return null;
+            const resolvedUrl = new URL(loc, currentUrl).toString();
+            if (!isAllowedDriveHost(resolvedUrl)) return null;
+            currentUrl = resolvedUrl;
+            continue;
+          }
+          if (!resp.ok) return null;
+          const mimeType = String(resp.headers.get('content-type') || '')
+            .split(';')[0]
+            .trim()
+            .toLowerCase();
+          if (!ALLOWED_ATTACHMENT_MIME_TYPES.has(mimeType)) return null;
+          const ab = await resp.arrayBuffer();
+          if (ab.byteLength === 0 || ab.byteLength > 8 * 1024 * 1024) return null;
+          return {
+            buf: Buffer.from(ab),
+            contentType: mimeType,
+          };
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      return null;
+    };
+
+    try {
+      const wantsRaw = req.query.raw === '1' || req.query.raw === 'true';
+      const knownMime = getAttachmentMimeType(matchedAttachment);
+      const isDocumentMime = Boolean(
+        knownMime &&
+          (knownMime === 'application/pdf' ||
+            knownMime === 'application/msword' ||
+            knownMime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')
+      );
+
+      // When viewing/downloading raw files or PDF/Word docs, skip Google Drive's image thumbnail endpoint
+      // so the actual PDF or Word file bytes are returned rather than a PNG preview thumbnail.
+      const candidateUrls =
+        wantsRaw || isDocumentMime
+          ? [`https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}`]
+          : [
+              `https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=w1600`,
+              `https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}`,
+            ];
+      for (const candidate of candidateUrls) {
+        const result = await fetchDriveImage(candidate);
+        if (result) {
+          return sendAttachmentBytes(result.buf, result.contentType);
+        }
+      }
+
+      // Workspace-safe fallback: read archived Drive image/PDF/Word file via authenticated Apps Script getDriveImage (Code.gs v3.7.0+)
+      if (serverState.appsScriptUrl.trim()) {
+        const scriptImg = await forwardToAppsScriptWithData(
+          { action: 'getDriveImage', file_id: fileId },
+          20000
+        );
+        if (
+          scriptImg.ok &&
+          scriptImg.data &&
+          typeof scriptImg.data.base64Data === 'string' &&
+          scriptImg.data.base64Data.length > 0
+        ) {
+          const mimeType = String(scriptImg.data.mimeType || 'image/jpeg')
+            .split(';')[0]
+            .trim()
+            .toLowerCase();
+          const remoteFileName =
+            typeof scriptImg.data.file_name === 'string' ? scriptImg.data.file_name.trim() : undefined;
+          if (ALLOWED_ATTACHMENT_MIME_TYPES.has(mimeType)) {
+            const buf = Buffer.from(scriptImg.data.base64Data, 'base64');
+            if (buf.byteLength > 0 && buf.byteLength <= 8 * 1024 * 1024) {
+              return sendAttachmentBytes(buf, mimeType, remoteFileName);
+            }
+          }
+        }
+      }
+
+      // Final resilient fallback: serve locally cached compressed image or PDF/Word data URL
+      const cachedDataUrl = matchedAttachment.image_data_url;
+      if (cachedDataUrl) {
+        const match = cachedDataUrl.match(CLINICAL_ATTACHMENT_DATA_URL_REGEX);
+        if (match) {
+          const mimeType = match[1].toLowerCase();
+          const buf = Buffer.from(match[2], 'base64');
+          if (ALLOWED_ATTACHMENT_MIME_TYPES.has(mimeType) && buf.byteLength > 0 && buf.byteLength <= 8 * 1024 * 1024) {
+            return sendAttachmentBytes(buf, mimeType);
+          }
+        }
+      }
+
+      return res.status(502).json({ status: 'error', message: 'Unable to load attachment from Google Drive.' });
+    } catch {
+      return res.status(502).json({ status: 'error', message: 'Unable to load attachment right now.' });
     }
   });
 
@@ -4357,7 +7184,10 @@ async function startServer() {
     }
   }, 45000);
 
-  // Never expose chat/workspace upload attachments or archives publicly
+  // Never expose encrypted local database directory or chat/workspace upload attachments publicly
+  app.use('/.sva-infirmary-data', (_req, res) => {
+    res.status(404).end();
+  });
   app.use('/assets/aistudio', (_req, res) => {
     res.status(404).end();
   });
@@ -4421,8 +7251,14 @@ export class ErrorOverlay extends HTMLElement {}
   } else {
     const distPath = path.join(__dirname, 'dist');
     app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+    app.get(/^\/assets\//, (_req, res) => {
+      res.status(404).type('text/plain').send('Asset not found');
+    });
+    app.get('*', (req, res) => {
+      if (/\.(js|mjs|css|map|png|jpg|jpeg|webp|svg|ico|woff2?|webmanifest|json)$/i.test(req.path)) {
+        return res.status(404).type('text/plain').send('Not found');
+      }
+      return res.sendFile(path.join(distPath, 'index.html'));
     });
   }
 

@@ -1,12 +1,14 @@
-import React, { useState, useMemo } from 'react';
-import { Printer, Search, ArrowRight, Pencil, Check, X, Plus } from 'lucide-react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
+import { Printer, Search, ArrowRight, Pencil, Check, X, Plus, ChevronLeft, ChevronRight, Calendar } from 'lucide-react';
 import {
   formatTimeFromDatetime,
   formatMedicineDisplay,
+  classifyVisitShift,
   resolveVisitShiftPeriod,
   formatShiftPeriodLabel,
   getDailyVisitLog,
   getAllClassSections,
+  formatStudentName,
   DEFAULT_INFIRMARY_SETTINGS,
   type DailyLogEntry,
   type StudentRecord,
@@ -18,6 +20,10 @@ import {
 import { getTodayLocalDateString } from '../utils/seedData';
 import { CustomSelect } from './CustomSelect';
 import { ModalDialog } from './ModalDialog';
+import { SmartAutocompleteInput } from './SmartAutocomplete';
+import { HighlightedText } from './HighlightedText';
+import { FormattedClinicalText } from './FormattedClinicalText';
+import { stripRichFormatting } from '../utils/richText';
 
 interface DailyLogViewProps {
   students: StudentRecord[];
@@ -27,6 +33,7 @@ interface DailyLogViewProps {
   onOpenPrintPreview: (date: string, entries: DailyLogEntry[]) => void;
   onOpenStudentProfile: (studentId: string) => void;
   onStartNewVisit: () => void;
+  onFollowUpVisit?: (entry: DailyLogEntry) => void;
   onPrintSingleVisit?: (entry: DailyLogEntry) => void;
   onUpdateVisit?: (
     visitId: string,
@@ -60,11 +67,181 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
   onOpenPrintPreview,
   onOpenStudentProfile,
   onStartNewVisit,
+  onFollowUpVisit,
   onPrintSingleVisit,
   onUpdateVisit,
 }) => {
-  const [selectedDate, setSelectedDate] = useState<string>(getTodayLocalDateString);
+  const todayDate = getTodayLocalDateString();
+  const [selectedDate, setSelectedDate] = useState<string>(todayDate);
   const [sectionFilter, setSectionFilter] = useState<string>('ALL');
+  const [calendarOpen, setCalendarOpen] = useState<boolean>(false);
+  const calendarPopoverRef = useRef<HTMLDivElement | null>(null);
+
+  const parseYmd = (ymd: string): Date => {
+    const parts = ymd.split('-').map(Number);
+    return parts.length === 3 && parts.every((n) => !Number.isNaN(n))
+      ? new Date(parts[0], parts[1] - 1, parts[2])
+      : new Date();
+  };
+
+  const toYmd = (d: Date): string => {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+
+  const yesterdayDate = useMemo(() => {
+    const base = parseYmd(todayDate);
+    base.setDate(base.getDate() - 1);
+    return toYmd(base);
+  }, [todayDate]);
+
+  const [calendarMonth, setCalendarMonth] = useState<{ year: number; month: number }>(() => {
+    const d = parseYmd(todayDate);
+    return { year: d.getFullYear(), month: d.getMonth() };
+  });
+
+  useEffect(() => {
+    const d = parseYmd(selectedDate);
+    setCalendarMonth({ year: d.getFullYear(), month: d.getMonth() });
+  }, [selectedDate]);
+
+  useEffect(() => {
+    if (!calendarOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (calendarPopoverRef.current && !calendarPopoverRef.current.contains(e.target as Node)) {
+        setCalendarOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCalendarOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [calendarOpen]);
+
+  const visitCountByDate = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const v of visits) {
+      const ymd = String(v.visit_datetime || '').slice(0, 10);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(ymd)) {
+        map.set(ymd, (map.get(ymd) || 0) + 1);
+      }
+    }
+    return map;
+  }, [visits]);
+
+  const latestActiveDateSummary = useMemo(() => {
+    let latestYmd = '';
+    for (const [ymd, count] of visitCountByDate.entries()) {
+      if (count > 0 && ymd > latestYmd) {
+        latestYmd = ymd;
+      }
+    }
+    if (!latestYmd) return null;
+    const count = visitCountByDate.get(latestYmd) || 0;
+    const d = parseYmd(latestYmd);
+    const label = d.toLocaleDateString('en-GB', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    });
+    return { date: latestYmd, count, label };
+  }, [visitCountByDate]);
+
+  const formattedSelectedDate = useMemo(() => {
+    const d = parseYmd(selectedDate);
+    const shortMonth = d.toLocaleDateString('en-GB', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    });
+    const weekdayShort = d.toLocaleDateString('en-GB', {
+      weekday: 'short',
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    });
+    if (selectedDate === todayDate) {
+      return {
+        mobile: `Today, ${d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' })}`,
+        desktop: `Today · ${shortMonth}`,
+        full: weekdayShort,
+      };
+    }
+    if (selectedDate === yesterdayDate) {
+      return {
+        mobile: `Yest, ${d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' })}`,
+        desktop: `Yesterday · ${shortMonth}`,
+        full: weekdayShort,
+      };
+    }
+    return {
+      mobile: shortMonth,
+      desktop: weekdayShort,
+      full: weekdayShort,
+    };
+  }, [selectedDate, todayDate, yesterdayDate]);
+
+  const calendarDays = useMemo(() => {
+    const { year, month } = calendarMonth;
+    const firstDayOfWeek = new Date(year, month, 1).getDay(); // 0 = Sun
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    const cells: Array<{ ymd: string | null; day: number | null }> = [];
+    for (let i = 0; i < firstDayOfWeek; i++) {
+      cells.push({ ymd: null, day: null });
+    }
+    for (let day = 1; day <= daysInMonth; day++) {
+      const m = String(month + 1).padStart(2, '0');
+      const d = String(day).padStart(2, '0');
+      cells.push({ ymd: `${year}-${m}-${d}`, day });
+    }
+    return cells;
+  }, [calendarMonth]);
+
+  const stepCalendarMonth = (deltaMonths: number) => {
+    setCalendarMonth((prev) => {
+      const next = new Date(prev.year, prev.month + deltaMonths, 1);
+      return { year: next.getFullYear(), month: next.getMonth() };
+    });
+  };
+
+  const stepSelectedDate = (deltaDays: number) => {
+    const base = parseYmd(selectedDate);
+    base.setDate(base.getDate() + deltaDays);
+    setSelectedDate(toYmd(base));
+  };
+
+  // Keyboard date stepping with [ and ] when not typing in an input
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const isEditable = Boolean(
+        target &&
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.tagName === 'SELECT' ||
+            target.isContentEditable)
+      );
+      if (isEditable) return;
+      if (e.key === '[') {
+        e.preventDefault();
+        stepSelectedDate(-1);
+      } else if (e.key === ']') {
+        e.preventDefault();
+        stepSelectedDate(1);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [selectedDate]);
+
   const [shiftFilter, setShiftFilter] = useState<'ALL' | VisitShiftPeriod>('ALL');
   const [query, setQuery] = useState<string>('');
   const [editingEntry, setEditingEntry] = useState<DailyLogEntry | null>(null);
@@ -81,6 +258,7 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
   const [editNotes, setEditNotes] = useState('');
   const [editRecordedBy, setEditRecordedBy] = useState('');
   const [editSaving, setEditSaving] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
 
   const entries = useMemo(
     () => getDailyVisitLog(visits, students, selectedDate),
@@ -95,6 +273,7 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
   const openEditVisitModal = (entry: DailyLogEntry) => {
     const v = entry.visit;
     setEditingEntry(entry);
+    setEditError(null);
     setEditDatetime(v.visit_datetime.slice(0, 16));
     setEditShiftPeriod(resolveVisitShiftPeriod(v, settings));
     setEditReason(v.reason || '');
@@ -109,16 +288,21 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
     setEditRecordedBy(v.recorded_by || '');
   };
 
-  const handleSaveEditVisit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingEntry || !onUpdateVisit) return;
-    if (!editReason.trim() || !editAction.trim()) return;
+  const submitEditVisit = async () => {
+    if (!editingEntry || !onUpdateVisit || editSaving) return;
+    if (!stripRichFormatting(editReason).trim() || !stripRichFormatting(editAction).trim()) {
+      setEditError('Please enter both Reason for Visit and Care Provided before saving.');
+      return;
+    }
+    setEditError(null);
     setEditSaving(true);
     try {
+      const nextDatetime = editDatetime || editingEntry.visit.visit_datetime;
+      const autoShift = classifyVisitShift(nextDatetime, settings);
       await onUpdateVisit(editingEntry.visit.visit_id, {
-        visit_datetime: editDatetime || editingEntry.visit.visit_datetime,
+        visit_datetime: nextDatetime,
         shift_period: editShiftPeriod,
-        shift_overridden: true,
+        shift_overridden: editShiftPeriod !== autoShift,
         reason: editReason.trim(),
         action_taken: editAction.trim(),
         observations: editObservations.trim(),
@@ -131,9 +315,20 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
         recorded_by: editRecordedBy.trim() || editingEntry.visit.recorded_by,
       });
       setEditingEntry(null);
+    } catch (err) {
+      setEditError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Unable to save visit changes right now. Please try again.'
+      );
     } finally {
       setEditSaving(false);
     }
+  };
+
+  const handleSaveEditVisit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitEditVisit();
   };
 
   const shiftCounts = entries.reduce(
@@ -158,9 +353,11 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
       student.full_name.toLowerCase().includes(q) ||
       student.roll_number.toLowerCase().includes(q) ||
       student.section.toLowerCase().includes(q) ||
-      visit.reason.toLowerCase().includes(q) ||
-      visit.action_taken.toLowerCase().includes(q) ||
-      visit.medicine_name.toLowerCase().includes(q)
+      stripRichFormatting(visit.reason).toLowerCase().includes(q) ||
+      stripRichFormatting(visit.action_taken).toLowerCase().includes(q) ||
+      stripRichFormatting(visit.medicine_name).toLowerCase().includes(q) ||
+      stripRichFormatting(visit.observations || '').toLowerCase().includes(q) ||
+      stripRichFormatting(visit.notes || '').toLowerCase().includes(q)
     );
   });
 
@@ -169,136 +366,421 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
   ).length;
 
   return (
-    <div className="max-w-4xl mx-auto space-y-5 sm:space-y-6">
+    <div className="max-w-6xl mx-auto space-y-4">
       {/* Header & Date Selector */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
-        <div>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex flex-col gap-0.5 min-w-0">
           <h1 className="text-xl sm:text-2xl font-semibold text-zinc-950 font-display tracking-tight">
             Daily Visit Log
           </h1>
-          <p className="text-xs text-zinc-500 mt-1">
-            <span data-testid="daily-log-count" className="font-semibold text-zinc-800 tabular-nums">
+          <p className="text-xs text-zinc-500 tabular-nums">
+            <span data-testid="daily-log-count" className="font-semibold text-zinc-800">
               {filteredEntries.length} {filteredEntries.length === 1 ? 'visit' : 'visits'}
             </span>{' '}
-            on <span className="font-mono text-zinc-700">{selectedDate}</span> ·{' '}
-            <span className="tabular-nums">{medicineGivenCount} with medicine</span>
+            on <span className="font-medium text-zinc-700">{formattedSelectedDate.full}</span> ·{' '}
+            <span>{medicineGivenCount} with medicine</span>
           </p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          <input
-            id="daily-log-date"
-            type="date"
-            aria-label="Filter visits by date"
-            value={selectedDate}
-            onChange={(e) => setSelectedDate(e.target.value)}
-            className="flex-1 sm:flex-initial h-9 px-3 text-xs font-mono bg-white border border-zinc-200/90 rounded-xl focus:outline-none focus:border-zinc-900"
-          />
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 sm:gap-2 shrink-0">
+          <div ref={calendarPopoverRef} className="relative shrink-0">
+            <div className="inline-flex items-center bg-white border border-zinc-200/90 rounded-xl shadow-2xs overflow-hidden">
+              <button
+                type="button"
+                onClick={() => stepSelectedDate(-1)}
+                aria-label="Previous day"
+                title="Previous day"
+                className="h-8 w-8 flex items-center justify-center text-zinc-500 hover:text-zinc-950 hover:bg-zinc-50 active:bg-zinc-100 border-r border-zinc-200/80 transition-colors duration-75 shrink-0 cursor-pointer"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+
+              <button
+                id="daily-log-date"
+                type="button"
+                onClick={() => setCalendarOpen((prev) => !prev)}
+                aria-label="Filter visits by date"
+                aria-expanded={calendarOpen}
+                className="h-8 px-2.5 sm:px-3 flex items-center justify-center gap-1.5 text-xs font-semibold tabular-nums text-zinc-900 hover:bg-zinc-50 active:bg-zinc-100 transition-colors duration-75 whitespace-nowrap cursor-pointer"
+              >
+                <Calendar className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                <span className="sm:hidden">{formattedSelectedDate.mobile}</span>
+                <span className="hidden sm:inline">{formattedSelectedDate.desktop}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => stepSelectedDate(1)}
+                disabled={selectedDate >= todayDate}
+                aria-label="Next day"
+                title={selectedDate >= todayDate ? 'Already on today' : 'Next day'}
+                className="h-8 w-8 flex items-center justify-center text-zinc-500 hover:text-zinc-950 hover:bg-zinc-50 active:bg-zinc-100 disabled:opacity-35 disabled:pointer-events-none border-l border-zinc-200/80 transition-colors duration-75 shrink-0 cursor-pointer"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+
+            {calendarOpen && (
+              <div
+                role="dialog"
+                aria-label="Select visit log date"
+                className="absolute left-0 sm:left-auto sm:right-0 mt-1.5 w-72 bg-white border border-zinc-200/90 rounded-2xl shadow-xl p-3 z-50"
+              >
+                {/* Quick Shortcuts */}
+                <div className="flex items-center gap-1.5 pb-2.5 mb-2.5 border-b border-zinc-100">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedDate(todayDate);
+                      setCalendarOpen(false);
+                    }}
+                    className={`flex-1 h-7 px-2.5 text-[11px] font-semibold rounded-lg border transition-colors cursor-pointer ${
+                      selectedDate === todayDate
+                        ? 'bg-zinc-900 text-white border-zinc-900'
+                        : 'bg-zinc-50 text-zinc-700 border-zinc-200/80 hover:bg-zinc-100'
+                    }`}
+                  >
+                    Today
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedDate(yesterdayDate);
+                      setCalendarOpen(false);
+                    }}
+                    className={`flex-1 h-7 px-2.5 text-[11px] font-semibold rounded-lg border transition-colors cursor-pointer ${
+                      selectedDate === yesterdayDate
+                        ? 'bg-zinc-900 text-white border-zinc-900'
+                        : 'bg-zinc-50 text-zinc-700 border-zinc-200/80 hover:bg-zinc-100'
+                    }`}
+                  >
+                    Yesterday
+                  </button>
+                </div>
+
+                {/* Month Navigation */}
+                <div className="flex items-center justify-between mb-2">
+                  <button
+                    type="button"
+                    onClick={() => stepCalendarMonth(-1)}
+                    aria-label="Previous month"
+                    className="h-7 w-7 flex items-center justify-center rounded-lg text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition-colors cursor-pointer"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <span className="text-xs font-semibold text-zinc-900">
+                    {new Date(calendarMonth.year, calendarMonth.month, 1).toLocaleDateString('en-GB', {
+                      month: 'long',
+                      year: 'numeric',
+                    })}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => stepCalendarMonth(1)}
+                    aria-label="Next month"
+                    className="h-7 w-7 flex items-center justify-center rounded-lg text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition-colors cursor-pointer"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {/* Weekday Headers */}
+                <div className="grid grid-cols-7 gap-0.5 text-center mb-1">
+                  {['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'].map((wd) => (
+                    <div key={wd} className="text-[10px] font-semibold text-zinc-400 py-1">
+                      {wd}
+                    </div>
+                  ))}
+                </div>
+
+                {/* Calendar Day Grid */}
+                <div className="grid grid-cols-7 gap-0.5">
+                  {calendarDays.map((cell, idx) => {
+                    if (!cell.ymd || !cell.day) {
+                      return <div key={`empty-${idx}`} className="h-8" />;
+                    }
+                    const isSelected = cell.ymd === selectedDate;
+                    const isToday = cell.ymd === todayDate;
+                    const count = visitCountByDate.get(cell.ymd) || 0;
+                    return (
+                      <button
+                        key={cell.ymd}
+                        type="button"
+                        onClick={() => {
+                          setSelectedDate(cell.ymd!);
+                          setCalendarOpen(false);
+                        }}
+                        title={
+                          count > 0
+                            ? `${cell.ymd}: ${count} ${count === 1 ? 'visit' : 'visits'}`
+                            : cell.ymd
+                        }
+                        className={`relative h-8 rounded-lg text-xs tabular-nums flex flex-col items-center justify-center transition-colors cursor-pointer ${
+                          isSelected
+                            ? 'bg-zinc-900 text-white font-semibold'
+                            : isToday
+                              ? 'bg-zinc-100 text-zinc-950 font-semibold hover:bg-zinc-200/70'
+                              : count > 0
+                                ? 'text-zinc-900 font-medium hover:bg-zinc-100'
+                                : 'text-zinc-500 hover:bg-zinc-50'
+                        }`}
+                      >
+                        <span className="leading-none">{cell.day}</span>
+                        {count > 0 && (
+                          <span
+                            className={`w-1 h-1 rounded-full mt-0.5 ${
+                              isSelected ? 'bg-emerald-300' : 'bg-emerald-600'
+                            }`}
+                          />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Legend */}
+                <div className="mt-2.5 pt-2 border-t border-zinc-100 flex items-center justify-between text-[11px] text-zinc-500">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-600" />
+                    Days with visits
+                  </span>
+                  <span className="font-medium text-zinc-700 tabular-nums">
+                    {(() => {
+                      const monthPrefix = `${calendarMonth.year}-${String(calendarMonth.month + 1).padStart(2, '0')}-`;
+                      let monthTotal = 0;
+                      visitCountByDate.forEach((c, d) => {
+                        if (d.startsWith(monthPrefix)) monthTotal += c;
+                      });
+                      const selCount = visitCountByDate.get(selectedDate) || 0;
+                      return selCount > 0
+                        ? `${selCount} today · ${monthTotal} in month`
+                        : `${monthTotal} in month`;
+                    })()}
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {selectedDate !== todayDate && (
+            <button
+              type="button"
+              onClick={() => setSelectedDate(todayDate)}
+              className="h-8 px-2.5 text-xs font-medium text-zinc-600 hover:text-zinc-950 bg-white border border-zinc-200/90 rounded-xl hover:bg-zinc-50 transition-colors duration-75 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Today
+            </button>
+          )}
 
           <button
             type="button"
             onClick={onStartNewVisit}
-            className="h-9 px-3 text-xs font-medium text-zinc-700 bg-white border border-zinc-200/90 rounded-xl hover:bg-zinc-50 transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            className="h-8 px-2.5 sm:px-3 text-xs font-medium text-zinc-700 bg-white border border-zinc-200/90 rounded-xl hover:bg-zinc-50 transition-colors duration-75 flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Record Visit</span>
+            <span className="hidden sm:inline">Log Visit</span>
             <span className="sm:hidden">Visit</span>
           </button>
 
           <button
             type="button"
             onClick={() => onOpenPrintPreview(selectedDate, filteredEntries)}
-            className="h-9 px-3.5 text-xs font-semibold text-white bg-zinc-900 rounded-xl hover:bg-zinc-800 transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            className="h-8 px-3 text-xs font-semibold text-white bg-zinc-900 rounded-xl hover:bg-zinc-800 transition-colors duration-75 flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Printer className="w-3.5 h-3.5" />
-            <span>Print Log</span>
+            <span className="hidden sm:inline">Print Log</span>
+            <span className="sm:hidden">Print</span>
           </button>
         </div>
       </div>
 
-      {/* Filter Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-        <div className="relative flex-1">
-          <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-2.5 pointer-events-none" />
-          <input
-            type="text"
-            aria-label="Search within daily log"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Filter by student, symptom, or medicine..."
-            className={`w-full h-9 pl-9 ${query ? 'pr-9' : 'pr-3'} text-xs bg-white border border-zinc-200/90 rounded-xl focus:outline-none focus:border-zinc-900`}
-          />
-          {query && (
-            <button
-              type="button"
-              onClick={() => setQuery('')}
-              aria-label="Clear log filter"
-              className="absolute right-2.5 top-2.5 p-0.5 text-zinc-400 hover:text-zinc-700"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          )}
-        </div>
-
-        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
-          <div
-            role="group"
-            aria-label="Filter visits by shift"
-            className="grid grid-cols-3 sm:inline-flex items-center gap-1 p-1 bg-zinc-200/60 rounded-xl w-full sm:w-auto shrink-0"
-          >
-            {(
-              [
-                { key: 'ALL', mobileLabel: `All (${entries.length})`, label: `All (${entries.length})` },
-                { key: 'school_hours', mobileLabel: `School (${shiftCounts.school_hours})`, label: `School Hours (${shiftCounts.school_hours})` },
-                { key: 'night', mobileLabel: `Night (${shiftCounts.night})`, label: `Night (${shiftCounts.night})` },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.key}
-                type="button"
-                onClick={() => setShiftFilter(opt.key)}
-                className={`px-2.5 py-1.5 sm:py-1 text-xs font-medium rounded-lg transition-colors whitespace-nowrap text-center cursor-pointer ${
-                  shiftFilter === opt.key
-                    ? 'bg-white text-zinc-950 shadow-2xs font-semibold'
-                    : 'text-zinc-600 hover:text-zinc-900'
-                }`}
-              >
-                <span className="sm:hidden">{opt.mobileLabel}</span>
-                <span className="hidden sm:inline">{opt.label}</span>
-              </button>
-            ))}
+      {/* Single-Elevation 4-Metric Shift Summary Ribbon */}
+      <div
+        data-testid="daily-log-summary-ribbon"
+        className="grid grid-cols-2 lg:grid-cols-4 bg-white border border-zinc-200/80 rounded-2xl divide-y sm:divide-y-0 sm:divide-x divide-zinc-100 overflow-hidden"
+      >
+        <button
+          type="button"
+          onClick={() => setShiftFilter('ALL')}
+          className={`px-4 py-3 text-left transition-colors flex items-center justify-between gap-2 cursor-pointer ${
+            shiftFilter === 'ALL' ? 'bg-zinc-50/90' : 'hover:bg-zinc-50/70'
+          }`}
+        >
+          <div className="min-w-0">
+            <div className="text-xs font-medium text-zinc-500 truncate">Total Visits</div>
+            <div className="text-[11px] text-zinc-400 truncate mt-0.5">{formattedSelectedDate.mobile}</div>
           </div>
+          <span className="text-xl font-semibold text-zinc-950 font-display tabular-nums shrink-0">
+            {entries.length}
+          </span>
+        </button>
 
-          <CustomSelect
-            ariaLabel="Filter by section"
-            size="sm"
-            value={sectionFilter}
-            onChange={setSectionFilter}
-            options={[
-              { value: 'ALL', label: 'All Classes' },
-              ...availableSections.map((sec) => ({
-                value: sec,
-                label: sec,
-              })),
-            ]}
-            className="w-full sm:w-44 shrink-0"
-          />
+        <button
+          type="button"
+          onClick={() => setShiftFilter('school_hours')}
+          className={`px-4 py-3 text-left transition-colors flex items-center justify-between gap-2 cursor-pointer ${
+            shiftFilter === 'school_hours' ? 'bg-teal-50/60' : 'hover:bg-zinc-50/70'
+          }`}
+        >
+          <div className="min-w-0">
+            <div className="text-xs font-medium text-zinc-500 truncate">School Hours</div>
+            <div className="text-[11px] text-zinc-400 truncate mt-0.5">Daytime infirmary</div>
+          </div>
+          <span className="text-xl font-semibold text-teal-800 font-display tabular-nums shrink-0">
+            {shiftCounts.school_hours}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setShiftFilter('night')}
+          className={`px-4 py-3 text-left transition-colors flex items-center justify-between gap-2 cursor-pointer ${
+            shiftFilter === 'night' ? 'bg-indigo-50/60' : 'hover:bg-zinc-50/70'
+          }`}
+        >
+          <div className="min-w-0">
+            <div className="text-xs font-medium text-zinc-500 truncate">Night / Hostel</div>
+            <div className="text-[11px] text-zinc-400 truncate mt-0.5">After-hours care</div>
+          </div>
+          <span className="text-xl font-semibold text-zinc-950 font-display tabular-nums shrink-0">
+            {shiftCounts.night}
+          </span>
+        </button>
+
+        <div className="px-4 py-3 flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-xs font-medium text-zinc-500 truncate">Medicines Given</div>
+            <div className="text-[11px] text-zinc-400 truncate mt-0.5">In current view</div>
+          </div>
+          <span className="text-xl font-semibold text-zinc-950 font-display tabular-nums shrink-0">
+            {medicineGivenCount}
+          </span>
         </div>
       </div>
 
-      {/* Chronological Visit List */}
+      {/* Unified Single-Surface Daily Log Card */}
       <div className="bg-white border border-zinc-200/80 rounded-2xl overflow-hidden">
+        {/* Integrated Toolbar Strip: Search + Shift Tabs + Class Filter */}
+        <div className="px-3.5 py-2.5 border-b border-zinc-200/80 bg-zinc-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="relative flex-1">
+            <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              aria-label="Search within daily log"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search student, symptom, or medicine..."
+              className={`w-full h-8 pl-8.5 ${query ? 'pr-8' : 'pr-3'} text-xs bg-white border border-zinc-200/90 rounded-lg focus:outline-none focus:border-zinc-900 transition-colors`}
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                aria-label="Clear log filter"
+                className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-zinc-400 hover:text-zinc-700 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 shrink-0">
+            <div
+              role="group"
+              aria-label="Filter visits by shift"
+              className="grid grid-cols-3 sm:inline-flex items-center gap-0.5 p-0.5 bg-zinc-200/70 rounded-lg w-full sm:w-auto shrink-0"
+            >
+              {(
+                [
+                  { key: 'ALL', mobileLabel: `All (${entries.length})`, label: `All (${entries.length})` },
+                  { key: 'school_hours', mobileLabel: `School (${shiftCounts.school_hours})`, label: `School (${shiftCounts.school_hours})` },
+                  { key: 'night', mobileLabel: `Night (${shiftCounts.night})`, label: `Night (${shiftCounts.night})` },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => setShiftFilter(opt.key)}
+                  className={`h-7 px-2.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap text-center cursor-pointer tabular-nums ${
+                    shiftFilter === opt.key
+                      ? 'bg-white text-zinc-950 shadow-2xs font-semibold'
+                      : 'text-zinc-600 hover:text-zinc-900'
+                  }`}
+                >
+                  <span className="sm:hidden">{opt.mobileLabel}</span>
+                  <span className="hidden sm:inline">{opt.label}</span>
+                </button>
+              ))}
+            </div>
+
+            <CustomSelect
+              ariaLabel="Filter by section"
+              size="xs"
+              value={sectionFilter}
+              onChange={setSectionFilter}
+              options={[
+                { value: 'ALL', label: 'All Classes' },
+                ...availableSections.map((sec) => ({
+                  value: sec,
+                  label: sec,
+                })),
+              ]}
+              className="w-full sm:w-40 shrink-0"
+            />
+          </div>
+        </div>
+
+        {/* Chronological Visit List */}
         {filteredEntries.length === 0 ? (
           <div
             data-testid="daily-log-empty"
-            className="py-16 px-4 text-center max-w-sm mx-auto"
+            className="py-14 px-4 text-center max-w-md mx-auto space-y-3"
           >
-            <p className="text-sm font-semibold text-zinc-900 font-display">
-              No visits recorded on {selectedDate}
-            </p>
-            <p className="text-xs text-zinc-500 mt-1">
-              Choose another date above or clear active filters to view visits.
-            </p>
+            <div>
+              <p className="text-sm font-semibold text-zinc-900 font-display">
+                {entries.length > 0
+                  ? `No visits match your filter on ${selectedDate}`
+                  : `No visits logged on ${selectedDate}`}
+              </p>
+              <p className="text-xs text-zinc-500 mt-1">
+                {entries.length > 0
+                  ? `${entries.length} ${entries.length === 1 ? 'visit is' : 'visits are'} hidden by the current search, shift, or class filter.`
+                  : 'Pick another date above or jump to the latest active day.'}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              {(query.trim() !== '' || sectionFilter !== 'ALL' || shiftFilter !== 'ALL') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuery('');
+                    setSectionFilter('ALL');
+                    setShiftFilter('ALL');
+                  }}
+                  className="h-8 px-3 text-xs font-semibold text-zinc-800 bg-zinc-100 hover:bg-zinc-200/80 rounded-xl transition-colors cursor-pointer"
+                >
+                  Clear filters
+                </button>
+              )}
+
+              {entries.length === 0 &&
+                latestActiveDateSummary &&
+                latestActiveDateSummary.date !== selectedDate && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedDate(latestActiveDateSummary.date)}
+                    className="h-8 px-3.5 text-xs font-semibold text-zinc-900 bg-zinc-100 hover:bg-zinc-200/80 border border-zinc-200/90 rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer tabular-nums"
+                  >
+                    <span>
+                      Latest active day ({latestActiveDateSummary.label} ·{' '}
+                      {latestActiveDateSummary.count}{' '}
+                      {latestActiveDateSummary.count === 1 ? 'visit' : 'visits'})
+                    </span>
+                    <ArrowRight className="w-3.5 h-3.5 text-zinc-600" />
+                  </button>
+                )}
+            </div>
           </div>
         ) : (
           <div className="divide-y divide-zinc-100">
@@ -307,10 +789,10 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
               return (
                 <div
                   key={visit.visit_id}
-                  className="px-4 sm:px-5 py-4 flex flex-col sm:flex-row sm:items-start justify-between gap-3 hover:bg-zinc-50/70 transition-colors"
+                  className="density-row group px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-start justify-between gap-3 hover:bg-zinc-50/70 transition-colors"
                 >
-                  <div className="flex items-start gap-3.5 min-w-0 flex-1">
-                    <span className="w-7 h-7 rounded-lg bg-zinc-100 text-zinc-500 font-mono text-xs flex items-center justify-center shrink-0 mt-0.5">
+                  <div className="flex items-start gap-3 min-w-0 flex-1">
+                    <span className="w-6 h-6 rounded-md bg-zinc-100 text-zinc-500 tabular-nums text-xs font-medium flex items-center justify-center shrink-0 mt-0.5">
                       {idx + 1}
                     </span>
 
@@ -319,52 +801,67 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
                         <button
                           type="button"
                           onClick={() => onOpenStudentProfile(student.student_id)}
-                          className="text-sm font-medium text-zinc-950 hover:text-teal-700 text-left transition-colors cursor-pointer"
+                          className="text-sm font-medium text-zinc-950 hover:text-teal-700 text-left transition-colors duration-75 cursor-pointer"
                         >
-                          {student.full_name}
+                          <HighlightedText
+                            text={formatStudentName(student.full_name) || student.full_name}
+                            query={query}
+                          />
                         </button>
-                        <span className="text-xs text-zinc-400">
-                          {student.section} · Roll {student.roll_number}
+                        <span className="text-xs text-zinc-400 tabular-nums">
+                          {student.section} · #{student.roll_number}
                         </span>
-                        <span className="font-mono text-[11px] text-zinc-400">
+                        <span className="tabular-nums text-xs text-zinc-400">
                           · {formatTimeFromDatetime(visit.visit_datetime)}
                         </span>
-                        <span className="text-[11px] font-medium text-zinc-500">
+                        <span className="text-xs font-medium text-zinc-500">
                           · {formatShiftPeriodLabel(resolveVisitShiftPeriod(visit, settings), true)}
                         </span>
                       </div>
 
-                      <p className="text-xs font-medium text-zinc-900 pt-0.5">
-                        {visit.reason}
+                      <p className="text-xs font-medium text-zinc-900">
+                        <FormattedClinicalText text={visit.reason} query={query} />
                       </p>
 
                       {visit.observations && (
                         <p className="text-xs text-zinc-500">
-                          Observations: {visit.observations}
+                          Observations: <FormattedClinicalText text={visit.observations} query={query} />
                         </p>
                       )}
 
                       <p className="text-xs text-zinc-600 leading-relaxed">
-                        {visit.action_taken} ·{' '}
+                        <FormattedClinicalText text={visit.action_taken} query={query} /> ·{' '}
                         <span className="font-medium text-zinc-800">
-                          {formatMedicineDisplay(visit)}
+                          <FormattedClinicalText text={formatMedicineDisplay(visit)} query={query} />
                         </span>
                       </p>
 
                       {visit.notes && (
-                        <p className="text-[11px] text-zinc-400 italic">
-                          Note: {visit.notes}
+                        <p className="text-xs text-zinc-400 italic">
+                          Note: <FormattedClinicalText text={visit.notes} query={query} />
                         </p>
                       )}
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0 pl-10 sm:pl-0">
+                  <div className="flex items-center gap-1.5 shrink-0 pl-9 sm:pl-0">
+                    {onFollowUpVisit && (
+                      <button
+                        type="button"
+                        data-testid="daily-log-followup-btn"
+                        onClick={() => onFollowUpVisit(entry)}
+                        title="Log a follow-up visit for this student pre-filled with this complaint"
+                        className="h-7 px-2.5 text-xs font-medium text-teal-800 hover:text-teal-950 bg-teal-50/80 border border-teal-200/90 hover:bg-teal-100/80 rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                        Follow-Up
+                      </button>
+                    )}
                     {isAdmin && onUpdateVisit && (
                       <button
                         type="button"
                         onClick={() => openEditVisitModal(entry)}
-                        className="h-8 px-2.5 text-xs font-medium text-zinc-600 hover:text-zinc-900 bg-white border border-zinc-200/80 hover:bg-zinc-50 rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer"
+                        className="h-7 px-2.5 text-xs font-medium text-zinc-600 hover:text-zinc-900 bg-white border border-zinc-200/80 hover:bg-zinc-50 rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer"
                       >
                         <Pencil className="w-3 h-3" />
                         Edit
@@ -374,20 +871,12 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
                       <button
                         type="button"
                         onClick={() => onPrintSingleVisit(entry)}
-                        className="h-8 px-2.5 text-xs font-medium text-zinc-600 hover:text-zinc-900 border border-zinc-200/80 bg-white hover:bg-zinc-50 rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer"
+                        className="h-7 px-2.5 text-xs font-medium text-zinc-600 hover:text-zinc-900 border border-zinc-200/80 bg-white hover:bg-zinc-50 rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer"
                       >
                         <Printer className="w-3 h-3" />
                         Slip
                       </button>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => onOpenStudentProfile(student.student_id)}
-                      className="h-8 px-2.5 text-xs font-medium text-zinc-600 hover:text-zinc-950 bg-zinc-100/80 hover:bg-zinc-200/70 rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer"
-                    >
-                      Profile
-                      <ArrowRight className="w-3 h-3" />
-                    </button>
                   </div>
                 </div>
               );
@@ -404,7 +893,7 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
         titleId="edit-visit-modal-title"
         subtitle={
           editingEntry
-            ? `${editingEntry.student.full_name} · ${editingEntry.student.section} (Roll ${editingEntry.student.roll_number})`
+            ? `${formatStudentName(editingEntry.student.full_name) || editingEntry.student.full_name} · ${editingEntry.student.section} (Roll ${editingEntry.student.roll_number})`
             : undefined
         }
         maxWidthClass="max-w-lg"
@@ -432,8 +921,22 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
         <form
           id="daily-log-edit-visit-form"
           onSubmit={handleSaveEditVisit}
+          onKeyDown={(e) => {
+            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !editSaving) {
+              e.preventDefault();
+              void submitEditVisit();
+            }
+          }}
           className="space-y-4"
         >
+          {editError && (
+            <div
+              role="alert"
+              className="px-3.5 py-2.5 rounded-xl bg-rose-50 border border-rose-200/80 text-xs font-medium text-rose-800"
+            >
+              {editError}
+            </div>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label htmlFor="edit-visit-datetime" className="block text-xs font-medium text-zinc-700 mb-1.5">
@@ -444,18 +947,19 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
                 type="datetime-local"
                 value={editDatetime}
                 onChange={(e) => setEditDatetime(e.target.value)}
-                className="w-full h-10 px-3 text-xs font-mono bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900"
+                className="w-full h-10 px-3 text-xs tabular-nums bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900"
               />
             </div>
             <div>
               <label htmlFor="edit-visit-recorded-by" className="block text-xs font-medium text-zinc-700 mb-1.5">
                 Recorded By
               </label>
-              <input
+              <SmartAutocompleteInput
                 id="edit-visit-recorded-by"
-                type="text"
+                domain="staff"
+                enableRichFormatting
                 value={editRecordedBy}
-                onChange={(e) => setEditRecordedBy(e.target.value)}
+                onValueChange={setEditRecordedBy}
                 className="w-full h-10 px-3 text-xs bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900"
               />
             </div>
@@ -492,11 +996,12 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
             <label htmlFor="edit-visit-reason" className="block text-xs font-medium text-zinc-700 mb-1.5">
               Reason for Visit *
             </label>
-            <input
+            <SmartAutocompleteInput
               id="edit-visit-reason"
-              type="text"
+              domain="reason"
+              enableRichFormatting
               value={editReason}
-              onChange={(e) => setEditReason(e.target.value)}
+              onValueChange={setEditReason}
               className="w-full h-10 px-3 text-xs bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900"
             />
           </div>
@@ -505,11 +1010,12 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
             <label htmlFor="edit-visit-action" className="block text-xs font-medium text-zinc-700 mb-1.5">
               Care Provided *
             </label>
-            <input
+            <SmartAutocompleteInput
               id="edit-visit-action"
-              type="text"
+              domain="action"
+              enableRichFormatting
               value={editAction}
-              onChange={(e) => setEditAction(e.target.value)}
+              onValueChange={setEditAction}
               className="w-full h-10 px-3 text-xs bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900"
             />
           </div>
@@ -518,11 +1024,12 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
             <label htmlFor="edit-visit-observations" className="block text-xs font-medium text-zinc-700 mb-1.5">
               Observations
             </label>
-            <input
+            <SmartAutocompleteInput
               id="edit-visit-observations"
-              type="text"
+              domain="observation"
+              enableRichFormatting
               value={editObservations}
-              onChange={(e) => setEditObservations(e.target.value)}
+              onValueChange={setEditObservations}
               className="w-full h-10 px-3 text-xs bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900"
             />
           </div>
@@ -552,11 +1059,12 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
                 <label htmlFor="edit-visit-med-name" className="block text-xs font-medium text-zinc-700 mb-1.5">
                   Medicine Name
                 </label>
-                <input
+                <SmartAutocompleteInput
                   id="edit-visit-med-name"
-                  type="text"
+                  domain="medicine"
+                  enableRichFormatting
                   value={editMedName}
-                  onChange={(e) => setEditMedName(e.target.value)}
+                  onValueChange={setEditMedName}
                   className="w-full h-10 px-3 text-xs bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900"
                 />
               </div>
@@ -581,23 +1089,37 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
                 <label htmlFor="edit-visit-unit" className="block text-xs font-medium text-zinc-700 mb-1.5">
                   Unit
                 </label>
-                <input
+                <CustomSelect
                   id="edit-visit-unit"
-                  type="text"
+                  ariaLabel="Dosage unit"
                   value={editDosageUnit}
-                  onChange={(e) => setEditDosageUnit(e.target.value)}
-                  className="w-full h-10 px-3 text-xs bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900"
+                  onChange={(val) => setEditDosageUnit(val)}
+                  placeholder="Unit"
+                  options={Array.from(
+                    new Set([
+                      ...(editDosageUnit ? [editDosageUnit] : []),
+                      'ml',
+                      'mg',
+                      'g',
+                      'tablet',
+                      'sachet',
+                      'drops',
+                      'application',
+                    ])
+                  ).map((u) => ({ value: u, label: u }))}
+                  className="w-full h-10 text-xs bg-zinc-50/70 border-zinc-200/90 rounded-xl"
                 />
               </div>
               <div>
                 <label htmlFor="edit-visit-route" className="block text-xs font-medium text-zinc-700 mb-1.5">
                   Route
                 </label>
-                <input
+                <SmartAutocompleteInput
                   id="edit-visit-route"
-                  type="text"
+                  domain="route"
+                  enableRichFormatting
                   value={editRoute}
-                  onChange={(e) => setEditRoute(e.target.value)}
+                  onValueChange={setEditRoute}
                   className="w-full h-10 px-3 text-xs bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900"
                 />
               </div>
@@ -608,11 +1130,12 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
             <label htmlFor="edit-visit-notes" className="block text-xs font-medium text-zinc-700 mb-1.5">
               Notes
             </label>
-            <input
+            <SmartAutocompleteInput
               id="edit-visit-notes"
-              type="text"
+              domain="notes"
+              enableRichFormatting
               value={editNotes}
-              onChange={(e) => setEditNotes(e.target.value)}
+              onValueChange={setEditNotes}
               className="w-full h-10 px-3 text-xs bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900"
             />
           </div>

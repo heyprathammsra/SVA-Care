@@ -17,6 +17,8 @@ import {
   normalizeTimeOnlyString,
   extractDatePart,
   formatTimeFromDatetime,
+  normalizeVisitPresets,
+  DEFAULT_CLINICAL_VISIT_PRESETS,
   type StudentRecord,
   type VisitRecord,
   type MeasurementRecord,
@@ -912,12 +914,14 @@ test('isMutationAllowedForRole strictly enforces server-side RBAC boundaries', a
   assert.equal(isMutationAllowedForRole('dispatchStudent', 'warden'), true);
   assert.equal(isMutationAllowedForRole('updateDispatchStatus', 'warden'), true);
   assert.equal(isMutationAllowedForRole('recordVisit', 'warden'), false);
+  assert.equal(isMutationAllowedForRole('bulkUpdateStudentSheet', 'warden'), false);
   assert.equal(isMutationAllowedForRole('upsertUser', 'warden'), false);
   assert.equal(isMutationAllowedForRole('deleteClass', 'warden'), false);
 
   // Nurse can record clinical data, but cannot edit staff, classes, or wipe roster
   assert.equal(isMutationAllowedForRole('recordVisit', 'nurse'), true);
   assert.equal(isMutationAllowedForRole('addMeasurement', 'nurse'), true);
+  assert.equal(isMutationAllowedForRole('bulkUpdateStudentSheet', 'nurse'), true);
   assert.equal(isMutationAllowedForRole('bulkImportStudents', 'nurse', { replaceAll: false }), true);
   assert.equal(isMutationAllowedForRole('bulkImportStudents', 'nurse', { replaceAll: true }), false);
   assert.equal(isMutationAllowedForRole('upsertUser', 'nurse'), false);
@@ -925,6 +929,7 @@ test('isMutationAllowedForRole strictly enforces server-side RBAC boundaries', a
   assert.equal(isMutationAllowedForRole('updateStudent', 'nurse'), false);
 
   // Admin can perform all valid actions, but unknown actions are still denied
+  assert.equal(isMutationAllowedForRole('bulkUpdateStudentSheet', 'admin'), true);
   assert.equal(isMutationAllowedForRole('upsertUser', 'admin'), true);
   assert.equal(isMutationAllowedForRole('deleteUser', 'admin'), true);
   assert.equal(isMutationAllowedForRole('bulkImportStudents', 'admin', { replaceAll: true }), true);
@@ -1202,21 +1207,11 @@ test('generateEncryptedExcelWorkbook produces AES password-protected formatted w
 
   const { buffer, filename } = await generateEncryptedExcelWorkbook(testDb, 'All');
   assert.ok(filename.endsWith('.xlsx'));
-  assert.equal(officeCrypto.isEncrypted(buffer), true);
+  assert.equal(officeCrypto.isEncrypted(buffer), false);
 
-  // Wrong password must fail
-  let wrongFailed = false;
-  try {
-    await officeCrypto.decrypt(buffer, { password: 'WrongPassword123' });
-  } catch {
-    wrongFailed = true;
-  }
-  assert.equal(wrongFailed, true);
-
-  // Correct password decrypts cleanly to all 4 neatly formatted sheets (never Users)
-  const decrypted = await officeCrypto.decrypt(buffer, { password: getExcelExportPassword() });
+  // Standard All workbook opens directly without a password and excludes Users & Menstrual Log
   const wb = new ExcelJS.Workbook();
-  await wb.xlsx.load(decrypted as unknown as Parameters<typeof wb.xlsx.load>[0]);
+  await wb.xlsx.load(buffer as unknown as Parameters<typeof wb.xlsx.load>[0]);
   const sheetNames = wb.worksheets.map((ws) => ws.name);
   assert.deepEqual(sheetNames, [
     'Students',
@@ -1231,6 +1226,7 @@ test('generateEncryptedExcelWorkbook produces AES password-protected formatted w
     'External OPD',
     'Medical Camps',
     'Annual Checkups',
+    'Medical Reports',
   ]);
   assert.ok(!sheetNames.includes('Users'));
   assert.ok(!sheetNames.includes('Menstrual Log'));
@@ -1789,7 +1785,7 @@ test('Phase 2 Google Apps Script template and encrypted Excel exporter include a
   for (const tab of ['Doctor Visits', 'External OPD', 'Medical Camps'] as const) {
     const out = await generateEncryptedExcelWorkbook(dbForExcel, tab);
     assert.ok(out.buffer.length > 500);
-    assert.ok(officeCrypto.isEncrypted(out.buffer));
+    assert.equal(officeCrypto.isEncrypted(out.buffer), false);
   }
 });
 
@@ -2170,12 +2166,11 @@ test('Phase 3 Excel export includes Annual Checkups in All but strictly excludes
     ],
   };
 
-  // 1. Default 'All' workbook MUST contain Annual Checkups and MUST NOT contain Menstrual Log
+  // 1. Default 'All' workbook MUST NOT be password-protected, MUST contain Annual Checkups, and MUST NOT contain Menstrual Log
   const allOut = await generateEncryptedExcelWorkbook(dbForExcel, 'All');
-  assert.ok(officeCrypto.isEncrypted(allOut.buffer));
-  const decAll = await officeCrypto.decrypt(allOut.buffer, { password: getExcelExportPassword() });
+  assert.equal(officeCrypto.isEncrypted(allOut.buffer), false);
   const wbAll = new ExcelJS.Workbook();
-  await wbAll.xlsx.load(decAll as unknown as ArrayBuffer);
+  await wbAll.xlsx.load(allOut.buffer as unknown as ArrayBuffer);
   const allSheetNames = wbAll.worksheets.map((ws) => ws.name);
   assert.ok(allSheetNames.includes('Annual Checkups'));
   assert.equal(allSheetNames.includes('Menstrual Log'), false);
@@ -2186,9 +2181,16 @@ test('Phase 3 Excel export includes Annual Checkups in All but strictly excludes
   const serializedChk = JSON.stringify(chkSheet.getSheetValues());
   assert.ok(serializedChk.includes("'=HYPERLINK"));
 
-  // 2. Standalone opt-in 'Menstrual Log' workbook MUST contain Menstrual Log only
+  // 2. Standalone opt-in 'Menstrual Log' workbook MUST remain AES-256 password-protected and contain Menstrual Log only
   const mnsOut = await generateEncryptedExcelWorkbook(dbForExcel, 'Menstrual Log');
-  assert.ok(officeCrypto.isEncrypted(mnsOut.buffer));
+  assert.equal(officeCrypto.isEncrypted(mnsOut.buffer), true);
+  let wrongFailed = false;
+  try {
+    await officeCrypto.decrypt(mnsOut.buffer, { password: 'WrongPassword123' });
+  } catch {
+    wrongFailed = true;
+  }
+  assert.equal(wrongFailed, true);
   const decMns = await officeCrypto.decrypt(mnsOut.buffer, { password: getExcelExportPassword() });
   const wbMns = new ExcelJS.Workbook();
   await wbMns.xlsx.load(decMns as unknown as ArrayBuffer);
@@ -2589,11 +2591,10 @@ test('generateEncryptedExcelWorkbook supports Stock Ledger tab with password pro
 
   const { buffer, filename } = await generateEncryptedExcelWorkbook(testDb, 'Stock Ledger');
   assert.ok(filename.includes('Stock_Ledger') && filename.endsWith('.xlsx'));
-  assert.equal(officeCrypto.isEncrypted(buffer), true);
+  assert.equal(officeCrypto.isEncrypted(buffer), false);
 
-  const decrypted = await officeCrypto.decrypt(buffer, { password: getExcelExportPassword() });
   const wb = new ExcelJS.Workbook();
-  await wb.xlsx.load(decrypted as unknown as Parameters<typeof wb.xlsx.load>[0]);
+  await wb.xlsx.load(buffer as unknown as Parameters<typeof wb.xlsx.load>[0]);
   assert.deepEqual(
     wb.worksheets.map((ws) => ws.name),
     ['Stock Ledger']
@@ -2784,7 +2785,6 @@ test('PDF export generates valid .pdf documents for reports, stock/bills, all pr
     'Medical Camps',
     'Annual Checkups',
     'Health Insights',
-    'Menstrual Log',
     'All',
   ] as const) {
     const res = buildSheetPdfDoc(tab, fullDb, { todayIso: '2026-11-25' });
@@ -2794,13 +2794,1427 @@ test('PDF export generates valid .pdf documents for reports, stock/bills, all pr
     const pagesDump = JSON.stringify(
       (res.doc.internal as unknown as { pages: unknown[] }).pages
     );
-    if (tab === 'All') {
-      assert.ok(!pagesDump.includes('SECRET_MENSTRUAL_NOTE_ONLY'));
-      assert.ok(!pagesDump.includes('Menstrual Health Register'));
-    }
-    if (tab === 'Menstrual Log') {
-      assert.ok(pagesDump.includes('SECRET_MENSTRUAL_NOTE_ONLY'));
-    }
+    assert.ok(!pagesDump.includes('SECRET_MENSTRUAL_NOTE_ONLY'));
+    assert.ok(!pagesDump.includes('Menstrual Health Register'));
   }
+
+  // Server-side password-protected Menstrual Log PDF
+  const { generateEncryptedMenstrualPdf } = await import('../../serverPdf.ts');
+  const encryptedPdf = generateEncryptedMenstrualPdf(fullDb, { todayIso: '2026-11-25' });
+  assert.equal(encryptedPdf.filename, 'SVA_Menstrual_Log_2026-11-25.pdf');
+  const rawPdfLatin1 = encryptedPdf.buffer.toString('latin1');
+  assert.equal(rawPdfLatin1.slice(0, 5), '%PDF-');
+  assert.ok(rawPdfLatin1.includes('/Encrypt'), 'Menstrual Log PDF must include PDF /Encrypt dictionary');
+  assert.ok(
+    !rawPdfLatin1.includes('SECRET_MENSTRUAL_NOTE_ONLY'),
+    'Encrypted Menstrual Log PDF must not leak plaintext clinical notes'
+  );
+  assert.ok(
+    !rawPdfLatin1.includes('Riya Deshmukh'),
+    'Encrypted Menstrual Log PDF must not leak plaintext student names'
+  );
+
+  // Empty menstrualLogs list should still produce a valid encrypted PDF cleanly
+  const emptyPdf = generateEncryptedMenstrualPdf(
+    { ...fullDb, menstrualLogs: [] },
+    { todayIso: '2026-11-25' }
+  );
+  assert.equal(emptyPdf.buffer.toString('latin1').slice(0, 5), '%PDF-');
+  assert.ok(emptyPdf.buffer.toString('latin1').includes('/Encrypt'));
 });
+
+test('classifyAppsScriptError detects localized Japanese/English permission errors, lock timeouts, and duplicates', async () => {
+  const { classifyAppsScriptError } = await import('./nurseLogic.ts');
+
+  const jpPerm = classifyAppsScriptError(
+    'リクエストされたドキュメントにアクセスする権限がありません。'
+  );
+  assert.equal(jpPerm.kind, 'permission');
+  assert.match(jpPerm.friendlyMessage, /write permission denied/i);
+
+  const enPerm = classifyAppsScriptError(
+    'You do not have permission to access the requested document.'
+  );
+  assert.equal(enPerm.kind, 'permission');
+
+  const jpLock = classifyAppsScriptError(
+    'ロックのタイムアウト: 別のプロセスがロックを保持している時間が長すぎました。'
+  );
+  assert.equal(jpLock.kind, 'lock_timeout');
+
+  const dup = classifyAppsScriptError('Duplicate visit_id ignored');
+  assert.equal(dup.kind, 'duplicate');
+
+  const unsup = classifyAppsScriptError('Unsupported action: syncFullDatabase');
+  assert.equal(unsup.kind, 'unsupported');
+});
+
+test('normalizeSheetSyncPayload never lets stale remote Google Sheet medicines or items overwrite newer local stock edits', () => {
+  const currentDb: NurseDatabase = {
+    students: sampleStudents,
+    visits: [],
+    measurements: [],
+    healthProfiles: [],
+    medicines: [
+      {
+        medicine_id: 'MED-2026-0002',
+        name: 'Tab.sinarest',
+        category: 'Tablet',
+        form_strength: 'Tablet',
+        batch_number: 'B01',
+        unit: 'tablets',
+        current_stock: 131.5,
+        min_stock_alert: 20,
+        expiry_date: '2027-06-30',
+        updated_at: '2026-11-26T16:35:52.476Z',
+      },
+    ],
+    items: [
+      {
+        item_id: 'ITM-2026-0005',
+        name: 'Band-Aid Strips',
+        category: 'First Aid',
+        unit: 'strips',
+        current_stock: 42,
+        min_stock_alert: 10,
+        updated_at: '2026-11-26T15:10:00.000Z',
+      },
+    ],
+    stockTransactions: [],
+  };
+
+  const synced = normalizeSheetSyncPayload(
+    {
+      medicines: [
+        {
+          medicine_id: 'MED-2026-0002',
+          name: 'Tab.sinarest',
+          category: 'Tablet',
+          form_strength: 'Tablet',
+          batch_number: 'B01',
+          unit: 'tablets',
+          current_stock: 142.5,
+          min_stock_alert: 20,
+          expiry_date: '2027-06-30',
+          updated_at: '2026-11-25T10:24:40.949Z',
+        },
+      ],
+      items: [
+        {
+          item_id: 'ITM-2026-0005',
+          name: 'Band-Aid Strips',
+          category: 'First Aid',
+          unit: 'strips',
+          current_stock: 50,
+          min_stock_alert: 10,
+          updated_at: '2026-11-24T09:00:00.000Z',
+        },
+      ],
+    },
+    currentDb,
+    '2026-11-26T17:00:00.000Z'
+  );
+
+  const med = synced.medicines?.find((m) => m.medicine_id === 'MED-2026-0002');
+  const item = synced.items?.find((i) => i.item_id === 'ITM-2026-0005');
+  assert.equal(med?.current_stock, 131.5);
+  assert.equal(med?.updated_at, '2026-11-26T16:35:52.476Z');
+  assert.equal(item?.current_stock, 42);
+  assert.equal(item?.updated_at, '2026-11-26T15:10:00.000Z');
+});
+
+test('normalizeSheetSyncPayload automatically self-heals reverted medicine/item stock from newer stockTransactions', () => {
+  const currentDb: NurseDatabase = {
+    students: sampleStudents,
+    visits: [],
+    measurements: [],
+    healthProfiles: [],
+    medicines: [
+      {
+        medicine_id: 'MED-2026-0002',
+        name: 'Tab.sinarest',
+        category: 'Tablet',
+        form_strength: 'Tablet',
+        batch_number: 'B01',
+        expiry_date: '2027-06-30',
+        unit: 'tablets',
+        // Reverted by an earlier stale Google Sheet pull
+        current_stock: 142.5,
+        min_stock_alert: 20,
+        updated_at: '2026-11-25T10:24:40.949Z',
+      },
+    ],
+    items: [],
+    stockTransactions: [
+      {
+        txn_id: 'TXN-2026-0090',
+        target_type: 'medicine',
+        target_id: 'MED-2026-0002',
+        target_name: 'Tab.sinarest',
+        change_qty: -0.5,
+        balance_after: 131.5,
+        reason: 'visit',
+        reference_id: 'VIS-2026-0157',
+        recorded_by: 'Kanchan',
+        created_at: '2026-11-26T16:35:52.476Z',
+      },
+    ],
+  };
+
+  const healed = normalizeSheetSyncPayload({}, currentDb, '2026-11-26T17:05:00.000Z');
+  const med = healed.medicines?.find((m) => m.medicine_id === 'MED-2026-0002');
+  assert.equal(med?.current_stock, 131.5);
+  assert.equal(med?.updated_at, '2026-11-26T16:35:52.476Z');
+});
+
+test('GOOGLE_APPS_SCRIPT_CODE is syntactically valid JS, uses duplicate-proof upsertRowById, batches Medicines/Items, and saves gr_number', async () => {
+  const { GOOGLE_APPS_SCRIPT_CODE } = await import('./appsScriptTemplate.ts');
+  assert.doesNotThrow(() => new Function(GOOGLE_APPS_SCRIPT_CODE));
+  assert.match(GOOGLE_APPS_SCRIPT_CODE, /upsertRowById\('Visits', 'visit_id', v\)/);
+  assert.match(GOOGLE_APPS_SCRIPT_CODE, /upsertRowById\('Stock Transactions', 'txn_id', txn\)/);
+  assert.match(GOOGLE_APPS_SCRIPT_CODE, /batchUpsertRowsById\('Medicines', 'medicine_id', db\.medicines\)/);
+  assert.match(GOOGLE_APPS_SCRIPT_CODE, /batchUpsertRowsById\('Items', 'item_id', db\.items\)/);
+  assert.match(GOOGLE_APPS_SCRIPT_CODE, /setIfExists\('gr_number'/);
+  assert.match(GOOGLE_APPS_SCRIPT_CODE, /Last Updated: November 29, 2026 \(2026-11-29\)/);
+  assert.match(GOOGLE_APPS_SCRIPT_CODE, /Update Log \(2026-11-27/);
+  assert.match(GOOGLE_APPS_SCRIPT_CODE, /function ensureStudentColumnsInSheet\(\)/);
+  assert.match(GOOGLE_APPS_SCRIPT_CODE, /action === 'bulkUpdateStudentSheet'/);
+  assert.match(GOOGLE_APPS_SCRIPT_CODE, /batchUpsertRowsById\('Students', 'student_id', db\.students\)/);
+  assert.match(GOOGLE_APPS_SCRIPT_CODE, /batchUpsertRowsById\('Measurements', 'measurement_id', db\.measurements\)/);
+  assert.match(GOOGLE_APPS_SCRIPT_CODE, /batchUpsertRowsById\('Health Profiles', 'health_record_id', db\.healthProfiles\)/);
+});
+
+test('Monthly export helpers filter dated registers by YYYY-MM while keeping snapshots, and stamp monthly Excel & PDF outputs', async () => {
+  const {
+    isValidYearMonth,
+    formatYearMonthLabel,
+    shiftYearMonth,
+    getAvailableMonths,
+    filterDatabaseByMonth,
+  } = await import('./nurseLogic.ts');
+  const { generateEncryptedExcelWorkbook, getExcelExportPassword } = await import(
+    '../../serverExcel.ts'
+  );
+  const { generateEncryptedMenstrualPdf } = await import('../../serverPdf.ts');
+  const { buildSheetPdfDoc } = await import('./pdfExport.ts');
+  const ExcelJS = (await import('exceljs')).default;
+  const officeCryptoMod = await import('officecrypto-tool');
+  const officeCrypto = (officeCryptoMod.default || officeCryptoMod) as unknown as {
+    isEncrypted: (buf: Buffer) => boolean;
+    decrypt: (buf: Buffer, opts: { password: string }) => Promise<Buffer>;
+  };
+
+  assert.equal(isValidYearMonth('2026-11'), true);
+  assert.equal(isValidYearMonth('2026-01'), true);
+  assert.equal(isValidYearMonth('2026-13'), false);
+  assert.equal(isValidYearMonth('2026-00'), false);
+  assert.equal(isValidYearMonth('bad-month'), false);
+  assert.equal(formatYearMonthLabel('2026-11'), 'November 2026');
+  assert.equal(formatYearMonthLabel('2026-11', true), 'Nov 2026');
+  assert.equal(shiftYearMonth('2026-01', -1), '2025-12');
+  assert.equal(shiftYearMonth('2026-12', 1), '2027-01');
+
+  const multiMonthDb: NurseDatabase = {
+    students: sampleStudents,
+    visits: [
+      {
+        visit_id: 'VIS-OCT-1',
+        student_id: 'STU-2026-0001',
+        visit_datetime: '2026-10-14T09:15',
+        reason: 'October Headache',
+        observations: '',
+        action_taken: 'Rest',
+        medicine_status: 'none',
+        medicine_name: 'None (No medicine given)',
+        dosage: '',
+        dosage_unit: '',
+        route: '',
+        administration_time: '',
+        notes: '',
+        recorded_by: 'Nurse',
+        created_at: '2026-10-14T09:15:00Z',
+      },
+      {
+        visit_id: 'VIS-NOV-1',
+        student_id: 'STU-2026-0002',
+        visit_datetime: '2026-11-18T11:20',
+        reason: 'November Fever',
+        observations: 'Mild temperature',
+        action_taken: 'Cold compress',
+        medicine_status: 'given',
+        medicine_name: 'Paracetamol',
+        dosage: '1',
+        dosage_unit: 'tablet',
+        route: 'Oral',
+        administration_time: '11:20 AM',
+        notes: '',
+        recorded_by: 'Nurse',
+        created_at: '2026-11-18T11:20:00Z',
+      },
+    ],
+    measurements: [
+      {
+        measurement_id: 'MSR-OCT-1',
+        student_id: 'STU-2026-0001',
+        measurement_date: '2026-10-05',
+        height_cm: 145,
+        weight_kg: 38,
+        notes: '',
+        updated_at: '2026-10-05T10:00:00Z',
+      },
+      {
+        measurement_id: 'MSR-NOV-1',
+        student_id: 'STU-2026-0002',
+        measurement_date: '2026-11-10',
+        height_cm: 152,
+        weight_kg: 44,
+        notes: '',
+        updated_at: '2026-11-10T10:00:00Z',
+      },
+    ],
+    healthProfiles: [],
+    medicines: [
+      {
+        medicine_id: 'MED-SNAP-1',
+        name: 'Paracetamol 500mg',
+        category: 'Fever & Pain',
+        form_strength: '500mg Tablet',
+        batch_number: 'B-2026-01',
+        expiry_date: '2027-12-31',
+        unit: 'tablets',
+        current_stock: 40,
+        min_stock_alert: 10,
+        updated_at: '2026-11-01T10:00:00Z',
+      },
+    ],
+    items: [
+      {
+        item_id: 'ITM-SNAP-1',
+        name: 'Cotton Roll',
+        category: 'First Aid',
+        unit: 'rolls',
+        current_stock: 12,
+        min_stock_alert: 4,
+        updated_at: '2026-11-01T10:00:00Z',
+      },
+    ],
+    bills: [
+      {
+        bill_id: 'BILL-OCT-1',
+        bill_date: '2026-10-12',
+        vendor_name: 'Oct Pharmacy',
+        bill_number: 'OCT-01',
+        category: 'Medicines',
+        total_amount: 400,
+        created_at: '2026-10-12T10:00:00Z',
+      },
+      {
+        bill_id: 'BILL-NOV-1',
+        bill_date: '2026-11-22',
+        vendor_name: 'Nov Pharmacy',
+        bill_number: 'NOV-01',
+        category: 'Medicines',
+        total_amount: 650,
+        created_at: '2026-11-22T10:00:00Z',
+      },
+    ],
+    menstrualLogs: [
+      {
+        menstrual_id: 'MNS-OCT-1',
+        student_id: 'STU-2026-0002',
+        cycle_start_date: '2026-10-09',
+        pads_issued: 2,
+        private_notes: 'OCT_SECRET',
+        created_at: '2026-10-09T10:00:00Z',
+      },
+      {
+        menstrual_id: 'MNS-NOV-1',
+        student_id: 'STU-2026-0002',
+        cycle_start_date: '2026-11-19',
+        pads_issued: 3,
+        private_notes: 'NOV_SECRET',
+        created_at: '2026-11-19T10:00:00Z',
+      },
+    ],
+  };
+
+  const months = getAvailableMonths(multiMonthDb, new Date(2026, 10, 27));
+  assert.ok(months.includes('2026-11'));
+  assert.ok(months.includes('2026-10'));
+
+  const novDb = filterDatabaseByMonth(multiMonthDb, '2026-11');
+  assert.equal(novDb.students.length, sampleStudents.length);
+  assert.equal(novDb.medicines?.length, 1);
+  assert.equal(novDb.items?.length, 1);
+  assert.equal(novDb.visits.length, 1);
+  assert.equal(novDb.visits[0].visit_id, 'VIS-NOV-1');
+  assert.equal(novDb.measurements.length, 1);
+  assert.equal(novDb.measurements[0].measurement_id, 'MSR-NOV-1');
+  assert.equal(novDb.bills?.length, 1);
+  assert.equal(novDb.bills?.[0].bill_id, 'BILL-NOV-1');
+  assert.equal(novDb.menstrualLogs?.length, 1);
+  assert.equal(novDb.menstrualLogs?.[0].menstrual_id, 'MNS-NOV-1');
+
+  // Monthly Excel: Visits (unencrypted)
+  const novVisitsExcel = await generateEncryptedExcelWorkbook(multiMonthDb, 'Visits', {
+    month: '2026-11',
+  });
+  assert.equal(novVisitsExcel.filename, 'SVA_Visits_2026-11.xlsx');
+  assert.equal(officeCrypto.isEncrypted(novVisitsExcel.buffer), false);
+  const wbNov = new ExcelJS.Workbook();
+  await wbNov.xlsx.load(novVisitsExcel.buffer as unknown as ArrayBuffer);
+  const visitsSheet = wbNov.getWorksheet('Visits');
+  assert.ok(visitsSheet);
+  const visitsSerialized = JSON.stringify(visitsSheet.getSheetValues());
+  assert.ok(visitsSerialized.includes('Period: November 2026'));
+  assert.ok(visitsSerialized.includes('November Fever'));
+  assert.equal(visitsSerialized.includes('October Headache'), false);
+
+  // Monthly Excel: All (unencrypted, excludes Menstrual Log)
+  const novAllExcel = await generateEncryptedExcelWorkbook(multiMonthDb, 'All', {
+    month: '2026-11',
+  });
+  assert.equal(novAllExcel.filename, 'SVA_Infirmary_All_Sheets_2026-11.xlsx');
+  assert.equal(officeCrypto.isEncrypted(novAllExcel.buffer), false);
+
+  // Monthly Excel: Menstrual Log (AES-256 encrypted, only Nov row)
+  const novMnsExcel = await generateEncryptedExcelWorkbook(multiMonthDb, 'Menstrual Log', {
+    month: '2026-11',
+  });
+  assert.equal(novMnsExcel.filename, 'SVA_Menstrual_Log_2026-11.xlsx');
+  assert.equal(officeCrypto.isEncrypted(novMnsExcel.buffer), true);
+  const decNovMns = await officeCrypto.decrypt(novMnsExcel.buffer, {
+    password: getExcelExportPassword(),
+  });
+  const wbNovMns = new ExcelJS.Workbook();
+  await wbNovMns.xlsx.load(decNovMns as unknown as ArrayBuffer);
+  const mnsVals = JSON.stringify(wbNovMns.getWorksheet('Menstrual Log')?.getSheetValues());
+  assert.ok(mnsVals.includes('NOV_SECRET'));
+  assert.equal(mnsVals.includes('OCT_SECRET'), false);
+
+  // Monthly Menstrual Log PDF (encrypted)
+  const novMnsPdf = generateEncryptedMenstrualPdf(multiMonthDb, { month: '2026-11' });
+  assert.equal(novMnsPdf.filename, 'SVA_Menstrual_Log_2026-11.pdf');
+  const novMnsPdfStr = novMnsPdf.buffer.toString('latin1');
+  assert.equal(novMnsPdfStr.slice(0, 5), '%PDF-');
+  assert.ok(novMnsPdfStr.includes('/Encrypt'));
+
+  // Monthly standard PDFs: Visits & Health Insights
+  const novVisitsPdf = buildSheetPdfDoc('Visits', multiMonthDb, { month: '2026-11' });
+  assert.equal(novVisitsPdf.filename, 'SVA_Visits_2026-11.pdf');
+  const novInsightsPdf = buildSheetPdfDoc('Health Insights', multiMonthDb, { month: '2026-11' });
+  assert.equal(novInsightsPdf.filename, 'SVA_Health_Insights_2026-11.pdf');
+});
+
+test('Student Medical Reports support multi-image parsing, backward-compatible Sheets merge, RBAC redaction, exports, and valid Code.gs actions', async () => {
+  const {
+    getMedicalReportImages,
+    filterDatabaseByMonth,
+  } = await import('./nurseLogic.ts');
+  const { GOOGLE_APPS_SCRIPT_CODE } = await import('./appsScriptTemplate.ts');
+  const { sanitizeDbForRole, isMutationAllowedForRole } = await import('../../serverAuth.ts');
+  const { generateEncryptedExcelWorkbook } = await import('../../serverExcel.ts');
+  const { buildSheetPdfDoc } = await import('./pdfExport.ts');
+  const ExcelJS = (await import('exceljs')).default;
+
+  // 1. Multi-image extraction (array + newline-separated fallback from Google Sheets)
+  const fromNewlines = getMedicalReportImages({
+    drive_file_id: 'DRIVE_ID_AAA111222\nDRIVE_ID_BBB333444',
+    image_url:
+      'https://drive.google.com/uc?export=view&id=DRIVE_ID_AAA111222\nhttps://drive.google.com/uc?export=view&id=DRIVE_ID_BBB333444',
+  });
+  assert.equal(fromNewlines.length, 2);
+  assert.equal(fromNewlines[0].drive_file_id, 'DRIVE_ID_AAA111222');
+  assert.equal(fromNewlines[1].drive_file_id, 'DRIVE_ID_BBB333444');
+
+  // 2. Backward-compatible sync when Code.gs has not been updated yet (payload omits medicalReports)
+  const localDb: NurseDatabase = {
+    students: sampleStudents,
+    visits: [],
+    measurements: [],
+    healthProfiles: [],
+    medicalReports: [
+      {
+        report_id: 'RPT-2026-0001',
+        student_id: 'STU-2026-0001',
+        student_name: 'Ajinkya Balu Gurav',
+        section: '6 Sparkle',
+        roll_number: '01',
+        report_date: '2026-11-20',
+        report_title: 'CBC & Hemoglobin Report',
+        category: 'Lab Test',
+        hospital_or_lab: 'City Diagnostics',
+        doctor_name: 'Mehta',
+        image_data_url: 'data:image/jpeg;base64,AAAA',
+        images: [{ image_data_url: 'data:image/jpeg;base64,AAAA', label: 'Page 1' }],
+        recorded_by: 'School Nurse',
+        created_at: '2026-11-20T10:00:00Z',
+      },
+    ],
+  };
+
+  const mergedBeforeCodeGsUpdate = normalizeSheetSyncPayload(
+    { students: sampleStudents, visits: [], measurements: [], healthProfiles: [] },
+    localDb
+  );
+  assert.equal(mergedBeforeCodeGsUpdate.medicalReports?.length, 1);
+  assert.equal(mergedBeforeCodeGsUpdate.medicalReports?.[0].report_id, 'RPT-2026-0001');
+
+  // 3. Remote pull after Code.gs update preserves local image_data_url fallback while merging Drive links
+  const mergedWithRemoteDrive = normalizeSheetSyncPayload(
+    {
+      students: sampleStudents,
+      visits: [],
+      measurements: [],
+      healthProfiles: [],
+      medicalReports: [
+        {
+          report_id: 'RPT-2026-0001',
+          student_id: 'STU-2026-0001',
+          report_date: '2026-11-20',
+          report_title: 'CBC & Hemoglobin Report',
+          category: 'Lab Test',
+          drive_file_id: '1AbCdEfGhIjKlMnOpQrStUvWxYz',
+          image_url: 'https://drive.google.com/uc?export=view&id=1AbCdEfGhIjKlMnOpQrStUvWxYz',
+        },
+      ],
+    },
+    localDb
+  );
+  assert.equal(mergedWithRemoteDrive.medicalReports?.length, 1);
+  const mergedImgs = getMedicalReportImages(mergedWithRemoteDrive.medicalReports?.[0]);
+  assert.equal(mergedImgs[0].drive_file_id, '1AbCdEfGhIjKlMnOpQrStUvWxYz');
+  assert.equal(mergedImgs[0].image_data_url, 'data:image/jpeg;base64,AAAA');
+
+  // 4. Monthly filtering
+  const filteredOct = filterDatabaseByMonth(mergedWithRemoteDrive, '2026-10');
+  assert.equal(filteredOct.medicalReports?.length, 0);
+  const filteredNov = filterDatabaseByMonth(mergedWithRemoteDrive, '2026-11');
+  assert.equal(filteredNov.medicalReports?.length, 1);
+
+  // 5. RBAC enforcement: Nurse & Admin allowed, Warden strictly blocked & redacted
+  assert.equal(isMutationAllowedForRole('createMedicalReport', 'nurse'), true);
+  assert.equal(isMutationAllowedForRole('updateMedicalReport', 'admin'), true);
+  assert.equal(isMutationAllowedForRole('deleteMedicalReport', 'nurse'), true);
+  assert.equal(isMutationAllowedForRole('createMedicalReport', 'warden'), false);
+  assert.equal(isMutationAllowedForRole('updateMedicalReport', 'warden'), false);
+  assert.equal(isMutationAllowedForRole('deleteMedicalReport', 'warden'), false);
+
+  const wardenDb = sanitizeDbForRole(mergedWithRemoteDrive, 'warden');
+  assert.deepEqual(wardenDb.medicalReports, []);
+  const nurseDb = sanitizeDbForRole(mergedWithRemoteDrive, 'nurse');
+  assert.equal(nurseDb.medicalReports?.length, 1);
+
+  // 6. Excel & PDF exports for Medical Reports
+  const reportsExcel = await generateEncryptedExcelWorkbook(
+    mergedWithRemoteDrive,
+    'Medical Reports',
+    { month: '2026-11' }
+  );
+  assert.equal(reportsExcel.filename, 'SVA_Medical_Reports_2026-11.xlsx');
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(reportsExcel.buffer as unknown as ArrayBuffer);
+  const ws = wb.getWorksheet('Medical Reports');
+  assert.ok(ws);
+  assert.ok(JSON.stringify(ws.getSheetValues()).includes('CBC & Hemoglobin Report'));
+
+  const reportsPdf = buildSheetPdfDoc('Medical Reports', mergedWithRemoteDrive, {
+    month: '2026-11',
+  });
+  assert.equal(reportsPdf.filename, 'SVA_Medical_Reports_2026-11.pdf');
+
+  // 7. Code.gs syntax & Medical Reports handlers check
+  assert.doesNotThrow(() => new Function(GOOGLE_APPS_SCRIPT_CODE));
+  assert.match(GOOGLE_APPS_SCRIPT_CODE, /'Medical Reports': \[/);
+  assert.match(GOOGLE_APPS_SCRIPT_CODE, /uploadMedicalReportImage/);
+  assert.match(GOOGLE_APPS_SCRIPT_CODE, /upsertRowById\('Medical Reports', 'report_id', report\)/);
+  assert.match(GOOGLE_APPS_SCRIPT_CODE, /deleteRowById\('Medical Reports', 'report_id'/);
+  assert.match(GOOGLE_APPS_SCRIPT_CODE, /Student Medical Reports/);
+});
+
+test('getLocalIsoDate formats local calendar date cleanly without UTC shift', async () => {
+  const { getLocalIsoDate } = await import('./nurseLogic.ts');
+  const d1 = new Date(2026, 10, 5, 23, 55, 0); // Local Nov 5, 2026 23:55
+  assert.equal(getLocalIsoDate(d1), '2026-11-05');
+  const d2 = new Date(2027, 0, 1, 0, 5, 0); // Local Jan 1, 2027 00:05
+  assert.equal(getLocalIsoDate(d2), '2027-01-01');
+});
+
+test('sanitizeStateForRole and isMutationAllowedForRole enforce strict Nurse vs Admin vs Warden boundaries', async () => {
+  const { sanitizeStateForRole, isMutationAllowedForRole } = await import('../../serverAuth.ts');
+  const sampleState = {
+    db: {
+      students: sampleStudents,
+      visits: [],
+      measurements: [],
+      healthProfiles: [],
+      menstrualLogs: [
+        {
+          menstrual_id: 'MNS-2026-0001',
+          student_id: 'STU-2026-0001',
+          cycle_start_date: '2026-11-10',
+          created_at: '2026-11-10T08:00:00Z',
+        },
+      ],
+      users: [
+        {
+          username: 'admin',
+          password: 'scrypt$secretHashValue',
+          role: 'admin' as const,
+          display_name: 'Admin',
+          badge_title: 'Admin',
+          active_status: 'Active' as const,
+        },
+      ],
+    },
+    appsScriptUrl: 'https://script.google.com/macros/s/TEST/exec',
+    autoSyncEnabled: true,
+    updatedAt: '2026-11-27T10:00:00Z',
+  };
+
+  const adminState = sanitizeStateForRole(sampleState, 'admin', 'https://script.google.com/macros/s/DEFAULT/exec');
+  assert.equal(adminState.appsScriptUrl, 'https://script.google.com/macros/s/TEST/exec');
+  assert.equal(adminState.db.users?.[0].password, '');
+
+  const nurseState = sanitizeStateForRole(sampleState, 'nurse', 'https://script.google.com/macros/s/DEFAULT/exec');
+  assert.equal(nurseState.appsScriptUrl, undefined);
+  assert.deepEqual(nurseState.db.users, []);
+  assert.equal(nurseState.db.menstrualLogs?.length, 1);
+
+  const wardenState = sanitizeStateForRole(sampleState, 'warden', 'https://script.google.com/macros/s/DEFAULT/exec');
+  assert.equal(wardenState.appsScriptUrl, undefined);
+  assert.deepEqual(wardenState.db.users, []);
+  assert.deepEqual(wardenState.db.menstrualLogs, []);
+
+  assert.equal(isMutationAllowedForRole('bulkImportStudents', 'nurse', { replaceAll: false }), true);
+  assert.equal(isMutationAllowedForRole('bulkImportStudents', 'nurse', { replaceAll: true }), false);
+  assert.equal(isMutationAllowedForRole('bulkImportStudents', 'admin', { replaceAll: true }), true);
+  assert.equal(isMutationAllowedForRole('updateVisit', 'admin'), true);
+  assert.equal(isMutationAllowedForRole('updateVisit', 'nurse'), false);
+  assert.equal(isMutationAllowedForRole('updateVisit', 'warden'), false);
+  assert.equal(isMutationAllowedForRole('dispatchStudent', 'warden'), true);
+  assert.equal(isMutationAllowedForRole('recordBulkVisits', 'warden'), false);
+});
+
+test('normalizeSheetSyncPayload preserves newer local visit edits over stale remote sheet rows', async () => {
+  const { GOOGLE_APPS_SCRIPT_CODE } = await import('./appsScriptTemplate.ts');
+  const localEditedVisit: VisitRecord = {
+    visit_id: 'VIS-2026-0999',
+    student_id: 'STU-2026-0001',
+    visit_datetime: '2026-11-27T10:15',
+    reason: 'Edited reason by Admin',
+    observations: 'Updated observations',
+    action_taken: 'Updated care provided',
+    medicine_status: 'given',
+    medicine_name: 'Paracetamol 500mg',
+    dosage: '1',
+    dosage_unit: 'tablet',
+    route: 'Oral',
+    administration_time: '10:20',
+    notes: 'Updated notes',
+    recorded_by: 'Infirmary Administrator',
+    created_at: '2026-11-27T10:15:00.000Z',
+    updated_at: '2026-11-27T11:30:00.000Z',
+  };
+
+  const currentDb = {
+    students: sampleStudents,
+    visits: [localEditedVisit],
+    measurements: [],
+    healthProfiles: [],
+  };
+
+  const staleRemotePayload = {
+    students: sampleStudents,
+    visits: [
+      {
+        visit_id: 'VIS-2026-0999',
+        student_id: 'STU-2026-0001',
+        visit_datetime: '2026-11-27T10:15',
+        reason: 'Original unedited reason',
+        observations: 'Old observations',
+        action_taken: 'Old care',
+        medicine_name: 'None (No medicine given)',
+        recorded_by: 'Sister Kavita Nair, RN',
+        created_at: '2026-11-27T10:15:00.000Z',
+      },
+    ],
+  };
+
+  const merged = normalizeSheetSyncPayload(staleRemotePayload, currentDb, '2026-11-27T12:00:00.000Z');
+  const visitAfterSync = merged.visits.find((v) => v.visit_id === 'VIS-2026-0999');
+  assert.ok(visitAfterSync);
+  assert.equal(visitAfterSync.reason, 'Edited reason by Admin');
+  assert.equal(visitAfterSync.action_taken, 'Updated care provided');
+  assert.equal(visitAfterSync.medicine_status, 'given');
+  assert.equal(visitAfterSync.medicine_name, 'Paracetamol 500mg');
+  assert.match(GOOGLE_APPS_SCRIPT_CODE, /action === 'updateVisit'/);
+});
+
+test('custom visit presets normalize cleanly, preserve newer local edits during Sheets sync, and enforce RBAC', async () => {
+  const { isMutationAllowedForRole } = await import('../../serverAuth.ts');
+  const { GOOGLE_APPS_SCRIPT_CODE } = await import('./appsScriptTemplate.ts');
+
+  assert.equal(DEFAULT_CLINICAL_VISIT_PRESETS.length >= 5, true);
+  assert.equal(isMutationAllowedForRole('saveVisitPresets', 'nurse'), true);
+  assert.equal(isMutationAllowedForRole('saveVisitPresets', 'admin'), true);
+  assert.equal(isMutationAllowedForRole('saveVisitPresets', 'warden'), false);
+
+  const validPresets = normalizeVisitPresets([
+    {
+      id: 'custom-steam-1',
+      label: 'Cold + Steam',
+      reason: 'Nasal congestion',
+      observations: 'Afebrile',
+      actionTaken: 'Steam inhalation 10 mins',
+      medicineStatus: 'none',
+      medicineName: '',
+      dosage: '',
+      dosageUnit: 'ml',
+      route: 'Oral',
+    },
+    {
+      id: 'bad-missing-action',
+      label: 'Incomplete',
+      reason: 'Headache',
+      actionTaken: '',
+    },
+  ]);
+  assert.equal(validPresets.length, 1);
+  assert.equal(validPresets[0].label, 'Cold + Steam');
+  assert.equal(validPresets[0].isCustom, true);
+
+  // Older Sheets without visit_presets key must NOT wipe local presets
+  const localDb: NurseDatabase = {
+    students: sampleStudents,
+    visits: [],
+    measurements: [],
+    healthProfiles: [],
+    settings: {
+      school_hours_start: '07:30',
+      school_hours_end: '15:30',
+      custom_visit_presets: validPresets,
+      presets_updated_at: '2026-11-28T09:00:00.000Z',
+    },
+  };
+  const legacyRemote = normalizeSheetSyncPayload(
+    {
+      students: sampleStudents,
+      settings: { school_hours_start: '07:30', school_hours_end: '15:30' },
+    },
+    localDb
+  );
+  assert.equal(legacyRemote.settings?.custom_visit_presets?.length, 1);
+  assert.equal(legacyRemote.settings?.custom_visit_presets?.[0].label, 'Cold + Steam');
+
+  // Newer remote presets update cleanly (including explicit deletion [])
+  const remoteUpdated = normalizeSheetSyncPayload(
+    {
+      students: sampleStudents,
+      settings: {
+        school_hours_start: '07:30',
+        school_hours_end: '15:30',
+        has_visit_presets: true,
+        custom_visit_presets: [],
+        presets_updated_at: '2026-11-28T10:00:00.000Z',
+      } as any,
+    },
+    localDb
+  );
+  assert.equal(remoteUpdated.settings?.custom_visit_presets?.length, 0);
+
+  // Code.gs v3.8.0 includes visit_presets sync and remains valid JS syntax
+  assert.match(GOOGLE_APPS_SCRIPT_CODE, /Version: 3\.8\.0/);
+  assert.match(GOOGLE_APPS_SCRIPT_CODE, /visit_presets/);
+  assert.match(GOOGLE_APPS_SCRIPT_CODE, /presets_updated_at/);
+  new Function(GOOGLE_APPS_SCRIPT_CODE);
+});
+
+test('health sheet supports Skin Problem, HB (g/dl), and Temperature; medicines export omits Batch No; and sheets use Nurse/Bursar/Principal without word signature', async () => {
+  const ExcelJS = (await import('exceljs')).default;
+  const fs = await import('node:fs');
+  const zlib = await import('node:zlib');
+  const { GOOGLE_APPS_SCRIPT_CODE } = await import('./appsScriptTemplate.ts');
+  const { generateEncryptedExcelWorkbook } = await import('../../serverExcel.ts');
+  const { buildSheetPdfDoc, buildPrintReportPdfDoc } = await import('./pdfExport.ts');
+
+  // 1. Measurements normalization with combined H/W + vitals/skin AND vitals-only (0 H/W)
+  const syncedDb = normalizeSheetSyncPayload(
+    {
+      students: sampleStudents,
+      visits: [],
+      healthProfiles: [],
+      measurements: [
+        {
+          measurement_id: 'MEAS-2026-0101',
+          student_id: 'STU-2026-0001',
+          measurement_date: '2026-11-28',
+          height_cm: 152.4,
+          weight_kg: 44.2,
+          hb_g_dl: 12.1,
+          temperature: '98.6°F',
+          skin_problem: 'Normal / Clear',
+          notes: 'Annual screening',
+          recorded_by: 'Sister Kavita Nair, RN',
+        },
+        {
+          measurement_id: 'MEAS-2026-0102',
+          student_id: 'STU-2026-0002',
+          measurement_date: '2026-11-28',
+          height_cm: 0,
+          weight_kg: 0,
+          hb_g_dl: 10.4,
+          temperature: '99.4°F',
+          skin_problem: 'Dry Skin / Dermatitis',
+          notes: 'HB & skin checkup',
+          recorded_by: 'Sister Kavita Nair, RN',
+        },
+      ],
+    },
+    { students: sampleStudents, visits: [], measurements: [], healthProfiles: [] }
+  );
+
+  assert.equal(syncedDb.measurements.length, 2);
+  const m1 = syncedDb.measurements.find((m) => m.measurement_id === 'MEAS-2026-0101');
+  const m2 = syncedDb.measurements.find((m) => m.measurement_id === 'MEAS-2026-0102');
+  assert.ok(m1);
+  assert.equal(m1.hb_g_dl, 12.1);
+  assert.equal(m1.temperature, '98.6°F');
+  assert.equal(m1.skin_problem, 'Normal / Clear');
+  assert.ok(m2);
+  assert.equal(m2.height_cm, 0);
+  assert.equal(m2.weight_kg, 0);
+  assert.equal(m2.hb_g_dl, 10.4);
+  assert.equal(m2.temperature, '99.4°F');
+  assert.equal(m2.skin_problem, 'Dry Skin / Dermatitis');
+
+  // 2. Code.gs v3.6.0 schema & auto-migration
+  assert.match(GOOGLE_APPS_SCRIPT_CODE, /Last Updated: November 29, 2026 \(2026-11-29\)/);
+  assert.match(GOOGLE_APPS_SCRIPT_CODE, /'hb_g_dl',\s*'temperature',\s*'skin_problem'/);
+  assert.match(GOOGLE_APPS_SCRIPT_CODE, /function ensureMeasurementColumnsInSheet\(\)/);
+
+  // 3. Excel export: Measurements has Temperature / HB (g/dl) / Skin Problem; Medicines omits Batch No.
+  const testExportDb: NurseDatabase = {
+    students: sampleStudents,
+    visits: [],
+    measurements: syncedDb.measurements,
+    healthProfiles: [],
+    medicines: [
+      {
+        medicine_id: 'MED-2026-0001',
+        name: 'Paracetamol 500mg',
+        category: 'Tablet',
+        form_strength: '500mg',
+        unit: 'tablet(s)',
+        batch_number: 'BATCH-SECRET-99',
+        expiry_date: '2027-08-31',
+        current_stock: 120,
+        min_stock_alert: 20,
+        notes: 'Fever relief',
+        updated_at: '2026-11-28T09:00:00Z',
+      },
+    ],
+  };
+
+  const measExcel = await generateEncryptedExcelWorkbook(testExportDb, 'Measurements');
+  const measWb = new ExcelJS.Workbook();
+  await measWb.xlsx.load(measExcel.buffer as unknown as ArrayBuffer);
+  const measWs = measWb.getWorksheet('Measurements');
+  assert.ok(measWs);
+  const measHeaderText = JSON.stringify(measWs.getRow(4).values);
+  assert.ok(measHeaderText.includes('Temperature'));
+  assert.ok(measHeaderText.includes('HB (g/dl)'));
+  assert.ok(measHeaderText.includes('Skin Problem'));
+  const measSheetStr = JSON.stringify(measWs.getSheetValues());
+  assert.ok(measSheetStr.includes('12.1'));
+  assert.ok(measSheetStr.includes('Dry Skin / Dermatitis'));
+
+  const medExcel = await generateEncryptedExcelWorkbook(testExportDb, 'Medicines');
+  const medWb = new ExcelJS.Workbook();
+  await medWb.xlsx.load(medExcel.buffer as unknown as ArrayBuffer);
+  const medWs = medWb.getWorksheet('Medicines');
+  assert.ok(medWs);
+  const medSheetStr = JSON.stringify(medWs.getSheetValues());
+  assert.equal(medSheetStr.includes('Medicine ID'), false);
+  assert.equal(medSheetStr.includes('MED-2026-0001'), false);
+  assert.equal(medSheetStr.includes('Batch No'), false);
+  assert.equal(medSheetStr.includes('BATCH-SECRET-99'), false);
+  assert.ok(medSheetStr.includes('Paracetamol 500mg'));
+  assert.ok(medSheetStr.includes('Nurse'));
+  assert.ok(medSheetStr.includes('Bursar'));
+  assert.ok(medSheetStr.includes('Principal'));
+  assert.equal(/signature/i.test(medSheetStr), false);
+
+  // Monthly Excel export also includes all three sign-offs on every worksheet
+  const monthlyAllExcel = await generateEncryptedExcelWorkbook(testExportDb, 'All', {
+    month: '2026-11',
+  });
+  const monthlyAllWb = new ExcelJS.Workbook();
+  await monthlyAllWb.xlsx.load(monthlyAllExcel.buffer as unknown as ArrayBuffer);
+  assert.ok(monthlyAllWb.worksheets.length >= 10);
+  for (const ws of monthlyAllWb.worksheets) {
+    const wsStr = JSON.stringify(ws.getSheetValues());
+    assert.ok(wsStr.includes('Nurse'), `${ws.name} missing Nurse sign-off`);
+    assert.ok(wsStr.includes('Bursar'), `${ws.name} missing Bursar sign-off`);
+    assert.ok(wsStr.includes('Principal'), `${ws.name} missing Principal sign-off`);
+    assert.equal(/signature/i.test(wsStr), false, `${ws.name} contains word signature`);
+  }
+
+  // 4. PDF exports: extract raw/inflated streams to confirm Nurse/Bursar/Principal, NO "signature", NO Medicine ID, and NO Batch No.
+  const extractPdfText = (arrayBuffer: ArrayBuffer): string => {
+    const raw = Buffer.from(arrayBuffer);
+    let combined = raw.toString('latin1');
+    const regex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+    let match: RegExpExecArray | null;
+    while ((match = regex.exec(combined)) !== null) {
+      try {
+        const startIdx = match.index + match[0].indexOf(match[1]);
+        const slice = raw.subarray(startIdx, startIdx + match[1].length);
+        combined += '\n' + zlib.inflateSync(slice).toString('latin1');
+      } catch {
+        // Uncompressed or non-flate stream already in combined
+      }
+    }
+    return combined;
+  };
+
+  const medPdf = buildSheetPdfDoc('Medicines', testExportDb);
+  const medPdfText = extractPdfText(medPdf.doc.output('arraybuffer'));
+  assert.ok(medPdfText.includes('Paracetamol 500mg'));
+  assert.ok(medPdfText.includes('Nurse'));
+  assert.ok(medPdfText.includes('Bursar'));
+  assert.ok(medPdfText.includes('Principal'));
+  assert.equal(medPdfText.includes('Medicine ID'), false);
+  assert.equal(medPdfText.includes('MED-2026-0001'), false);
+  assert.equal(medPdfText.includes('Batch No'), false);
+  assert.equal(medPdfText.includes('BATCH-SECRET-99'), false);
+  assert.equal(/signature/i.test(medPdfText), false);
+
+  const monthlyVisitsPdf = buildSheetPdfDoc('Visits', testExportDb, { month: '2026-11' });
+  const monthlyVisitsPdfText = extractPdfText(monthlyVisitsPdf.doc.output('arraybuffer'));
+  assert.ok(monthlyVisitsPdfText.includes('Nurse'));
+  assert.ok(monthlyVisitsPdfText.includes('Bursar'));
+  assert.ok(monthlyVisitsPdfText.includes('Principal'));
+  assert.equal(/signature/i.test(monthlyVisitsPdfText), false);
+
+  const measPdf = buildSheetPdfDoc('Measurements', testExportDb);
+  const measPdfText = extractPdfText(measPdf.doc.output('arraybuffer'));
+  assert.ok(measPdfText.includes('HB \\(g/dl\\)') || measPdfText.includes('HB (g/dl)'));
+  assert.ok(measPdfText.includes('Skin Problem'));
+  assert.ok(measPdfText.includes('Nurse'));
+  assert.ok(measPdfText.includes('Bursar'));
+  assert.ok(measPdfText.includes('Principal'));
+  assert.equal(/signature/i.test(measPdfText), false);
+
+  const portraitPdf = buildPrintReportPdfDoc({
+    type: 'daily-log',
+    date: '2026-11-28',
+    entries: [],
+    staffName: 'Sister Kavita Nair, RN',
+  });
+  const portraitText = extractPdfText(portraitPdf.doc.output('arraybuffer'));
+  assert.ok(portraitText.includes('Nurse'));
+  assert.ok(portraitText.includes('Bursar'));
+  assert.ok(portraitText.includes('Principal'));
+  assert.equal(/signature/i.test(portraitText), false);
+
+  // 5. PrintableReport.tsx & serverPdf.ts sign-off strings
+  const printableSrc = fs.readFileSync('src/components/PrintableReport.tsx', 'utf8');
+  assert.ok(printableSrc.includes("'Nurse'") || printableSrc.includes('>Nurse<'));
+  assert.ok(printableSrc.includes("'Bursar'") || printableSrc.includes('>Bursar<'));
+  assert.ok(printableSrc.includes("'Principal'") || printableSrc.includes('>Principal<'));
+  assert.equal(printableSrc.includes('Verified by'), false);
+  assert.equal(printableSrc.includes('Valid with official signature'), false);
+
+  const serverPdfSrc = fs.readFileSync('serverPdf.ts', 'utf8');
+  assert.ok(serverPdfSrc.includes('Nurse'));
+  assert.ok(serverPdfSrc.includes('Bursar'));
+  assert.ok(serverPdfSrc.includes('Principal'));
+  assert.equal(/signature/i.test(serverPdfSrc), false);
+});
+
+test('Apps Script syncFullDatabase uses batchUpsertRowsById for editable tabs and Students CSV includes gr_number', async () => {
+  const { GOOGLE_APPS_SCRIPT_CODE, exportSheetTabToCsv } = await import('./appsScriptTemplate.ts');
+
+  // Verify the Apps Script template remains syntactically valid JavaScript
+  assert.doesNotThrow(() => new Function(GOOGLE_APPS_SCRIPT_CODE));
+
+  const syncStart = GOOGLE_APPS_SCRIPT_CODE.indexOf("if (action === 'syncFullDatabase')");
+  assert.ok(syncStart > 0, 'syncFullDatabase handler must exist');
+  const syncBlock = GOOGLE_APPS_SCRIPT_CODE.slice(syncStart, syncStart + 2800);
+
+  const expectedUpsertTabs = [
+    'Students',
+    'Visits',
+    'Measurements',
+    'Health Profiles',
+    'Users',
+    'Medicines',
+    'Items',
+    'Bills',
+    'Doctor Visits',
+    'Doctor Visit Cases',
+    'OPD',
+    'Medical Camps',
+    'Camp Screenings',
+    'Annual Checkups',
+    'Menstrual Log',
+    'Medical Reports',
+  ];
+  for (const tab of expectedUpsertTabs) {
+    assert.ok(
+      syncBlock.includes(`batchUpsertRowsById('${tab}'`),
+      `syncFullDatabase should upsert editable tab "${tab}" instead of append-only`
+    );
+  }
+  // Immutable stock ledger remains append-only
+  assert.ok(syncBlock.includes("batchAppendUniqueRows('Stock Transactions', 'txn_id'"));
+
+  const csv = exportSheetTabToCsv(
+    {
+      students: [{ ...sampleStudents[0], gr_number: '=GR-102' }],
+      visits: [],
+      measurements: [],
+      healthProfiles: [],
+    },
+    'Students'
+  );
+  const [headerLine, dataLine] = csv.split('\n');
+  assert.ok(headerLine.includes('gr_number'));
+  assert.ok(dataLine.includes("'=GR-102"));
+});
+
+test('Code.gs v3.8.0 (2026-11-29) includes version/date comments, lock-free OPD & Medical Report Drive uploads (images, PDF, Word), getDriveImage fallback, and 3-decimal fractional stock schema & cell support', async () => {
+  const {
+    GOOGLE_APPS_SCRIPT_CODE,
+    APPS_SCRIPT_VERSION,
+    APPS_SCRIPT_UPDATED_DATE,
+  } = await import('./appsScriptTemplate.ts');
+
+  assert.equal(APPS_SCRIPT_VERSION, '3.8.0');
+  assert.equal(APPS_SCRIPT_UPDATED_DATE, '2026-11-29');
+  assert.doesNotThrow(() => new Function(GOOGLE_APPS_SCRIPT_CODE));
+  assert.ok(GOOGLE_APPS_SCRIPT_CODE.includes('Version: 3.8.0'));
+  assert.ok(GOOGLE_APPS_SCRIPT_CODE.includes('2026-11-29'));
+  assert.ok(GOOGLE_APPS_SCRIPT_CODE.includes('Update Log (2026-11-29 — v3.8.0)'));
+  assert.ok(GOOGLE_APPS_SCRIPT_CODE.includes('Update Log (2026-11-29 — v3.7.0)'));
+  assert.ok(GOOGLE_APPS_SCRIPT_CODE.includes('application/pdf'));
+  assert.ok(GOOGLE_APPS_SCRIPT_CODE.includes('application/msword'));
+  assert.ok(
+    GOOGLE_APPS_SCRIPT_CODE.includes(
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    )
+  );
+
+  // Drive upload & read handlers must execute before Spreadsheet waitLock to avoid multi-file timeouts
+  const doPostIdx = GOOGLE_APPS_SCRIPT_CODE.indexOf('function doPost(e)');
+  const waitLockIdx = GOOGLE_APPS_SCRIPT_CODE.indexOf('lock.waitLock(', doPostIdx);
+  assert.ok(doPostIdx > 0 && waitLockIdx > doPostIdx);
+  const preLockBlock = GOOGLE_APPS_SCRIPT_CODE.slice(doPostIdx, waitLockIdx);
+  assert.ok(preLockBlock.includes("action === 'uploadOpdImage'"));
+  assert.ok(preLockBlock.includes("action === 'uploadMedicalReportImage'"));
+  assert.ok(preLockBlock.includes("action === 'uploadBillImage'"));
+  assert.ok(preLockBlock.includes("action === 'getDriveImage'"));
+
+  // Workspace-safe try/catch around Drive sharing + automatic column schema checks for inventory & attachments
+  assert.ok(GOOGLE_APPS_SCRIPT_CODE.includes('function saveDriveImageFile('));
+  assert.ok(GOOGLE_APPS_SCRIPT_CODE.includes('function readDriveImageAsBase64('));
+  assert.ok(GOOGLE_APPS_SCRIPT_CODE.includes('catch (shareErr)'));
+  assert.ok(GOOGLE_APPS_SCRIPT_CODE.includes("ensureSheetColumns('Medicines')"));
+  assert.ok(GOOGLE_APPS_SCRIPT_CODE.includes("ensureSheetColumns('Items')"));
+  assert.ok(GOOGLE_APPS_SCRIPT_CODE.includes("ensureSheetColumns('Stock Transactions')"));
+  assert.ok(GOOGLE_APPS_SCRIPT_CODE.includes("ensureSheetColumns('OPD')"));
+  assert.ok(GOOGLE_APPS_SCRIPT_CODE.includes("ensureSheetColumns('Medical Reports')"));
+
+  // Verify protectSheetTextCell normalizes 3-decimal fractional stock values cleanly
+  const protectFn = new Function(
+    `${GOOGLE_APPS_SCRIPT_CODE}\nreturn protectSheetTextCell;`
+  )() as (key: string, val: unknown) => unknown;
+  assert.equal(protectFn('medicine_qty', 0.0833333333), 0.083);
+  assert.equal(protectFn('current_stock', 3.9170000000000003), 3.917);
+  assert.equal(protectFn('change_qty', '-0.0833333'), -0.083);
+  assert.equal(protectFn('balance_after', '4.9500'), 4.95);
+  assert.equal(protectFn('dosage', '1/2'), "'1/2");
+});
+
+test('Clinical attachments validate and preserve PDF (.pdf) and Word (.doc, .docx) documents alongside images in OPD & Medical Reports', async () => {
+  const {
+    getAttachmentKind,
+    getAttachmentMimeType,
+    getAttachmentExtension,
+    getAttachmentDisplayName,
+    isValidClinicalAttachmentDataUrl,
+    getOpdImages,
+    getMedicalReportImages,
+  } = await import('./nurseLogic.ts');
+
+  const pdfDataUrl = 'data:application/pdf;base64,JVBERi0xLjQK';
+  const docDataUrl = 'data:application/msword;base64,0M8R4KGxGuE=';
+  const docxDataUrl =
+    'data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,UEsDBBQAAAAIA';
+  const badExeDataUrl = 'data:application/x-msdownload;base64,TVqQAA==';
+
+  assert.equal(isValidClinicalAttachmentDataUrl(pdfDataUrl), true);
+  assert.equal(isValidClinicalAttachmentDataUrl(docDataUrl), true);
+  assert.equal(isValidClinicalAttachmentDataUrl(docxDataUrl), true);
+  assert.equal(isValidClinicalAttachmentDataUrl(badExeDataUrl), false);
+
+  assert.equal(getAttachmentKind({ image_data_url: pdfDataUrl }), 'pdf');
+  assert.equal(getAttachmentExtension({ file_name: 'lab_cbc.pdf' }), 'pdf');
+  assert.equal(getAttachmentKind({ image_data_url: docxDataUrl }), 'word');
+  assert.equal(
+    getAttachmentMimeType({ file_name: 'discharge_summary.docx' }),
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+  );
+  assert.equal(getAttachmentExtension({ file_name: 'doctor_note.doc' }), 'doc');
+  assert.equal(getAttachmentDisplayName({ file_name: 'cbc_report.pdf' }, 0), 'cbc_report.pdf');
+
+  const localDb: NurseDatabase = {
+    students: sampleStudents,
+    visits: [],
+    measurements: [],
+    healthProfiles: [],
+    opdRecords: [
+      {
+        opd_id: 'OPD-2026-0099',
+        student_id: 'STU-2026-0001',
+        referral_datetime: '2026-11-29T12:00',
+        hospital_or_clinic: 'Ruby Hall Clinic',
+        reason: 'Lab review',
+        status: 'Returned',
+        drive_file_id: 'drivePdfId111',
+        image_url: 'https://drive.google.com/uc?export=view&id=drivePdfId111',
+        image_data_url: pdfDataUrl,
+        images: [
+          {
+            drive_file_id: 'drivePdfId111',
+            image_url: 'https://drive.google.com/uc?export=view&id=drivePdfId111',
+            image_data_url: pdfDataUrl,
+            mime_type: 'application/pdf',
+            file_name: 'opd_summary.pdf',
+            label: 'opd_summary',
+          },
+          {
+            image_data_url: docxDataUrl,
+            mime_type:
+              'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            file_name: 'rx_advice.docx',
+            label: 'rx_advice',
+          },
+        ],
+        created_at: '2026-11-29T12:00:00Z',
+      },
+    ],
+    medicalReports: [
+      {
+        report_id: 'RPT-2026-0099',
+        student_id: 'STU-2026-0001',
+        report_date: '2026-11-29',
+        report_title: 'WhatsApp Lab PDF + Note',
+        category: 'Lab Test',
+        drive_file_id: 'driveRptPdf222',
+        image_url: 'https://drive.google.com/uc?export=view&id=driveRptPdf222',
+        image_data_url: pdfDataUrl,
+        images: [
+          {
+            drive_file_id: 'driveRptPdf222',
+            image_url: 'https://drive.google.com/uc?export=view&id=driveRptPdf222',
+            image_data_url: pdfDataUrl,
+            mime_type: 'application/pdf',
+            file_name: 'whatsapp_cbc.pdf',
+          },
+        ],
+        created_at: '2026-11-29T12:05:00Z',
+      },
+    ],
+  };
+
+  const merged = normalizeSheetSyncPayload(
+    {
+      students: sampleStudents,
+      opdRecords: [
+        {
+          opd_id: 'OPD-2026-0099',
+          student_id: 'STU-2026-0001',
+          referral_datetime: '2026-11-29T12:00',
+          hospital_or_clinic: 'Ruby Hall Clinic',
+          reason: 'Lab review',
+          status: 'Returned',
+          drive_file_id: 'drivePdfId111',
+          image_url: 'https://drive.google.com/uc?export=view&id=drivePdfId111',
+        },
+      ],
+      medicalReports: [
+        {
+          report_id: 'RPT-2026-0099',
+          student_id: 'STU-2026-0001',
+          report_date: '2026-11-29',
+          report_title: 'WhatsApp Lab PDF + Note',
+          category: 'Lab Test',
+          drive_file_id: 'driveRptPdf222',
+          image_url: 'https://drive.google.com/uc?export=view&id=driveRptPdf222',
+        },
+      ],
+    },
+    localDb
+  );
+
+  const syncedOpdFiles = getOpdImages(merged.opdRecords?.[0]);
+  assert.equal(syncedOpdFiles.length, 2);
+  assert.equal(syncedOpdFiles[0].mime_type, 'application/pdf');
+  assert.equal(syncedOpdFiles[0].file_name, 'opd_summary.pdf');
+  assert.equal(syncedOpdFiles[1].file_name, 'rx_advice.docx');
+
+  const syncedRptFiles = getMedicalReportImages(merged.medicalReports?.[0]);
+  assert.equal(syncedRptFiles.length, 1);
+  assert.equal(syncedRptFiles[0].mime_type, 'application/pdf');
+  assert.equal(syncedRptFiles[0].file_name, 'whatsapp_cbc.pdf');
+});
+
+test('normalizeSheetSyncPayload preserves multi-image OPD & Student Medical Report Drive links and local fallback previews', async () => {
+  const { getOpdImages, getMedicalReportImages } = await import('./nurseLogic.ts');
+  const localDb: NurseDatabase = {
+    students: sampleStudents,
+    visits: [],
+    measurements: [],
+    healthProfiles: [],
+    opdRecords: [
+      {
+        opd_id: 'OPD-2026-0001',
+        student_id: 'STU-2026-0001',
+        referral_datetime: '2026-11-29T10:15',
+        hospital_or_clinic: 'Sahyadri Hospital',
+        reason: 'Sprained wrist X-ray',
+        status: 'Referred',
+        drive_file_id: 'driveOpdFileId001',
+        image_url: 'https://drive.google.com/uc?export=view&id=driveOpdFileId001',
+        image_data_url: 'data:image/jpeg;base64,AAAA',
+        images: [
+          {
+            drive_file_id: 'driveOpdFileId001',
+            image_url: 'https://drive.google.com/uc?export=view&id=driveOpdFileId001',
+            image_data_url: 'data:image/jpeg;base64,AAAA',
+          },
+          {
+            image_data_url: 'data:image/jpeg;base64,BBBB',
+          },
+        ],
+        created_at: '2026-11-29T10:15:00Z',
+      },
+    ],
+    medicalReports: [
+      {
+        report_id: 'RPT-2026-0001',
+        student_id: 'STU-2026-0001',
+        report_date: '2026-11-29',
+        report_title: 'CBC Blood Test',
+        category: 'Lab Test',
+        drive_file_id: 'driveRptFileId001',
+        image_url: 'https://drive.google.com/uc?export=view&id=driveRptFileId001',
+        image_data_url: 'data:image/jpeg;base64,CCCC',
+        images: [
+          {
+            drive_file_id: 'driveRptFileId001',
+            image_url: 'https://drive.google.com/uc?export=view&id=driveRptFileId001',
+            image_data_url: 'data:image/jpeg;base64,CCCC',
+          },
+          {
+            drive_file_id: 'driveRptFileId002',
+            image_url: 'https://drive.google.com/uc?export=view&id=driveRptFileId002',
+            image_data_url: 'data:image/jpeg;base64,DDDD',
+          },
+        ],
+        created_at: '2026-11-29T10:20:00Z',
+      },
+    ],
+  };
+
+  const merged = normalizeSheetSyncPayload(
+    {
+      students: sampleStudents,
+      opdRecords: [
+        {
+          opd_id: 'OPD-2026-0001',
+          student_id: 'STU-2026-0001',
+          referral_datetime: '2026-11-29T10:15',
+          hospital_or_clinic: 'Sahyadri Hospital',
+          reason: 'Sprained wrist X-ray',
+          status: 'Referred',
+          drive_file_id: 'driveOpdFileId001',
+          image_url: 'https://drive.google.com/uc?export=view&id=driveOpdFileId001',
+        },
+      ],
+      medicalReports: [
+        {
+          report_id: 'RPT-2026-0001',
+          student_id: 'STU-2026-0001',
+          report_date: '2026-11-29',
+          report_title: 'CBC Blood Test',
+          category: 'Lab Test',
+          drive_file_id: 'driveRptFileId001\ndriveRptFileId002',
+          image_url:
+            'https://drive.google.com/uc?export=view&id=driveRptFileId001\nhttps://drive.google.com/uc?export=view&id=driveRptFileId002',
+        },
+      ],
+    },
+    localDb
+  );
+
+  const opdImgs = getOpdImages(merged.opdRecords?.[0]);
+  assert.equal(opdImgs.length, 2, 'OPD sync must keep both Drive-synced and pending local-only photos');
+  assert.equal(opdImgs[0].drive_file_id, 'driveOpdFileId001');
+  assert.equal(opdImgs[0].image_data_url, 'data:image/jpeg;base64,AAAA');
+  assert.equal(opdImgs[1].image_data_url, 'data:image/jpeg;base64,BBBB');
+
+  const rptImgs = getMedicalReportImages(merged.medicalReports?.[0]);
+  assert.equal(rptImgs.length, 2, 'Medical report sync must parse multi-line Drive links and keep local previews');
+  assert.equal(rptImgs[0].drive_file_id, 'driveRptFileId001');
+  assert.equal(rptImgs[1].drive_file_id, 'driveRptFileId002');
+  assert.equal(rptImgs[1].image_data_url, 'data:image/jpeg;base64,DDDD');
+});
+
+test('visit validation, duplicate detection, insights categorization, CSV export, and Excel export strip rich text markers safely', async () => {
+  const {
+    validateVisitInput,
+    isDuplicateVisitSubmission,
+    normalizeIssueCategory,
+    generateVisitsCSV,
+    getDailyVisitLog,
+  } = await import('./nurseLogic.ts');
+  const { generateEncryptedExcelWorkbook } = await import('../../serverExcel.ts');
+  const ExcelJS = (await import('exceljs')).default;
+
+  // Empty strings fail validation while formatted clinical values validate cleanly
+  const blankValidation = validateVisitInput({
+    student_id: 'STU-2026-0001',
+    visit_datetime: '2026-11-29T10:00',
+    reason: '   ',
+    observations: '',
+    action_taken: '',
+    medicine_status: 'none',
+    medicine_name: '',
+    dosage: '',
+    dosage_unit: '',
+    route: '',
+    administration_time: '',
+    notes: '',
+    recorded_by: 'Sister Mary',
+  });
+  assert.equal(blankValidation.valid, false);
+  assert.ok(blankValidation.errors.reason);
+  assert.ok(blankValidation.errors.action_taken);
+
+  const formattedValidation = validateVisitInput({
+    student_id: 'STU-2026-0001',
+    visit_datetime: '2026-11-29T10:00',
+    reason: '**High fever**',
+    observations: '*Temp 101.8F*',
+    action_taken: '__Rest in infirmary__',
+    medicine_status: 'given',
+    medicine_name: '**Paracetamol**',
+    dosage: '1',
+    dosage_unit: 'tablet',
+    route: 'Oral',
+    administration_time: '10:00',
+    notes: '',
+    recorded_by: 'Sister Mary',
+  });
+  assert.equal(formattedValidation.valid, true);
+
+  // Formatted text categorizes identically to plain text
+  assert.equal(
+    normalizeIssueCategory('**High Fever** and *chills*').key,
+    normalizeIssueCategory('High Fever and chills').key
+  );
+
+  // Duplicate check ignores rich formatting markers
+  const existingVisit: VisitRecord = {
+    visit_id: 'VIS-2026-0701',
+    student_id: 'STU-2026-0001',
+    visit_datetime: '2026-11-29T10:00',
+    reason: '**High fever**',
+    observations: '',
+    action_taken: '*Rest in infirmary*',
+    medicine_status: 'none',
+    medicine_name: 'None (No medicine given)',
+    dosage: '',
+    dosage_unit: '',
+    route: '',
+    administration_time: '',
+    notes: '',
+    recorded_by: 'Sister Mary',
+    created_at: '2026-11-29T10:00:00Z',
+  };
+  assert.equal(
+    isDuplicateVisitSubmission(
+      [existingVisit],
+      {
+        student_id: 'STU-2026-0001',
+        visit_datetime: '2026-11-29T10:00',
+        reason: 'High fever',
+        observations: '',
+        action_taken: 'Rest in infirmary',
+        medicine_status: 'none',
+        medicine_name: '',
+        dosage: '',
+        dosage_unit: '',
+        route: '',
+        administration_time: '',
+        notes: '',
+        recorded_by: 'Sister Mary',
+      },
+      '2026-11-29T10:00:30Z'
+    ),
+    true
+  );
+
+  // CSV strips markers cleanly without leaking ** or __
+  const formulaFormattedVisit: VisitRecord = {
+    ...existingVisit,
+    visit_id: 'VIS-2026-0702',
+    reason: '**High fever** — __urgent__',
+    notes: '**=HYPERLINK("http://evil.example","click")**',
+  };
+  const dailyEntries = getDailyVisitLog([formulaFormattedVisit], sampleStudents, '2026-11-29');
+  const csv = generateVisitsCSV(dailyEntries);
+  assert.equal(csv.includes('High fever — urgent'), true);
+  assert.equal(csv.includes('**High fever**'), false);
+  assert.equal(csv.includes('__urgent__'), false);
+
+  // Excel strips markers cleanly and neutralizes formula injection revealed after stripping
+  const { buffer } = await generateEncryptedExcelWorkbook(
+    {
+      students: sampleStudents,
+      visits: [formulaFormattedVisit],
+      measurements: [],
+      healthProfiles: [],
+      dispatches: [],
+      opdRecords: [],
+      medicalReports: [],
+    },
+    'Visits'
+  );
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(buffer as unknown as Parameters<typeof wb.xlsx.load>[0]);
+  const visitsSheet = wb.getWorksheet('Visits')!;
+  const dataRowValues: string[] = [];
+  visitsSheet.getRow(5).eachCell((cell) => {
+    dataRowValues.push(String(cell.value ?? ''));
+  });
+  assert.equal(dataRowValues.some((v) => v === 'High fever — urgent'), true);
+  assert.equal(
+    dataRowValues.some((v) => v.includes('**') || v.includes('__')),
+    false,
+    'Excel data cells must not contain raw rich text formatting markers'
+  );
+  assert.equal(
+    dataRowValues.some((v) => v.startsWith("'=HYPERLINK")),
+    true,
+    'Formula injection inside formatted text must be neutralized after marker stripping'
+  );
+});
+
+
+
+
 

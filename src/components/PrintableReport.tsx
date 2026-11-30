@@ -1,40 +1,37 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useMemo } from 'react';
 import {
   Printer,
   X,
-  FileCheck2,
   Download,
   Copy,
   Check,
   ZoomIn,
   ZoomOut,
   Maximize2,
-  Smartphone,
-  FileText,
   AlertCircle,
 } from 'lucide-react';
 import {
   formatMedicineDisplay,
+  formatStudentName,
   formatTimeFromDatetime,
   extractDatePart,
-  type StudentRecord,
   type VisitRecord,
   type DailyLogEntry,
-  type HealthProfileRecord,
-  type MeasurementRecord,
 } from '../utils/nurseLogic';
 import {
   SCHOOL_NAME,
   SCHOOL_LOGO_URL,
   SCHOOL_LOGO_FALLBACK_URL,
   DEFAULT_STAFF_NAME,
+  getTodayLocalDateString,
 } from '../utils/seedData';
 
 import {
   downloadPrintReportPdf,
-  getPrintReportPdfFilename,
   type PrintReportConfig,
 } from '../utils/pdfExport';
+import { FormattedClinicalText } from './FormattedClinicalText';
+import { stripRichFormatting } from '../utils/richText';
 
 export type { PrintReportConfig };
 
@@ -44,115 +41,187 @@ interface PrintableReportProps {
 }
 
 // Standard A4 Portrait at 96 DPI: 794px × 1123px
+// Screen padding (38px top/bottom, 42px left/right) matches @page margin (10mm 11mm) 1:1
 const A4_WIDTH_PX = 794;
 const A4_HEIGHT_PX = 1123;
+const SHEET_PAD_Y_PX = 38;
+const SHEET_PAD_X_PX = 42;
+const INNER_WIDTH_PX = A4_WIDTH_PX - SHEET_PAD_X_PX * 2; // 710px
+const INNER_HEIGHT_PX = A4_HEIGHT_PX - SHEET_PAD_Y_PX * 2; // 1047px
+const PAGE_BOTTOM_CUSHION_PX = 24;
 
 interface PaginatedPage<T> {
   items: T[];
   showSignatures: boolean;
 }
 
-function estimateWrappedLines(text: string | undefined | null, charsPerLine: number): number {
-  const clean = (text || '').trim();
+interface MeasuredMetrics {
+  firstPageBudgetPx: number;
+  nextPageBudgetPx: number;
+  signatureReservePx: number;
+  rowHeights: number[];
+}
+
+function estimateWordWrappedLines(text: string | undefined | null, charsPerLine: number): number {
+  const clean = stripRichFormatting(text).trim();
   if (!clean) return 0;
-  return clean.split(/\r?\n/).reduce((sum, seg) => {
-    const trimmed = seg.trim();
-    if (!trimmed) return sum + 1;
-    return sum + Math.max(1, Math.ceil(trimmed.length / charsPerLine));
-  }, 0);
+  let total = 0;
+  for (const para of clean.split(/\r?\n/)) {
+    const trimmed = para.trim();
+    if (!trimmed) {
+      total += 1;
+      continue;
+    }
+    const words = trimmed.split(/\s+/);
+    let currentLen = 0;
+    let lines = 1;
+    for (const word of words) {
+      if (word.length > charsPerLine) {
+        if (currentLen > 0) {
+          lines += 1;
+          currentLen = 0;
+        }
+        lines += Math.ceil(word.length / charsPerLine) - 1;
+        currentLen = word.length % charsPerLine || charsPerLine;
+      } else if (currentLen === 0) {
+        currentLen = word.length;
+      } else if (currentLen + 1 + word.length <= charsPerLine) {
+        currentLen += 1 + word.length;
+      } else {
+        lines += 1;
+        currentLen = word.length;
+      }
+    }
+    total += lines;
+  }
+  return total;
 }
 
 function estimateDailyLogRowHeight(entry: DailyLogEntry): number {
-  const nameLines = Math.max(1, estimateWrappedLines(entry.student.full_name, 19));
-  const reasonLines = Math.max(1, estimateWrappedLines(entry.visit.reason, 21));
-  const obsLines = entry.visit.observations
-    ? estimateWrappedLines(`Obs: ${entry.visit.observations}`, 24)
+  const nameLines = Math.max(
+    1,
+    estimateWordWrappedLines(formatStudentName(entry.student.full_name) || entry.student.full_name, 17)
+  );
+  const classLines = Math.max(
+    1,
+    estimateWordWrappedLines(`${entry.student.section} · #${entry.student.roll_number}`, 12)
+  );
+  const reasonLines = Math.max(1, estimateWordWrappedLines(entry.visit.reason || '—', 18));
+  const obsLines = entry.visit.observations?.trim()
+    ? estimateWordWrappedLines(`Obs: ${entry.visit.observations}`, 19)
     : 0;
-  const actionLines = Math.max(1, estimateWrappedLines(entry.visit.action_taken, 19));
-  const noteLines = entry.visit.notes
-    ? estimateWrappedLines(`Note: ${entry.visit.notes}`, 22)
+  const hasAction = Boolean(entry.visit.action_taken?.trim());
+  const actionLines = hasAction ? estimateWordWrappedLines(entry.visit.action_taken, 16) : 0;
+  const noteLines = entry.visit.notes?.trim()
+    ? estimateWordWrappedLines(hasAction ? `Note: ${entry.visit.notes}` : entry.visit.notes, 16)
     : 0;
-  const medLines = Math.max(1, estimateWrappedLines(entry.medicineSummary, 20));
+  const medLines = Math.max(1, estimateWordWrappedLines(entry.medicineSummary, 16));
 
   const maxLines = Math.max(
     nameLines,
+    classLines,
     reasonLines + obsLines,
-    actionLines + noteLines,
+    Math.max(1, actionLines + noteLines),
     medLines,
     1
   );
-  // Compact 11px text with 1.35 line-height (~15px/line) + 14px vertical cell padding/border
-  return Math.max(32, 16 + maxLines * 15);
+  return Math.max(32, 16 + maxLines * 15.5);
 }
 
 function estimateStudentHistoryRowHeight(v: VisitRecord): number {
   const dateLines = 2;
-  const reasonLines = Math.max(1, estimateWrappedLines(v.reason, 30));
-  const obsLines = v.observations ? estimateWrappedLines(`Obs: ${v.observations}`, 32) : 0;
-  const actionLines = Math.max(1, estimateWrappedLines(v.action_taken, 26));
-  const noteLines = v.notes ? estimateWrappedLines(`Note: ${v.notes}`, 28) : 0;
-  const medLines = Math.max(1, estimateWrappedLines(formatMedicineDisplay(v), 22));
+  const reasonLines = Math.max(1, estimateWordWrappedLines(v.reason, 28));
+  const obsLines = v.observations?.trim() ? estimateWordWrappedLines(`Obs: ${v.observations}`, 30) : 0;
+  const hasAction = Boolean(v.action_taken?.trim());
+  const actionLines = hasAction ? estimateWordWrappedLines(v.action_taken, 26) : 0;
+  const noteLines = v.notes?.trim()
+    ? estimateWordWrappedLines(hasAction ? `Note: ${v.notes}` : v.notes, 28)
+    : 0;
+  const medLines = Math.max(1, estimateWordWrappedLines(formatMedicineDisplay(v), 20));
 
   const maxLines = Math.max(
     dateLines,
     reasonLines + obsLines,
-    actionLines + noteLines,
+    Math.max(1, actionLines + noteLines),
     medLines
   );
-  return Math.max(36, 16 + maxLines * 15);
+  return Math.max(36, 16 + maxLines * 15.5);
 }
 
-function paginateRows<T>(
+function paginateRowsByHeights<T>(
   items: T[],
-  estimateRowHeight: (item: T) => number,
+  rowHeights: number[],
   firstPageBudgetPx: number,
   nextPageBudgetPx: number,
-  signatureHeightPx: number = 112
+  signatureReservePx: number
 ): PaginatedPage<T>[] {
   if (items.length === 0) {
     return [{ items: [], showSignatures: true }];
   }
 
-  const pages: Array<{ items: T[]; usedHeight: number }> = [];
+  const pages: Array<{ items: T[]; heights: number[]; usedHeight: number }> = [];
   let currentItems: T[] = [];
+  let currentHeights: number[] = [];
   let usedHeight = 0;
 
-  for (const item of items) {
-    const rowHeight = estimateRowHeight(item);
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    const rowHeight = Math.max(24, rowHeights[i] ?? 36);
     const budget = pages.length === 0 ? firstPageBudgetPx : nextPageBudgetPx;
 
     if (currentItems.length > 0 && usedHeight + rowHeight > budget) {
-      pages.push({ items: currentItems, usedHeight });
+      pages.push({ items: currentItems, heights: currentHeights, usedHeight });
       currentItems = [item];
+      currentHeights = [rowHeight];
       usedHeight = rowHeight;
     } else {
       currentItems.push(item);
+      currentHeights.push(rowHeight);
       usedHeight += rowHeight;
     }
   }
 
   if (currentItems.length > 0) {
-    pages.push({ items: currentItems, usedHeight });
+    pages.push({ items: currentItems, heights: currentHeights, usedHeight });
   }
 
-  // Ensure signatures fit cleanly on the final page without overflowing A4 height
+  // Ensure signatures fit cleanly above the footer on the final page without overflowing A4 height
   const lastIdx = pages.length - 1;
   const lastBudget = lastIdx === 0 ? firstPageBudgetPx : nextPageBudgetPx;
   const lastPage = pages[lastIdx];
 
-  if (lastPage.usedHeight + signatureHeightPx <= lastBudget) {
+  if (lastPage.usedHeight + signatureReservePx <= lastBudget) {
     return pages.map((p, idx) => ({
       items: p.items,
       showSignatures: idx === lastIdx,
     }));
   }
 
-  // Move last 1-2 rows to a new final page if possible so the signature page also has rows
+  // Try carrying 1–2 trailing rows with the signature block onto a clean continuation page
+  // so signatures never sit alone if rows fit comfortably alongside them
+  let movedCount = 0;
   if (lastPage.items.length > 2) {
-    const moved = lastPage.items.splice(lastPage.items.length - 2, 2);
-    pages.push({ items: moved, usedHeight: 0 });
+    const lastTwoH =
+      lastPage.heights[lastPage.heights.length - 1] +
+      lastPage.heights[lastPage.heights.length - 2];
+    const lastOneH = lastPage.heights[lastPage.heights.length - 1];
+    if (lastTwoH + signatureReservePx <= nextPageBudgetPx) {
+      movedCount = 2;
+    } else if (lastOneH + signatureReservePx <= nextPageBudgetPx) {
+      movedCount = 1;
+    }
+  }
+
+  if (movedCount > 0) {
+    const movedItems = lastPage.items.splice(lastPage.items.length - movedCount, movedCount);
+    const movedHeights = lastPage.heights.splice(lastPage.heights.length - movedCount, movedCount);
+    pages.push({
+      items: movedItems,
+      heights: movedHeights,
+      usedHeight: movedHeights.reduce((a, b) => a + b, 0),
+    });
   } else {
-    pages.push({ items: [], usedHeight: 0 });
+    pages.push({ items: [], heights: [], usedHeight: 0 });
   }
 
   return pages.map((p, idx) => ({
@@ -161,12 +230,41 @@ function paginateRows<T>(
   }));
 }
 
+function formatMeasurementWithBmi(
+  m: {
+    height_cm?: number | null;
+    weight_kg?: number | null;
+    hb_g_dl?: number | null;
+    temperature?: string | null;
+    skin_problem?: string | null;
+  } | null | undefined
+): string {
+  if (!m) return 'Not recorded';
+  const h = Number(m.height_cm);
+  const w = Number(m.weight_kg);
+  const parts: string[] = [];
+  if (Number.isFinite(h) && Number.isFinite(w) && h > 0 && w > 0) {
+    if (h > 30 && w > 2) {
+      const bmi = w / Math.pow(h / 100, 2);
+      if (Number.isFinite(bmi) && bmi > 5 && bmi < 80) {
+        parts.push(`${m.height_cm} cm / ${m.weight_kg} kg (BMI ${bmi.toFixed(1)})`);
+      } else {
+        parts.push(`${m.height_cm} cm / ${m.weight_kg} kg`);
+      }
+    } else {
+      parts.push(`${m.height_cm} cm / ${m.weight_kg} kg`);
+    }
+  }
+  if (m.temperature) parts.push(`Temp ${m.temperature}`);
+  if (typeof m.hb_g_dl === 'number' && m.hb_g_dl > 0) parts.push(`HB ${m.hb_g_dl} g/dl`);
+  if (m.skin_problem) parts.push(`Skin: ${m.skin_problem}`);
+  return parts.length > 0 ? parts.join(' · ') : 'Not recorded';
+}
+
 export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClose }) => {
   const staffName = config.staffName || config.nurseName || DEFAULT_STAFF_NAME;
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = getTodayLocalDateString();
 
-  // View mode: 'a4-paper' (Scrollable A4 sheets) or 'mobile-cards' (Touch-friendly card list)
-  const [viewMode, setViewMode] = useState<'a4-paper' | 'mobile-cards'>('a4-paper');
   const [scale, setScale] = useState<number>(1);
   const [fitScale, setFitScale] = useState<number>(1);
   const [isAutoFit, setIsAutoFit] = useState<boolean>(true);
@@ -176,27 +274,117 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
   } | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
   const [isPrinting, setIsPrinting] = useState<boolean>(false);
+  const [measuredMetrics, setMeasuredMetrics] = useState<MeasuredMetrics | null>(null);
 
   const containerRef = useRef<HTMLDivElement>(null);
+  const measurePage1HeaderRef = useRef<HTMLDivElement>(null);
+  const measureNextHeaderRef = useRef<HTMLDivElement>(null);
+  const measureTheadRef = useRef<HTMLTableSectionElement>(null);
+  const measureTbodyRef = useRef<HTMLTableSectionElement>(null);
+  const measureSignaturesRef = useRef<HTMLDivElement>(null);
+  const measureFooterRef = useRef<HTMLDivElement>(null);
 
-  // Compute paginated A4 sheets
+  // Measure actual rendered DOM heights at exact A4 inner width (710px) so pagination never clips rows or footers
+  useLayoutEffect(() => {
+    if (config.type !== 'daily-log' && config.type !== 'student-history') {
+      setMeasuredMetrics(null);
+      return;
+    }
+
+    const runMeasurement = () => {
+      const tbodyEl = measureTbodyRef.current;
+      if (!tbodyEl) return;
+
+      const p1HeaderH = Math.ceil(
+        measurePage1HeaderRef.current?.getBoundingClientRect().height ?? 148
+      );
+      const nextHeaderH = Math.ceil(
+        measureNextHeaderRef.current?.getBoundingClientRect().height ?? 38
+      );
+      const theadH = Math.ceil(measureTheadRef.current?.getBoundingClientRect().height ?? 34);
+      const footerH = Math.ceil(measureFooterRef.current?.getBoundingClientRect().height ?? 34);
+      const sigH = Math.ceil(measureSignaturesRef.current?.getBoundingClientRect().height ?? 116);
+
+      const rowHeights = Array.from(tbodyEl.children).map((tr) =>
+        Math.ceil(tr.getBoundingClientRect().height)
+      );
+
+      const usableHeight = INNER_HEIGHT_PX - PAGE_BOTTOM_CUSHION_PX;
+      const firstPageBudgetPx = Math.max(220, usableHeight - p1HeaderH - theadH - footerH);
+      const nextPageBudgetPx = Math.max(300, usableHeight - nextHeaderH - theadH - footerH);
+      const signatureReservePx = sigH + 14;
+
+      setMeasuredMetrics((prev) => {
+        if (
+          prev &&
+          prev.firstPageBudgetPx === firstPageBudgetPx &&
+          prev.nextPageBudgetPx === nextPageBudgetPx &&
+          prev.signatureReservePx === signatureReservePx &&
+          prev.rowHeights.length === rowHeights.length &&
+          prev.rowHeights.every((h, idx) => h === rowHeights[idx])
+        ) {
+          return prev;
+        }
+        return {
+          firstPageBudgetPx,
+          nextPageBudgetPx,
+          signatureReservePx,
+          rowHeights,
+        };
+      });
+    };
+
+    runMeasurement();
+
+    let cancelled = false;
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      void document.fonts.ready.then(() => {
+        if (!cancelled) runMeasurement();
+      });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [config]);
+
+  // Paginate using exact DOM-measured heights (with conservative word-wrap fallback for first paint)
   const dailyLogPages = useMemo(() => {
     if (config.type !== 'daily-log') return [];
-    // Conservative pixel budgets inside 794×1123 A4 portrait sheet
-    return paginateRows(config.entries, estimateDailyLogRowHeight, 775, 855, 112);
-  }, [config]);
+    if (measuredMetrics && measuredMetrics.rowHeights.length === config.entries.length) {
+      return paginateRowsByHeights(
+        config.entries,
+        measuredMetrics.rowHeights,
+        measuredMetrics.firstPageBudgetPx,
+        measuredMetrics.nextPageBudgetPx,
+        measuredMetrics.signatureReservePx
+      );
+    }
+    const fallbackHeights = config.entries.map(estimateDailyLogRowHeight);
+    return paginateRowsByHeights(config.entries, fallbackHeights, 730, 845, 130);
+  }, [config, measuredMetrics]);
 
   const studentHistoryPages = useMemo(() => {
     if (config.type !== 'student-history') return [];
+    if (measuredMetrics && measuredMetrics.rowHeights.length === config.visits.length) {
+      return paginateRowsByHeights(
+        config.visits,
+        measuredMetrics.rowHeights,
+        measuredMetrics.firstPageBudgetPx,
+        measuredMetrics.nextPageBudgetPx,
+        measuredMetrics.signatureReservePx
+      );
+    }
+    const fallbackHeights = config.visits.map(estimateStudentHistoryRowHeight);
     const hasHealthProfile = config.healthProfiles.length > 0;
-    return paginateRows(
+    return paginateRowsByHeights(
       config.visits,
-      estimateStudentHistoryRowHeight,
-      hasHealthProfile ? 690 : 725,
-      855,
-      112
+      fallbackHeights,
+      hasHealthProfile ? 650 : 690,
+      845,
+      130
     );
-  }, [config]);
+  }, [config, measuredMetrics]);
 
   const totalPages = useMemo(() => {
     if (config.type === 'daily-log') return Math.max(1, dailyLogPages.length);
@@ -204,25 +392,14 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
     return 1;
   }, [config.type, dailyLogPages.length, studentHistoryPages.length]);
 
-  // Compute title & filename
-  const { docTitle, defaultFilename } = useMemo(() => {
-    const filename = getPrintReportPdfFilename(config);
+  const docTitle = useMemo(() => {
     if (config.type === 'daily-log') {
-      return {
-        docTitle: `Daily Student Visit Log — ${config.date}`,
-        defaultFilename: filename,
-      };
+      return `Daily Visit Log — ${config.date}`;
     }
     if (config.type === 'student-history') {
-      return {
-        docTitle: `Health & Visit Record — ${config.student.full_name}`,
-        defaultFilename: filename,
-      };
+      return `Health Record — ${formatStudentName(config.student.full_name) || config.student.full_name}`;
     }
-    return {
-      docTitle: `Infirmary Visit Slip — ${config.student.full_name}`,
-      defaultFilename: filename,
-    };
+    return `Visit Slip — ${formatStudentName(config.student.full_name) || config.student.full_name}`;
   }, [config]);
 
   // Responsive A4 Fit Calculation
@@ -245,18 +422,19 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
     return () => window.removeEventListener('resize', handleResize);
   }, [isAutoFit]);
 
-  // Allow closing Print Preview with the Escape key
+  // Allow closing Print Preview with Escape
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
         onClose();
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [onClose]);
 
-  // Zoom controls
   const handleZoomIn = () => {
     setIsAutoFit(false);
     setScale((prev) => Math.min(1.5, Math.round((prev + 0.15) * 100) / 100));
@@ -277,11 +455,10 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
     setScale(1);
   };
 
-  // Print Handler
   const handlePrint = () => {
     setIsPrinting(true);
     setNotification({
-      message: 'Triggering print dialog... If your browser/preview blocks it, tap "Download A4" below.',
+      message: 'Opening print dialog... If blocked by your browser, use Download PDF.',
       type: 'info',
     });
 
@@ -294,32 +471,24 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
       console.warn('System window.print failed:', err);
       setIsPrinting(false);
       setNotification({
-        message:
-          'Direct print was restricted by the browser preview. Please tap "Download PDF" to save or print!',
+        message: 'Direct print is unavailable in this preview. Use Download PDF to save or print.',
         type: 'warn',
       });
     }
   };
 
-  // Real PDF Downloader (A4 Portrait)
-  const handleDownloadPdf = () => {
+  const handleDownloadPdf = async () => {
     try {
-      const savedFilename = downloadPrintReportPdf(config, staffName);
-      setNotification({
-        message: `Downloaded "${savedFilename || defaultFilename}" as a printable A4 PDF.`,
-        type: 'success',
-      });
-      setTimeout(() => setNotification(null), 5000);
+      await downloadPrintReportPdf(config, staffName);
     } catch (err) {
       console.error('PDF Download error:', err);
       setNotification({
-        message: 'Could not generate PDF. Please try the print button or copy summary.',
+        message: 'Could not generate PDF. Please try Print or Copy.',
         type: 'warn',
       });
     }
   };
 
-  // Copy Plain Text Summary
   const handleCopySummary = () => {
     const text = generateTextSummary(config, staffName, todayIso);
     navigator.clipboard
@@ -327,7 +496,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
       .then(() => {
         setCopied(true);
         setNotification({
-          message: 'Summary copied to clipboard! Ready to paste in WhatsApp or Email.',
+          message: 'Summary copied to clipboard.',
           type: 'success',
         });
         setTimeout(() => {
@@ -337,7 +506,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
       })
       .catch(() => {
         setNotification({
-          message: 'Clipboard access is restricted in this browser view. Use "Download PDF" to save a copy.',
+          message: 'Clipboard access is restricted here. Use Download PDF instead.',
           type: 'warn',
         });
       });
@@ -345,8 +514,8 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
 
   // Shared Full School Letterhead (Page 1)
   const renderFullLetterhead = () => (
-    <div className="border-b-2 border-zinc-900 pb-3 mb-3.5 flex items-center justify-between gap-4 shrink-0">
-      <div className="flex items-center gap-3">
+    <div className="border-b-2 border-zinc-900 pb-3 mb-3 flex items-center justify-between gap-4 shrink-0">
+      <div className="flex items-center gap-3 min-w-0">
         <img
           src={SCHOOL_LOGO_URL}
           onError={(e) => {
@@ -356,19 +525,19 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
             }
           }}
           alt={`${SCHOOL_NAME} logo`}
-          className="h-12 w-auto object-contain shrink-0"
+          className="h-12 w-auto object-contain shrink-0 sva-logo-crisp"
         />
-        <div>
-          <h1 className="text-lg font-bold tracking-tight text-zinc-900 font-display leading-tight">
+        <div className="min-w-0">
+          <h1 className="text-[17px] font-bold tracking-tight text-zinc-950 font-display leading-tight">
             {SCHOOL_NAME}
           </h1>
           <p className="text-[11px] text-zinc-600 mt-0.5 font-medium">
-            School Infirmary &amp; Student Health Department
+            School Infirmary &amp; Student Health
           </p>
         </div>
       </div>
       <div className="text-right text-[11px] font-mono tabular-nums text-zinc-600 shrink-0">
-        <div className="font-semibold text-zinc-900">Official Health Record</div>
+        <div className="font-semibold text-zinc-950">Official Health Record</div>
         <div>Generated: {todayIso}</div>
       </div>
     </div>
@@ -377,35 +546,219 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
   // Compact Running Header (Page 2+)
   const renderRunningHeader = (subtitle: string) => (
     <div className="border-b border-zinc-300 pb-2 mb-3 flex items-center justify-between gap-4 text-[11px] shrink-0">
-      <div className="font-bold text-zinc-900 font-display">
+      <div className="font-bold text-zinc-950 font-display truncate">
         {SCHOOL_NAME} <span className="font-normal text-zinc-500">· {subtitle}</span>
       </div>
-      <div className="font-mono tabular-nums text-zinc-500">Generated: {todayIso}</div>
+      <div className="font-mono tabular-nums text-zinc-500 shrink-0">Generated: {todayIso}</div>
     </div>
   );
 
+  // Daily Log Summary Strip (Page 1)
+  const renderDailyLogSummaryStrip = (date: string, totalCount: number) => (
+    <div className="mb-3 bg-[#FAFAFB] border-y border-zinc-200 px-3 py-2 flex items-baseline justify-between gap-4 shrink-0">
+      <div className="min-w-0">
+        <h2 className="text-[13px] font-semibold text-zinc-950 font-display tracking-tight">
+          Daily Student Infirmary Log
+        </h2>
+        <p className="text-[10.5px] text-zinc-500">
+          Chronological infirmary attendance register
+        </p>
+      </div>
+      <div className="flex items-center gap-4 text-[11px] font-mono tabular-nums shrink-0">
+        <div>
+          <span className="text-zinc-500">Date: </span>
+          <strong className="text-zinc-950">{date}</strong>
+        </div>
+        <div>
+          <span className="text-zinc-500">Total Visits: </span>
+          <strong className="text-zinc-950">{totalCount}</strong>
+        </div>
+      </div>
+    </div>
+  );
+
+  // Daily Log Table Column Group (percentage widths sum to 100% across screen & browser print)
+  const renderDailyLogColGroup = () => (
+    <colgroup>
+      <col style={{ width: '4%' }} />
+      <col style={{ width: '10%' }} />
+      <col style={{ width: '21%' }} />
+      <col style={{ width: '12.5%' }} />
+      <col style={{ width: '15.5%' }} />
+      <col style={{ width: '18.5%' }} />
+      <col style={{ width: '18.5%' }} />
+    </colgroup>
+  );
+
+  const renderDailyLogTableHead = () => (
+    <tr className="bg-[#F5F5F6] border-t border-zinc-300 border-b-[1.5px] border-b-zinc-900 text-zinc-950 text-[10px] tracking-[0.01em]">
+      <th className="py-2 px-1.5 font-semibold text-center whitespace-nowrap">#</th>
+      <th className="py-2 px-1.5 font-semibold text-left whitespace-nowrap">Time</th>
+      <th className="py-2 px-2 font-semibold text-left">Student Name</th>
+      <th className="py-2 px-1.5 font-semibold text-left whitespace-nowrap">Class / Roll</th>
+      <th className="py-2 px-2 font-semibold text-left">Reason &amp; Obs.</th>
+      <th className="py-2 px-2 font-semibold text-left">Action Taken</th>
+      <th className="py-2 px-2 font-semibold text-left">Medicine Given</th>
+    </tr>
+  );
+
+  const renderDailyLogRow = (entry: DailyLogEntry, rowIdx: number) => {
+    const actionText = (entry.visit.action_taken || '').trim();
+    const noteText = (entry.visit.notes || '').trim();
+    const obsText = (entry.visit.observations || '').trim();
+    const displayName = formatStudentName(entry.student.full_name) || entry.student.full_name;
+    return (
+      <tr
+        key={entry.visit.visit_id}
+        className={`border-b border-zinc-200/90 align-top ${
+          rowIdx % 2 === 1 ? 'bg-[#FAFAFB]' : 'bg-white'
+        }`}
+      >
+        <td className="py-2 px-1.5 font-mono tabular-nums text-center text-zinc-500">
+          {entry.visitNumber}
+        </td>
+        <td className="py-2 px-1.5 font-mono tabular-nums whitespace-nowrap text-zinc-700">
+          {entry.visitTimeFormatted}
+        </td>
+        <td className="py-2 px-2 font-semibold text-zinc-950 break-words">
+          {displayName}
+        </td>
+        <td className="py-2 px-1.5 font-mono tabular-nums text-zinc-700 break-words">
+          {entry.student.section} · #{entry.student.roll_number}
+        </td>
+        <td className="py-2 px-2 break-words">
+          <div className="font-medium text-zinc-950">
+            <FormattedClinicalText text={entry.visit.reason || '—'} />
+          </div>
+          {obsText && (
+            <div className="text-[9.5px] text-zinc-500 mt-0.5 leading-[1.35]">
+              Obs: <FormattedClinicalText text={obsText} />
+            </div>
+          )}
+        </td>
+        <td className="py-2 px-2 text-zinc-800 break-words">
+          {actionText ? (
+            <>
+              <div>
+                <FormattedClinicalText text={actionText} />
+              </div>
+              {noteText && (
+                <div className="text-[9.5px] text-zinc-500 mt-0.5 leading-[1.35]">
+                  Note: <FormattedClinicalText text={noteText} />
+                </div>
+              )}
+            </>
+          ) : noteText ? (
+            <div className="text-[10px] text-zinc-600">
+              <FormattedClinicalText text={noteText} />
+            </div>
+          ) : (
+            <span className="text-zinc-400">—</span>
+          )}
+        </td>
+        <td className="py-2 px-2 text-zinc-900 font-medium break-words">
+          <FormattedClinicalText text={entry.medicineSummary || '—'} />
+        </td>
+      </tr>
+    );
+  };
+
+  // Student History Table Column Group & Rows
+  const renderStudentHistoryColGroup = () => (
+    <colgroup>
+      <col style={{ width: '16%' }} />
+      <col style={{ width: '30%' }} />
+      <col style={{ width: '30%' }} />
+      <col style={{ width: '24%' }} />
+    </colgroup>
+  );
+
+  const renderStudentHistoryTableHead = () => (
+    <tr className="bg-[#F5F5F6] border-t border-zinc-300 border-b-[1.5px] border-b-zinc-900 text-zinc-950 text-[10px] tracking-[0.01em]">
+      <th className="py-2 px-2 font-semibold text-left whitespace-nowrap">Date &amp; Time</th>
+      <th className="py-2 px-2 font-semibold text-left">Reason &amp; Observations</th>
+      <th className="py-2 px-2 font-semibold text-left">Action Taken / Resolution</th>
+      <th className="py-2 px-2 font-semibold text-left">Medicine Given</th>
+    </tr>
+  );
+
+  const renderStudentHistoryRow = (v: VisitRecord, rowIdx: number) => {
+    const actionText = (v.action_taken || '').trim();
+    const noteText = (v.notes || '').trim();
+    const obsText = (v.observations || '').trim();
+    return (
+      <tr
+        key={v.visit_id}
+        className={`border-b border-zinc-200/90 align-top ${
+          rowIdx % 2 === 1 ? 'bg-[#FAFAFB]' : 'bg-white'
+        }`}
+      >
+        <td className="py-2 px-2 font-mono tabular-nums whitespace-nowrap text-zinc-600">
+          <div className="font-semibold text-zinc-950">{extractDatePart(v.visit_datetime)}</div>
+          <div className="text-zinc-500">{formatTimeFromDatetime(v.visit_datetime)}</div>
+        </td>
+        <td className="py-2 px-2 break-words">
+          <div className="font-medium text-zinc-950">
+            <FormattedClinicalText text={v.reason || '—'} />
+          </div>
+          {obsText && (
+            <div className="text-[9.5px] text-zinc-500 mt-0.5 leading-[1.35]">
+              Obs: <FormattedClinicalText text={obsText} />
+            </div>
+          )}
+        </td>
+        <td className="py-2 px-2 text-zinc-800 break-words">
+          {actionText ? (
+            <>
+              <div>
+                <FormattedClinicalText text={actionText} />
+              </div>
+              {noteText && (
+                <div className="text-[9.5px] text-zinc-500 mt-0.5 leading-[1.35]">
+                  Note: <FormattedClinicalText text={noteText} />
+                </div>
+              )}
+            </>
+          ) : noteText ? (
+            <div className="text-[10px] text-zinc-600">
+              <FormattedClinicalText text={noteText} />
+            </div>
+          ) : (
+            <span className="text-zinc-400">—</span>
+          )}
+        </td>
+        <td className="py-2 px-2 font-medium text-zinc-900 break-words">
+          <FormattedClinicalText text={formatMedicineDisplay(v)} />
+        </td>
+      </tr>
+    );
+  };
+
   // Official Sign-off Block (Last Page Only)
   const renderSignatures = () => (
-    <div className="mt-6 pt-4 border-t border-zinc-300 flex items-start justify-between gap-8 text-xs shrink-0">
-      <div className="w-[210px]">
-        <p className="font-bold text-zinc-800 mb-9">Staff In-Charge Signature:</p>
-        <div className="border-b border-zinc-400 w-full mb-1"></div>
-        <p className="text-zinc-500 text-[11px]">Signature &amp; Name</p>
+    <div className="mt-6 pt-10 grid grid-cols-3 gap-8 text-xs shrink-0">
+      <div>
+        <div className="border-b border-zinc-400 w-full mb-1.5"></div>
+        <p className="font-semibold text-zinc-900">Nurse</p>
+        {staffName && <p className="text-zinc-500 text-[10.5px] mt-0.5">{staffName}</p>}
       </div>
-      <div className="w-[210px]">
-        <p className="font-bold text-zinc-800 mb-9">Principal Signature:</p>
-        <div className="border-b border-zinc-400 w-full mb-1"></div>
-        <p className="text-zinc-500 text-[11px]">Signature &amp; Date</p>
+      <div>
+        <div className="border-b border-zinc-400 w-full mb-1.5"></div>
+        <p className="font-semibold text-zinc-900">Bursar</p>
+      </div>
+      <div>
+        <div className="border-b border-zinc-400 w-full mb-1.5"></div>
+        <p className="font-semibold text-zinc-900">Principal</p>
       </div>
     </div>
   );
 
   // Page Footer
   const renderPageFooter = (pageNum: number, pageCount: number) => (
-    <div className="mt-auto pt-3 border-t border-zinc-200 flex items-center justify-between text-[10px] font-mono text-zinc-400 shrink-0">
+    <div className="mt-auto pt-2.5 border-t border-zinc-200 flex items-center justify-between text-[10px] font-mono tabular-nums text-zinc-500 shrink-0">
       <span>{SCHOOL_NAME} · Confidential Student Health Record</span>
       <span>
-        Page {pageNum} of {pageCount} · Valid with official signature
+        Page {pageNum} of {pageCount} · Official Infirmary Record
       </span>
     </div>
   );
@@ -424,15 +777,6 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
         key={`a4-page-${pageNum}`}
         className={!isLastPage ? 'print-page-break' : ''}
       >
-        {/* Subtle page indicator above each scrollable A4 sheet */}
-        {pageCount > 1 && (
-          <div className="no-print text-center mb-1.5">
-            <span className="inline-block px-2.5 py-0.5 text-[11px] font-mono tabular-nums font-medium text-slate-500">
-              Page {pageNum} of {pageCount}
-            </span>
-          </div>
-        )}
-
         <div
           style={{
             width: `${Math.round(A4_WIDTH_PX * scale)}px`,
@@ -441,22 +785,24 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
             overflow: 'hidden',
             margin: '0 auto',
           }}
-          className="print-scaled-container print:!w-full print:!h-auto print:!overflow-visible print:!static"
+          className="print-scaled-container"
         >
           <div
             data-testid={pageNum === 1 ? 'printable-a4-sheet' : `printable-a4-sheet-${pageNum}`}
             style={{
               width: `${A4_WIDTH_PX}px`,
-              minHeight: `${A4_HEIGHT_PX}px`,
+              height: `${A4_HEIGHT_PX}px`,
+              padding: `${SHEET_PAD_Y_PX}px ${SHEET_PAD_X_PX}px`,
+              boxSizing: 'border-box',
               transform: `scale(${scale})`,
               transformOrigin: 'top left',
               position: 'absolute',
               top: 0,
               left: 0,
             }}
-            className="print-sheet bg-white border border-slate-200/90 rounded-none sm:rounded-lg p-7 sm:p-8 text-zinc-900 shadow-[0_12px_40px_rgba(15,23,42,0.08)] flex flex-col print:!shadow-none print:!border-none print:!p-0 print:!transform-none print:!w-full print:!static print:!min-h-0"
+            className="print-sheet bg-white rounded-none sm:rounded-md text-zinc-950 flex flex-col justify-between"
           >
-            {content}
+            <div className="flex flex-col flex-1 min-h-0">{content}</div>
           </div>
         </div>
       </div>
@@ -466,175 +812,227 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
   return (
     <div
       ref={containerRef}
-      className="min-h-screen bg-[#F1F5F9] py-3 sm:py-6 px-2 sm:px-4 text-slate-900 print:bg-white print:p-0"
+      className="print-report-root modal-backdrop-enter min-h-screen bg-[#F4F5F7] py-4 sm:py-6 px-3 sm:px-5 text-zinc-900"
     >
-      {/* SCREEN-ONLY TOOLBAR */}
-      <div className="no-print max-w-4xl mx-auto mb-4 space-y-2.5">
-        {/* Top bar: Title + Primary Actions */}
-        <div className="bg-white border border-slate-200/80 rounded-2xl p-3.5 sm:p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-slate-50 border border-slate-200/80 text-teal-700 flex items-center justify-center shrink-0">
-              <FileCheck2 className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h1 className="text-sm sm:text-base font-semibold text-slate-900 font-display tracking-tight truncate">
-                  A4 Print Preview
-                </h1>
-                <span className="text-slate-300" aria-hidden="true">·</span>
-                <span className="text-[11px] font-mono tabular-nums font-medium text-teal-700">
-                  {totalPages} {totalPages === 1 ? 'Page' : 'Pages'} · A4
-                </span>
+      {/* OFFSCREEN MEASUREMENT SANDBOX (EXACT 710px A4 CONTENT WIDTH — NEVER PRINTED) */}
+      {(config.type === 'daily-log' || config.type === 'student-history') && (
+        <div
+          aria-hidden="true"
+          className="no-print"
+          style={{
+            position: 'fixed',
+            top: 0,
+            left: '-10000px',
+            width: `${INNER_WIDTH_PX}px`,
+            visibility: 'hidden',
+            pointerEvents: 'none',
+            zIndex: -1,
+          }}
+        >
+          <div ref={measurePage1HeaderRef}>
+            {renderFullLetterhead()}
+            {config.type === 'daily-log' ? (
+              renderDailyLogSummaryStrip(config.date, config.entries.length)
+            ) : (
+              <div className="mb-3.5 bg-[#FAFAFB] border-y border-zinc-200 px-3.5 py-2.5 shrink-0">
+                <div className="flex items-baseline justify-between border-b border-zinc-200 pb-2 mb-2">
+                  <h2 className="text-[13px] font-semibold text-zinc-950 font-display tracking-tight">
+                    {config.startDate || config.endDate
+                      ? `Student Health History (${config.startDate || 'Start'} to ${config.endDate || 'Present'})`
+                      : 'Student Health & Infirmary History'}
+                  </h2>
+                  <span className="text-[11px] font-mono tabular-nums text-zinc-600">
+                    Total Visits: <strong className="text-zinc-950">{config.visits.length}</strong>
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-3 text-xs">
+                  <div>
+                    <span className="text-zinc-500 block text-[11px]">Student Name</span>
+                    <span className="font-bold text-zinc-900">
+                      {formatStudentName(config.student.full_name) || config.student.full_name}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-zinc-500 block text-[11px]">Class &amp; Roll Number</span>
+                    <span className="font-mono tabular-nums font-medium text-zinc-800">
+                      {config.student.section} · Roll #{config.student.roll_number}
+                      {config.student.gr_number ? ` · GR ${config.student.gr_number}` : ''}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-zinc-500 block text-[11px]">Latest Height / Weight</span>
+                    <span className="font-mono tabular-nums font-medium text-zinc-800">
+                      {formatMeasurementWithBmi(config.latestMeasurement)}
+                    </span>
+                  </div>
+                </div>
+                {config.healthProfiles.length > 0 && (
+                  <div className="mt-2 pt-2 border-t border-zinc-200 text-xs">
+                    <span className="text-zinc-500 font-medium">Medical Profile / Care Notes: </span>
+                    <span className="text-zinc-800 font-semibold">
+                      {config.healthProfiles
+                        .map((h) => `${h.condition_or_note} (${h.status})`)
+                        .join('; ')}
+                    </span>
+                  </div>
+                )}
               </div>
-              <p className="text-[11px] sm:text-xs text-slate-500 truncate mt-0.5">{docTitle}</p>
-            </div>
+            )}
           </div>
 
-          {/* Action Button Group */}
-          <div className="flex items-center gap-2 shrink-0 flex-wrap">
-            <button
-              type="button"
-              onClick={onClose}
-              className="h-9 px-3 text-xs font-medium text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200/70 rounded-xl transition-colors flex items-center gap-1.5 shrink-0 cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-              <span>Close</span>
-            </button>
+          <div ref={measureNextHeaderRef}>
+            {config.type === 'daily-log'
+              ? renderRunningHeader(`Daily Student Infirmary Log (${config.date}) — Cont.`)
+              : renderRunningHeader(
+                  `${formatStudentName(config.student.full_name) || config.student.full_name} (${config.student.section} · #${config.student.roll_number}) — Health History Cont.`
+                )}
+          </div>
 
-            <button
-              type="button"
-              onClick={handleCopySummary}
-              title="Copy text summary to clipboard"
-              className="h-9 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-200/80 hover:bg-slate-50 rounded-xl transition-colors flex items-center gap-1.5 shrink-0 cursor-pointer"
-            >
-              {copied ? (
-                <Check className="w-3.5 h-3.5 text-teal-700" />
-              ) : (
-                <Copy className="w-3.5 h-3.5 text-slate-500" />
-              )}
-              <span className="hidden xs:inline">{copied ? 'Copied' : 'Copy'}</span>
-            </button>
+          <table className="w-full table-fixed text-left border-collapse text-[10.5px] leading-[1.4]">
+            {config.type === 'daily-log'
+              ? renderDailyLogColGroup()
+              : renderStudentHistoryColGroup()}
+            <thead ref={measureTheadRef}>
+              {config.type === 'daily-log'
+                ? renderDailyLogTableHead()
+                : renderStudentHistoryTableHead()}
+            </thead>
+            <tbody ref={measureTbodyRef}>
+              {config.type === 'daily-log'
+                ? config.entries.map((entry, idx) => renderDailyLogRow(entry, idx))
+                : config.visits.map((v, idx) => renderStudentHistoryRow(v, idx))}
+            </tbody>
+          </table>
 
-            <button
-              type="button"
-              onClick={handleDownloadPdf}
-              title="Download printable A4 PDF document"
-              className="h-9 px-3.5 text-xs font-medium text-slate-700 hover:text-teal-800 bg-white hover:bg-teal-50/50 border border-slate-200/80 hover:border-teal-200 rounded-xl transition-colors flex items-center gap-1.5 shrink-0 cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5 text-teal-700" />
-              <span>Download PDF</span>
-            </button>
+          <div ref={measureSignaturesRef}>{renderSignatures()}</div>
+          <div ref={measureFooterRef}>{renderPageFooter(1, 1)}</div>
+        </div>
+      )}
 
-            <button
-              type="button"
-              onClick={handlePrint}
-              disabled={isPrinting}
-              className="h-9 px-4 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-xl transition-colors flex items-center gap-1.5 shrink-0 cursor-pointer"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              <span>Print / Save PDF</span>
-            </button>
+      {/* SCREEN-ONLY UNIFIED TOOLBAR */}
+      <div className="no-print max-w-4xl mx-auto mb-5 space-y-2.5">
+        <div className="bg-white border border-zinc-200/80 rounded-2xl px-4 py-3 sm:px-5 sm:py-3.5 shadow-[0_1px_3px_rgba(15,23,42,0.03)]">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            {/* Document Title + Page Meta */}
+            <div className="min-w-0">
+              <h1 className="text-sm sm:text-base font-semibold text-zinc-950 font-display tracking-tight truncate">
+                {docTitle}
+              </h1>
+              <p className="text-xs text-zinc-500 mt-0.5 tabular-nums">
+                A4 Portrait · {totalPages} {totalPages === 1 ? 'page' : 'pages'}
+              </p>
+            </div>
+
+            {/* Zoom + Primary Actions */}
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <div className="inline-flex items-center gap-1 pr-2 mr-0.5 border-r border-zinc-200/80">
+                <button
+                  type="button"
+                  onClick={handleZoomOut}
+                  aria-label="Zoom out"
+                  className="w-8 h-8 flex items-center justify-center rounded-lg hover:bg-zinc-100 text-zinc-600 transition-colors cursor-pointer"
+                >
+                  <ZoomOut className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleFitPage}
+                  title="Fit full page to screen"
+                  className={`px-2.5 h-8 rounded-lg text-xs font-medium transition-colors inline-flex items-center gap-1 cursor-pointer ${
+                    isAutoFit
+                      ? 'bg-zinc-100 text-zinc-950 font-semibold'
+                      : 'text-zinc-600 hover:bg-zinc-100'
+                  }`}
+                >
+                  <Maximize2 className="w-3 h-3" />
+                  <span>Fit</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleZoom100}
+                  title="View actual 100% size"
+                  className={`px-2 h-8 rounded-lg text-xs font-mono tabular-nums transition-colors cursor-pointer ${
+                    !isAutoFit && scale === 1
+                      ? 'bg-zinc-100 text-zinc-950 font-semibold'
+                      : 'text-zinc-600 hover:bg-zinc-100'
+                  }`}
+                >
+                  {isAutoFit ? '100%' : `${Math.round(scale * 100)}%`}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleZoomIn}
+                  aria-label="Zoom in"
+                  className="w-8 h-8 flex items-center justify-center rounded-lg hover:bg-zinc-100 text-zinc-600 transition-colors cursor-pointer"
+                >
+                  <ZoomIn className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleCopySummary}
+                title="Copy text summary"
+                className="h-8 px-3 text-xs font-medium text-zinc-700 bg-white border border-zinc-200/90 hover:bg-zinc-50 rounded-xl transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {copied ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-600" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5 text-zinc-500" />
+                )}
+                <span>{copied ? 'Copied' : 'Copy'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleDownloadPdf}
+                className="h-8 px-3 text-xs font-medium text-zinc-700 bg-white border border-zinc-200/90 hover:bg-zinc-50 rounded-xl transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5 text-zinc-500" />
+                <span>Download PDF</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handlePrint}
+                disabled={isPrinting}
+                className="h-8 px-3.5 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 rounded-xl transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Print</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close print preview"
+                className="h-8 w-8 text-zinc-500 hover:text-zinc-950 hover:bg-zinc-100 rounded-xl transition-colors inline-flex items-center justify-center shrink-0 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
         </div>
 
-        {/* View Mode & Zoom Controls Toolbar */}
-        <div className="bg-white border border-slate-200/80 rounded-xl px-3 py-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)] flex flex-wrap items-center justify-between gap-2.5">
-          {/* View mode segmented switcher */}
-          <div className="inline-flex items-center bg-slate-100/90 p-0.5 rounded-lg text-xs font-medium text-slate-600">
-            <button
-              type="button"
-              onClick={() => setViewMode('a4-paper')}
-              className={`px-3 py-1 rounded-md transition-all flex items-center gap-1.5 cursor-pointer ${
-                viewMode === 'a4-paper'
-                  ? 'bg-white text-slate-900 font-semibold shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <FileText className="w-3.5 h-3.5 text-teal-700" />
-              <span>A4 Paper View</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('mobile-cards')}
-              className={`px-3 py-1 rounded-md transition-all flex items-center gap-1.5 cursor-pointer ${
-                viewMode === 'mobile-cards'
-                  ? 'bg-white text-slate-900 font-semibold shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <Smartphone className="w-3.5 h-3.5 text-teal-700" />
-              <span>Mobile Cards</span>
-            </button>
-          </div>
-
-          {/* Paper Zoom Controls */}
-          {viewMode === 'a4-paper' && (
-            <div className="flex items-center gap-1.5 text-xs">
-              <span className="text-[11px] font-mono tabular-nums text-slate-500 mr-1 hidden xs:inline">
-                {Math.round(scale * 100)}%
-              </span>
-              <button
-                type="button"
-                onClick={handleZoomOut}
-                aria-label="Zoom out"
-                className="w-7 h-7 flex items-center justify-center rounded-lg bg-white border border-slate-200/80 hover:bg-slate-50 text-slate-600 cursor-pointer"
-              >
-                <ZoomOut className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={handleFitPage}
-                title="Fit full page to phone screen"
-                className={`px-2.5 h-7 rounded-lg text-[11px] font-medium border transition-colors flex items-center gap-1 cursor-pointer ${
-                  isAutoFit
-                    ? 'bg-slate-900 border-slate-900 text-white font-semibold'
-                    : 'bg-white border-slate-200/80 text-slate-700 hover:bg-slate-50'
-                }`}
-              >
-                <Maximize2 className="w-3 h-3" />
-                <span>Fit Page</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleZoom100}
-                title="View actual 100% size"
-                className={`px-2 h-7 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer ${
-                  !isAutoFit && scale === 1
-                    ? 'bg-slate-900 border-slate-900 text-white font-semibold'
-                    : 'bg-white border-slate-200/80 text-slate-700 hover:bg-slate-50'
-                }`}
-              >
-                100%
-              </button>
-              <button
-                type="button"
-                onClick={handleZoomIn}
-                aria-label="Zoom in"
-                className="w-7 h-7 flex items-center justify-center rounded-lg bg-white border border-slate-200/80 hover:bg-slate-50 text-slate-600 cursor-pointer"
-              >
-                <ZoomIn className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* Dynamic Notification / Helper Banner */}
+        {/* Dynamic Notification */}
         {notification && (
           <div
-            className={`px-3.5 py-2.5 rounded-xl border text-xs flex items-start gap-2.5 transition-all ${
+            className={`px-3.5 py-2.5 rounded-xl border text-xs flex items-center justify-between gap-2.5 transition-all ${
               notification.type === 'success'
-                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                ? 'bg-emerald-50/90 border-emerald-200/80 text-emerald-900'
                 : notification.type === 'warn'
-                  ? 'bg-amber-50 border-amber-200 text-amber-900'
-                  : 'bg-sky-50 border-sky-200 text-sky-900'
+                  ? 'bg-amber-50/90 border-amber-200/80 text-amber-900'
+                  : 'bg-white border-zinc-200/90 text-zinc-700'
             }`}
           >
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            <div className="flex-1 font-medium leading-relaxed">{notification.message}</div>
+            <div className="flex items-center gap-2 font-medium">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{notification.message}</span>
+            </div>
             <button
               type="button"
               onClick={() => setNotification(null)}
-              className="text-current opacity-70 hover:opacity-100 p-0.5 cursor-pointer"
+              className="text-current opacity-60 hover:opacity-100 p-0.5 cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -642,535 +1040,231 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
         )}
       </div>
 
-      {/* VIEW MODE 1: AUTHENTIC PAGINATED A4 SHEETS */}
-      {viewMode === 'a4-paper' && (
-        <div className="w-full flex flex-col items-center gap-5 overflow-x-auto print:overflow-visible print:w-full print:block print:gap-0 pb-12 sm:pb-8">
-          {/* REPORT TYPE 1: DAILY STUDENT VISIT LOG */}
-          {config.type === 'daily-log' &&
-            dailyLogPages.map((page, pageIdx) =>
-              renderA4Sheet(
-                pageIdx,
-                dailyLogPages.length,
-                <>
-                  {pageIdx === 0 ? (
-                    <>
-                      {renderFullLetterhead()}
-                      <div className="mb-3 bg-zinc-50 border border-zinc-200 px-3.5 py-2 flex items-baseline justify-between shrink-0">
-                        <div>
-                          <h2 className="text-[13px] font-bold text-zinc-900 font-display uppercase tracking-wide">
-                            Daily Student Infirmary Log
-                          </h2>
-                          <p className="text-[11px] text-zinc-600">
-                            Chronological infirmary attendance register
-                          </p>
-                        </div>
-                        <div className="flex items-center gap-4 text-[11px] font-mono tabular-nums">
-                          <div>
-                            <span className="text-zinc-500">Log Date: </span>
-                            <strong className="text-zinc-900">{config.date}</strong>
-                          </div>
-                          <div>
-                            <span className="text-zinc-500">Total Visits: </span>
-                            <strong className="text-zinc-900">{config.entries.length}</strong>
-                          </div>
-                        </div>
+      {/* SCROLLABLE PAGINATED A4 SHEETS */}
+      <div className="print-sheets-stack w-full flex flex-col items-center gap-5 overflow-x-auto pb-12 sm:pb-8">
+        {/* REPORT TYPE 1: DAILY STUDENT VISIT LOG */}
+        {config.type === 'daily-log' &&
+          dailyLogPages.map((page, pageIdx) =>
+            renderA4Sheet(
+              pageIdx,
+              dailyLogPages.length,
+              <>
+                {pageIdx === 0 ? (
+                  <>
+                    {renderFullLetterhead()}
+                    {renderDailyLogSummaryStrip(config.date, config.entries.length)}
+                  </>
+                ) : (
+                  renderRunningHeader(`Daily Student Infirmary Log (${config.date}) — Cont.`)
+                )}
+
+                {config.entries.length === 0 ? (
+                  <div className="border-y border-zinc-200 py-12 text-center text-sm text-zinc-500">
+                    No student visits recorded for {config.date}.
+                  </div>
+                ) : page.items.length > 0 ? (
+                  <table className="w-full table-fixed text-left border-collapse text-[10.5px] leading-[1.4]">
+                    {renderDailyLogColGroup()}
+                    <thead>{renderDailyLogTableHead()}</thead>
+                    <tbody>
+                      {page.items.map((entry, rowIdx) => renderDailyLogRow(entry, rowIdx))}
+                    </tbody>
+                  </table>
+                ) : null}
+
+                {page.showSignatures && renderSignatures()}
+                {renderPageFooter(pageIdx + 1, dailyLogPages.length)}
+              </>
+            )
+          )}
+
+        {/* REPORT TYPE 2: STUDENT HEALTH & VISIT HISTORY */}
+        {config.type === 'student-history' &&
+          studentHistoryPages.map((page, pageIdx) =>
+            renderA4Sheet(
+              pageIdx,
+              studentHistoryPages.length,
+              <>
+                {pageIdx === 0 ? (
+                  <>
+                    {renderFullLetterhead()}
+                    <div className="mb-3.5 bg-[#FAFAFB] border-y border-zinc-200 px-3.5 py-2.5 shrink-0">
+                      <div className="flex items-baseline justify-between border-b border-zinc-200 pb-2 mb-2">
+                        <h2 className="text-[13px] font-semibold text-zinc-950 font-display tracking-tight">
+                          {config.startDate || config.endDate
+                            ? `Student Health History (${config.startDate || 'Start'} to ${config.endDate || 'Present'})`
+                            : 'Student Health & Infirmary History'}
+                        </h2>
+                        <span className="text-[11px] font-mono tabular-nums text-zinc-600">
+                          Total Visits: <strong className="text-zinc-950">{config.visits.length}</strong>
+                        </span>
                       </div>
-                    </>
-                  ) : (
-                    renderRunningHeader(`Daily Student Infirmary Log (${config.date}) — Cont.`)
-                  )}
 
-                  {config.entries.length === 0 ? (
-                    <div className="border border-zinc-300 py-12 text-center text-sm text-zinc-500">
-                      No student visits recorded for {config.date}.
-                    </div>
-                  ) : page.items.length > 0 ? (
-                    <table className="w-full text-left border-collapse border border-zinc-300 text-[11px] leading-[1.35]">
-                      <thead>
-                        <tr className="bg-zinc-100 border-b border-zinc-300 text-zinc-800">
-                          <th className="py-1.5 px-1.5 border-r border-zinc-300 font-semibold w-8 text-center">
-                            #
-                          </th>
-                          <th className="py-1.5 px-2 border-r border-zinc-300 font-semibold w-[70px]">
-                            Time
-                          </th>
-                          <th className="py-1.5 px-2 border-r border-zinc-300 font-semibold w-[142px]">
-                            Student Name
-                          </th>
-                          <th className="py-1.5 px-2 border-r border-zinc-300 font-semibold w-[96px]">
-                            Section / Roll
-                          </th>
-                          <th className="py-1.5 px-2 border-r border-zinc-300 font-semibold">
-                            Reason &amp; Observations
-                          </th>
-                          <th className="py-1.5 px-2 border-r border-zinc-300 font-semibold w-[132px]">
-                            Action Taken
-                          </th>
-                          <th className="py-1.5 px-2 font-semibold w-[134px]">Medicine Given</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {page.items.map((entry) => (
-                          <tr
-                            key={entry.visit.visit_id}
-                            className="border-b border-zinc-300 align-top"
-                          >
-                            <td className="py-1.5 px-1.5 border-r border-zinc-300 font-mono tabular-nums text-center text-zinc-600">
-                              {entry.visitNumber}
-                            </td>
-                            <td className="py-1.5 px-2 border-r border-zinc-300 font-mono tabular-nums whitespace-nowrap text-zinc-700">
-                              {entry.visitTimeFormatted}
-                            </td>
-                            <td className="py-1.5 px-2 border-r border-zinc-300 font-semibold text-zinc-900">
-                              {entry.student.full_name}
-                            </td>
-                            <td className="py-1.5 px-2 border-r border-zinc-300 font-mono tabular-nums whitespace-nowrap text-zinc-700">
-                              {entry.student.section} · #{entry.student.roll_number}
-                            </td>
-                            <td className="py-1.5 px-2 border-r border-zinc-300">
-                              <div className="font-semibold text-zinc-900">{entry.visit.reason}</div>
-                              {entry.visit.observations && (
-                                <div className="text-[10px] text-zinc-600 mt-0.5">
-                                  Obs: {entry.visit.observations}
-                                </div>
-                              )}
-                            </td>
-                            <td className="py-1.5 px-2 border-r border-zinc-300 text-zinc-800">
-                              <div>{entry.visit.action_taken}</div>
-                              {entry.visit.notes && (
-                                <div className="text-[10px] text-zinc-500 mt-0.5">
-                                  Note: {entry.visit.notes}
-                                </div>
-                              )}
-                            </td>
-                            <td className="py-1.5 px-2 text-zinc-900 font-medium">
-                              {entry.medicineSummary}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  ) : null}
-
-                  {page.showSignatures && renderSignatures()}
-                  {renderPageFooter(pageIdx + 1, dailyLogPages.length)}
-                </>
-              )
-            )}
-
-          {/* REPORT TYPE 2: STUDENT HEALTH & VISIT HISTORY */}
-          {config.type === 'student-history' &&
-            studentHistoryPages.map((page, pageIdx) =>
-              renderA4Sheet(
-                pageIdx,
-                studentHistoryPages.length,
-                <>
-                  {pageIdx === 0 ? (
-                    <>
-                      {renderFullLetterhead()}
-                      <div className="mb-3.5 bg-zinc-50 border border-zinc-200 px-4 py-2.5 shrink-0">
-                        <div className="flex items-baseline justify-between border-b border-zinc-200 pb-2 mb-2">
-                          <h2 className="text-[13px] font-bold text-zinc-900 font-display uppercase tracking-wide">
-                            {config.startDate || config.endDate
-                              ? `Student Health History (${config.startDate || 'Start'} to ${config.endDate || 'Present'})`
-                              : 'Complete Student Health & Infirmary History'}
-                          </h2>
-                          <span className="text-[11px] font-mono tabular-nums text-zinc-600">
-                            Total Visits: <strong>{config.visits.length}</strong>
+                      <div className="grid grid-cols-3 gap-3 text-xs">
+                        <div>
+                          <span className="text-zinc-500 block text-[11px]">Student Name</span>
+                          <span className="font-bold text-zinc-900">
+                            {formatStudentName(config.student.full_name) || config.student.full_name}
                           </span>
                         </div>
-
-                        <div className="grid grid-cols-3 gap-3 text-xs">
-                          <div>
-                            <span className="text-zinc-500 block text-[11px]">Student Name</span>
-                            <span className="font-bold text-zinc-900">
-                              {config.student.full_name}
-                            </span>
-                          </div>
-                          <div>
-                            <span className="text-zinc-500 block text-[11px]">
-                              Class &amp; Roll Number
-                            </span>
-                            <span className="font-mono tabular-nums font-medium text-zinc-800">
-                              {config.student.section} · Roll #{config.student.roll_number}
-                            </span>
-                          </div>
-                          <div>
-                            <span className="text-zinc-500 block text-[11px]">
-                              Latest Height / Weight
-                            </span>
-                            <span className="font-mono tabular-nums font-medium text-zinc-800">
-                              {config.latestMeasurement
-                                ? `${config.latestMeasurement.height_cm} cm / ${config.latestMeasurement.weight_kg} kg`
-                                : 'Not recorded'}
-                            </span>
-                          </div>
-                        </div>
-
-                        {config.healthProfiles.length > 0 && (
-                          <div className="mt-2 pt-2 border-t border-zinc-200 text-xs">
-                            <span className="text-zinc-500 font-medium">
-                              Medical Profile / Care Notes:{' '}
-                            </span>
-                            <span className="text-zinc-800 font-semibold">
-                              {config.healthProfiles
-                                .map((h) => `${h.condition_or_note} (${h.status})`)
-                                .join('; ')}
-                            </span>
-                          </div>
-                        )}
-                      </div>
-                    </>
-                  ) : (
-                    renderRunningHeader(
-                      `${config.student.full_name} (${config.student.section} · #${config.student.roll_number}) — Health History Cont.`
-                    )
-                  )}
-
-                  {config.visits.length === 0 ? (
-                    <div className="border border-zinc-300 py-10 text-center text-xs text-zinc-500">
-                      No visits recorded for this student in the selected period.
-                    </div>
-                  ) : page.items.length > 0 ? (
-                    <table className="w-full text-left border-collapse border border-zinc-300 text-[11px] leading-[1.35]">
-                      <thead>
-                        <tr className="bg-zinc-100 border-b border-zinc-300 text-zinc-800">
-                          <th className="py-1.5 px-2.5 border-r border-zinc-300 font-semibold w-28">
-                            Date &amp; Time
-                          </th>
-                          <th className="py-1.5 px-2.5 border-r border-zinc-300 font-semibold">
-                            Reason &amp; Observations
-                          </th>
-                          <th className="py-1.5 px-2.5 border-r border-zinc-300 font-semibold">
-                            Action Taken / Resolution
-                          </th>
-                          <th className="py-1.5 px-2.5 font-semibold w-40">Medicine Given</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {page.items.map((v) => (
-                          <tr key={v.visit_id} className="border-b border-zinc-300 align-top">
-                            <td className="py-1.5 px-2.5 border-r border-zinc-300 font-mono tabular-nums whitespace-nowrap text-zinc-700">
-                              <div className="font-semibold text-zinc-900">
-                                {extractDatePart(v.visit_datetime)}
-                              </div>
-                              <div className="text-zinc-500">
-                                {formatTimeFromDatetime(v.visit_datetime)}
-                              </div>
-                            </td>
-                            <td className="py-1.5 px-2.5 border-r border-zinc-300">
-                              <div className="font-semibold text-zinc-900">{v.reason}</div>
-                              {v.observations && (
-                                <div className="text-[10px] text-zinc-600 mt-0.5">
-                                  Obs: {v.observations}
-                                </div>
-                              )}
-                            </td>
-                            <td className="py-1.5 px-2.5 border-r border-zinc-300 text-zinc-800">
-                              <div>{v.action_taken}</div>
-                              {v.notes && (
-                                <div className="text-[10px] text-zinc-500 mt-0.5">
-                                  Note: {v.notes}
-                                </div>
-                              )}
-                            </td>
-                            <td className="py-1.5 px-2.5 font-medium text-zinc-900">
-                              {formatMedicineDisplay(v)}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  ) : null}
-
-                  {page.showSignatures && renderSignatures()}
-                  {renderPageFooter(pageIdx + 1, studentHistoryPages.length)}
-                </>
-              )
-            )}
-
-          {/* REPORT TYPE 3: SINGLE VISIT SLIP */}
-          {config.type === 'single-visit' &&
-            renderA4Sheet(
-              0,
-              1,
-              <>
-                {renderFullLetterhead()}
-                <div>
-                  <div className="mb-4 bg-zinc-50 border border-zinc-200 px-4 py-2.5 flex items-baseline justify-between">
-                    <div>
-                      <h2 className="text-sm font-bold text-zinc-900 font-display uppercase tracking-wide">
-                        Individual Student Infirmary Visit Slip
-                      </h2>
-                      <p className="text-xs text-zinc-600">
-                        Visit ID:{' '}
-                        <span className="font-mono font-medium">{config.visit.visit_id}</span>
-                      </p>
-                    </div>
-                    <div className="text-xs font-mono tabular-nums">
-                      Date: <strong>{extractDatePart(config.visit.visit_datetime)}</strong> · Time:{' '}
-                      <strong>{formatTimeFromDatetime(config.visit.visit_datetime)}</strong>
-                    </div>
-                  </div>
-
-                  <div className="border border-zinc-300 divide-y divide-zinc-300 text-xs">
-                    {/* Patient identity strip: 2 clean columns (no Student ID) */}
-                    <div className="grid grid-cols-2 divide-x divide-zinc-300">
-                      <div className="p-3">
-                        <span className="text-zinc-500 block text-[11px]">Student Full Name</span>
-                        <span className="font-bold text-sm text-zinc-900">
-                          {config.student.full_name}
-                        </span>
-                      </div>
-                      <div className="p-3">
-                        <span className="text-zinc-500 block text-[11px]">
-                          Class &amp; Roll Number
-                        </span>
-                        <span className="font-mono font-bold text-sm text-zinc-900">
-                          {config.student.section} · Roll #{config.student.roll_number}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="p-3">
-                      <span className="text-zinc-500 block text-[11px] mb-0.5">
-                        Reason for Visit / Health Concern
-                      </span>
-                      <p className="font-bold text-zinc-900 text-sm">{config.visit.reason}</p>
-                    </div>
-
-                    <div className="p-3">
-                      <span className="text-zinc-500 block text-[11px] mb-0.5">
-                        Clinical Observations
-                      </span>
-                      <p className="text-zinc-800">{config.visit.observations || 'None recorded'}</p>
-                    </div>
-
-                    <div className="p-3">
-                      <span className="text-zinc-500 block text-[11px] mb-0.5">
-                        Care Provided / Action Taken
-                      </span>
-                      <p className="text-zinc-900 font-semibold">{config.visit.action_taken}</p>
-                    </div>
-
-                    <div className="p-3">
-                      <span className="text-zinc-500 block text-[11px] mb-0.5">
-                        Medication Administered
-                      </span>
-                      <p className="font-bold text-zinc-900">
-                        {formatMedicineDisplay(config.visit)}
-                      </p>
-                    </div>
-
-                    {config.visit.notes && (
-                      <div className="p-3">
-                        <span className="text-zinc-500 block text-[11px] mb-0.5">
-                          Additional Clinical Notes
-                        </span>
-                        <p className="text-zinc-700">{config.visit.notes}</p>
-                      </div>
-                    )}
-                  </div>
-                </div>
-                {renderSignatures()}
-                {renderPageFooter(1, 1)}
-              </>
-            )}
-        </div>
-      )}
-
-      {/* VIEW MODE 2: RESPONSIVE MOBILE CARDS VIEW */}
-      {viewMode === 'mobile-cards' && (
-        <div className="max-w-2xl mx-auto space-y-3 pb-16">
-          {config.type === 'daily-log' && (
-            <>
-              <div className="bg-white border border-stone-200 rounded-xl p-3 shadow-2xs flex items-center justify-between text-xs">
-                <span className="text-zinc-500">
-                  Date: <strong className="text-zinc-900">{config.date}</strong>
-                </span>
-                <span className="text-zinc-500">
-                  Total Visits: <strong className="text-teal-800">{config.entries.length}</strong>
-                </span>
-              </div>
-
-              {config.entries.length === 0 ? (
-                <div className="bg-white border border-stone-200 rounded-2xl p-8 text-center text-xs text-zinc-500">
-                  No student visits recorded for {config.date}.
-                </div>
-              ) : (
-                config.entries.map((entry) => (
-                  <div
-                    key={entry.visit.visit_id}
-                    className="bg-white border border-stone-200/90 rounded-2xl p-4 shadow-sm space-y-2.5 text-xs"
-                  >
-                    <div className="flex items-start justify-between gap-2 border-b border-stone-100 pb-2">
-                      <div className="flex items-center gap-2">
-                        <span className="w-6 h-6 rounded-lg bg-teal-50 border border-teal-200 text-teal-800 font-mono font-bold text-xs flex items-center justify-center">
-                          {entry.visitNumber}
-                        </span>
                         <div>
-                          <h3 className="font-bold text-zinc-900 text-sm">
-                            {entry.student.full_name}
-                          </h3>
-                          <p className="text-[11px] font-mono text-zinc-500">
-                            {entry.student.section} · Roll #{entry.student.roll_number}
-                          </p>
+                          <span className="text-zinc-500 block text-[11px]">
+                            Class &amp; Roll Number
+                          </span>
+                          <span className="font-mono tabular-nums font-medium text-zinc-800">
+                            {config.student.section} · Roll #{config.student.roll_number}
+                            {config.student.gr_number ? ` · GR ${config.student.gr_number}` : ''}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-zinc-500 block text-[11px]">
+                            Latest Height / Weight
+                          </span>
+                          <span className="font-mono tabular-nums font-medium text-zinc-800">
+                            {formatMeasurementWithBmi(config.latestMeasurement)}
+                          </span>
                         </div>
                       </div>
-                      <span className="font-mono text-xs font-semibold text-zinc-700 bg-stone-100 px-2 py-0.5 rounded-md">
-                        {entry.visitTimeFormatted}
+
+                      {config.healthProfiles.length > 0 && (
+                        <div className="mt-2 pt-2 border-t border-zinc-200 text-xs">
+                          <span className="text-zinc-500 font-medium">
+                            Medical Profile / Care Notes:{' '}
+                          </span>
+                          <span className="text-zinc-800 font-semibold">
+                            {config.healthProfiles
+                              .map((h) => `${h.condition_or_note} (${h.status})`)
+                              .join('; ')}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  renderRunningHeader(
+                    `${formatStudentName(config.student.full_name) || config.student.full_name} (${config.student.section} · #${config.student.roll_number}) — Health History Cont.`
+                  )
+                )}
+
+                {config.visits.length === 0 ? (
+                  <div className="border-y border-zinc-200 py-10 text-center text-xs text-zinc-500">
+                    No visits recorded for this student in the selected period.
+                  </div>
+                ) : page.items.length > 0 ? (
+                  <table className="w-full table-fixed text-left border-collapse text-[10.5px] leading-[1.4]">
+                    {renderStudentHistoryColGroup()}
+                    <thead>{renderStudentHistoryTableHead()}</thead>
+                    <tbody>
+                      {page.items.map((v, rowIdx) => renderStudentHistoryRow(v, rowIdx))}
+                    </tbody>
+                  </table>
+                ) : null}
+
+                {page.showSignatures && renderSignatures()}
+                {renderPageFooter(pageIdx + 1, studentHistoryPages.length)}
+              </>
+            )
+          )}
+
+        {/* REPORT TYPE 3: SINGLE VISIT SLIP */}
+        {config.type === 'single-visit' &&
+          renderA4Sheet(
+            0,
+            1,
+            <>
+              {renderFullLetterhead()}
+              <div>
+                <div className="mb-4 bg-[#FAFAFB] border-y border-zinc-200 px-3.5 py-2.5 flex items-baseline justify-between">
+                  <div>
+                    <h2 className="text-sm font-semibold text-zinc-950 font-display tracking-tight">
+                      Individual Student Infirmary Visit Slip
+                    </h2>
+                    <p className="text-xs text-zinc-500">
+                      Visit ID:{' '}
+                      <span className="font-mono font-medium text-zinc-700">{config.visit.visit_id}</span>
+                    </p>
+                  </div>
+                  <div className="text-xs font-mono tabular-nums text-zinc-700">
+                    Date: <strong className="text-zinc-950">{extractDatePart(config.visit.visit_datetime)}</strong> · Time:{' '}
+                    <strong className="text-zinc-950">{formatTimeFromDatetime(config.visit.visit_datetime)}</strong>
+                  </div>
+                </div>
+
+                <div className="border-y border-zinc-200 divide-y divide-zinc-200 text-xs">
+                  <div className="grid grid-cols-2 divide-x divide-zinc-200">
+                    <div className="p-3">
+                      <span className="text-zinc-500 block text-[11px]">Student Full Name</span>
+                      <span className="font-bold text-sm text-zinc-900">
+                        {formatStudentName(config.student.full_name) || config.student.full_name}
                       </span>
                     </div>
-
-                    <div className="space-y-1.5 pt-0.5">
-                      <div>
-                        <span className="text-[10px] uppercase font-bold text-zinc-400 block tracking-wider">
-                          Reason for Visit
-                        </span>
-                        <p className="font-semibold text-zinc-900 mt-0.5">{entry.visit.reason}</p>
-                        {entry.visit.observations && (
-                          <p className="text-zinc-600 text-[11px] mt-0.5">
-                            Obs: {entry.visit.observations}
-                          </p>
-                        )}
-                      </div>
-
-                      <div>
-                        <span className="text-[10px] uppercase font-bold text-zinc-400 block tracking-wider">
-                          Action Taken
-                        </span>
-                        <p className="text-zinc-800 mt-0.5">{entry.visit.action_taken}</p>
-                      </div>
-
-                      <div>
-                        <span className="text-[10px] uppercase font-bold text-zinc-400 block tracking-wider">
-                          Medication
-                        </span>
-                        <p className="font-medium text-teal-900 bg-teal-50/70 border border-teal-200/60 rounded-lg px-2 py-1 mt-0.5">
-                          {entry.medicineSummary}
-                        </p>
-                      </div>
+                    <div className="p-3">
+                      <span className="text-zinc-500 block text-[11px]">
+                        Class &amp; Roll Number
+                      </span>
+                      <span className="font-mono font-bold text-sm text-zinc-900">
+                        {config.student.section} · Roll #{config.student.roll_number}
+                      </span>
                     </div>
                   </div>
-                ))
-              )}
-            </>
-          )}
 
-          {config.type === 'student-history' && (
-            <>
-              <div className="bg-white border border-stone-200 rounded-2xl p-4 shadow-sm space-y-2 text-xs">
-                <div className="flex items-center justify-between border-b border-stone-100 pb-2">
-                  <h3 className="text-base font-bold text-zinc-900">{config.student.full_name}</h3>
-                  <span className="font-mono text-zinc-600">
-                    {config.student.section} · #{config.student.roll_number}
-                  </span>
-                </div>
-                <div className="text-[11px] pt-1">
-                  <span className="text-zinc-400 block">Latest Height / Weight</span>
-                  <span className="font-mono font-medium text-zinc-800">
-                    {config.latestMeasurement
-                      ? `${config.latestMeasurement.height_cm}cm / ${config.latestMeasurement.weight_kg}kg`
-                      : 'Not recorded'}
-                  </span>
-                </div>
-              </div>
-
-              {config.visits.map((v) => (
-                <div
-                  key={v.visit_id}
-                  className="bg-white border border-stone-200/90 rounded-2xl p-4 shadow-sm space-y-2 text-xs"
-                >
-                  <div className="flex items-center justify-between border-b border-stone-100 pb-2">
-                    <span className="font-mono font-bold text-zinc-800">
-                      {extractDatePart(v.visit_datetime)}
+                  <div className="p-3">
+                    <span className="text-zinc-500 block text-[11px] mb-0.5">
+                      Reason for Visit / Health Concern
                     </span>
-                    <span className="font-mono text-zinc-500">
-                      {formatTimeFromDatetime(v.visit_datetime)}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-[10px] uppercase font-bold text-zinc-400 block tracking-wider">
-                      Reason
-                    </span>
-                    <p className="font-semibold text-zinc-900 mt-0.5">{v.reason}</p>
-                  </div>
-                  <div>
-                    <span className="text-[10px] uppercase font-bold text-zinc-400 block tracking-wider">
-                      Action
-                    </span>
-                    <p className="text-zinc-800 mt-0.5">{v.action_taken}</p>
-                  </div>
-                  <div>
-                    <span className="text-[10px] uppercase font-bold text-zinc-400 block tracking-wider">
-                      Medicine
-                    </span>
-                    <p className="font-medium text-teal-900 bg-teal-50/70 border border-teal-200/60 rounded-lg px-2 py-1 mt-0.5">
-                      {formatMedicineDisplay(v)}
+                    <p className="font-bold text-zinc-900 text-sm">
+                      <FormattedClinicalText text={config.visit.reason} />
                     </p>
                   </div>
-                </div>
-              ))}
-            </>
-          )}
 
-          {config.type === 'single-visit' && (
-            <div className="bg-white border border-stone-200 rounded-2xl p-4 shadow-sm space-y-3 text-xs">
-              <div className="border-b border-stone-100 pb-2.5">
-                <span className="text-[10px] uppercase font-bold text-teal-700 block tracking-wider">
-                  Infirmary Visit Record
-                </span>
-                <h3 className="text-base font-bold text-zinc-900 mt-0.5">
-                  {config.student.full_name}
-                </h3>
-                <p className="text-zinc-500 font-mono text-[11px] mt-0.5">
-                  {config.student.section} · Roll #{config.student.roll_number}
-                </p>
-              </div>
-
-              <div className="space-y-2">
-                <div>
-                  <span className="text-[10px] uppercase font-bold text-zinc-400 block tracking-wider">
-                    Date &amp; Time
-                  </span>
-                  <p className="font-mono font-semibold text-zinc-800 mt-0.5">
-                    {extractDatePart(config.visit.visit_datetime)} at{' '}
-                    {formatTimeFromDatetime(config.visit.visit_datetime)}
-                  </p>
-                </div>
-
-                <div>
-                  <span className="text-[10px] uppercase font-bold text-zinc-400 block tracking-wider">
-                    Reason for Visit
-                  </span>
-                  <p className="font-bold text-zinc-900 mt-0.5">{config.visit.reason}</p>
-                  {config.visit.observations && (
-                    <p className="text-zinc-600 text-[11px] mt-0.5">
-                      Obs: {config.visit.observations}
+                  <div className="p-3">
+                    <span className="text-zinc-500 block text-[11px] mb-0.5">
+                      Clinical Observations
+                    </span>
+                    <p className="text-zinc-800">
+                      {config.visit.observations ? (
+                        <FormattedClinicalText text={config.visit.observations} />
+                      ) : (
+                        'None recorded'
+                      )}
                     </p>
+                  </div>
+
+                  <div className="p-3">
+                    <span className="text-zinc-500 block text-[11px] mb-0.5">
+                      Care Provided / Action Taken
+                    </span>
+                    <p className="text-zinc-900 font-semibold">
+                      <FormattedClinicalText text={config.visit.action_taken} />
+                    </p>
+                  </div>
+
+                  <div className="p-3">
+                    <span className="text-zinc-500 block text-[11px] mb-0.5">
+                      Medication Administered
+                    </span>
+                    <p className="font-bold text-zinc-900">
+                      <FormattedClinicalText text={formatMedicineDisplay(config.visit)} />
+                    </p>
+                  </div>
+
+                  {config.visit.notes && (
+                    <div className="p-3">
+                      <span className="text-zinc-500 block text-[11px] mb-0.5">
+                        Additional Clinical Notes
+                      </span>
+                      <p className="text-zinc-700">
+                        <FormattedClinicalText text={config.visit.notes} />
+                      </p>
+                    </div>
                   )}
                 </div>
-
-                <div>
-                  <span className="text-[10px] uppercase font-bold text-zinc-400 block tracking-wider">
-                    Care Provided
-                  </span>
-                  <p className="text-zinc-800 mt-0.5">{config.visit.action_taken}</p>
-                </div>
-
-                <div>
-                  <span className="text-[10px] uppercase font-bold text-zinc-400 block tracking-wider">
-                    Medication Given
-                  </span>
-                  <p className="font-medium text-teal-900 bg-teal-50 border border-teal-200 rounded-lg px-2.5 py-1.5 mt-0.5">
-                    {formatMedicineDisplay(config.visit)}
-                  </p>
-                </div>
               </div>
-            </div>
+              {renderSignatures()}
+              {renderPageFooter(1, 1)}
+            </>
           )}
-        </div>
-      )}
+      </div>
     </div>
   );
 };
@@ -1187,38 +1281,57 @@ function generateTextSummary(
     const list = config.entries
       .map(
         (e) =>
-          `[#${e.visitNumber}] ${e.visitTimeFormatted} | ${e.student.full_name} (${e.student.section} #${e.student.roll_number})\n` +
-          `  Reason: ${e.visit.reason}${e.visit.observations ? ` (Obs: ${e.visit.observations})` : ''}\n` +
-          `  Action: ${e.visit.action_taken}\n` +
-          `  Medicine: ${e.medicineSummary}\n`
+          `[#${e.visitNumber}] ${e.visitTimeFormatted} | ${formatStudentName(e.student.full_name) || e.student.full_name} (${e.student.section} #${e.student.roll_number})\n` +
+          `  Reason: ${stripRichFormatting(e.visit.reason)}${e.visit.observations ? ` (Obs: ${stripRichFormatting(e.visit.observations)})` : ''}\n` +
+          `  Action: ${stripRichFormatting(e.visit.action_taken)}\n` +
+          `  Medicine: ${stripRichFormatting(e.medicineSummary)}\n`
       )
       .join('\n');
     return `${header}DAILY STUDENT VISIT LOG\nLog Date: ${config.date}\nTotal Visits: ${config.entries.length}\nRecorded by: ${staffName}\n\n${list || 'No visits recorded.'}\n`;
   }
 
   if (config.type === 'student-history') {
+    const grPart = config.student.gr_number ? ` · GR No: ${config.student.gr_number}` : '';
+    const measLine = `Latest Height / Weight: ${formatMeasurementWithBmi(config.latestMeasurement)}${
+      config.latestMeasurement?.measurement_date ? ` (${config.latestMeasurement.measurement_date})` : ''
+    }`;
+    const healthLine =
+      config.healthProfiles.length > 0
+        ? `Medical Conditions / Allergies: ${config.healthProfiles
+            .map((h) => `${h.condition_or_note} (${h.status})`)
+            .join('; ')}`
+        : 'Medical Conditions / Allergies: None recorded';
     const list = config.visits
       .map(
         (v) =>
           `• ${extractDatePart(v.visit_datetime)} ${formatTimeFromDatetime(v.visit_datetime)}:\n` +
-          `  Reason: ${v.reason}\n` +
-          `  Action: ${v.action_taken}\n` +
-          `  Medicine: ${formatMedicineDisplay(v)}\n`
+          `  Reason: ${stripRichFormatting(v.reason)}${v.observations ? ` (Obs: ${stripRichFormatting(v.observations)})` : ''}\n` +
+          `  Care Provided: ${stripRichFormatting(v.action_taken)}\n` +
+          `  Medicine: ${stripRichFormatting(formatMedicineDisplay(v))}\n`
       )
       .join('\n');
-    return `${header}STUDENT HEALTH RECORD: ${config.student.full_name}\nSection: ${config.student.section} · Roll #${config.student.roll_number}\nTotal Visits: ${config.visits.length}\n\n${list || 'No visits recorded.'}\n`;
+    return (
+      `${header}STUDENT HEALTH RECORD: ${formatStudentName(config.student.full_name) || config.student.full_name}\n` +
+      `Section: ${config.student.section} · Roll #${config.student.roll_number}${grPart}\n` +
+      `${measLine}\n` +
+      `${healthLine}\n` +
+      `Total Visits: ${config.visits.length}\n\n` +
+      `${list || 'No visits recorded.'}\n`
+    );
   }
 
   // Single visit
+  const grPart = config.student.gr_number ? ` · GR No: ${config.student.gr_number}` : '';
   return (
     `${header}INDIVIDUAL VISIT SLIP\n` +
-    `Student: ${config.student.full_name} (${config.student.section} #${config.student.roll_number})\n` +
+    `Student: ${formatStudentName(config.student.full_name) || config.student.full_name} (${config.student.section} · Roll #${config.student.roll_number}${grPart})\n` +
     `Visit ID: ${config.visit.visit_id}\n` +
-    `Time: ${extractDatePart(config.visit.visit_datetime)} at ${formatTimeFromDatetime(config.visit.visit_datetime)}\n` +
-    `Reason: ${config.visit.reason}\n` +
-    `Observations: ${config.visit.observations || 'None'}\n` +
-    `Action Taken: ${config.visit.action_taken}\n` +
-    `Medicine Administered: ${formatMedicineDisplay(config.visit)}\n` +
-    `Recorded by: ${staffName}\n`
+    `Date & Time: ${extractDatePart(config.visit.visit_datetime)} at ${formatTimeFromDatetime(config.visit.visit_datetime)}\n` +
+    `Reason for Visit: ${stripRichFormatting(config.visit.reason)}\n` +
+    `Clinical Observations: ${stripRichFormatting(config.visit.observations) || 'None recorded'}\n` +
+    `Care Provided: ${stripRichFormatting(config.visit.action_taken)}\n` +
+    `Medicine Administered: ${stripRichFormatting(formatMedicineDisplay(config.visit))}\n` +
+    (config.visit.notes ? `Additional Notes: ${stripRichFormatting(config.visit.notes)}\n` : '') +
+    `Recorded by: ${stripRichFormatting(staffName)}\n`
   );
 }

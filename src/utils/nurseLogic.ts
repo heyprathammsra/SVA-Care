@@ -1,3 +1,5 @@
+import { stripRichFormatting } from './richText.ts';
+
 export interface StudentRecord {
   student_id: string;
   gr_number?: string;
@@ -12,16 +14,148 @@ export interface StudentRecord {
 export type MedicineStatus = 'none' | 'given' | 'not_recorded';
 export type VisitShiftPeriod = 'school_hours' | 'night';
 
+export interface VisitPresetRecord {
+  id: string;
+  label: string;
+  reason: string;
+  observations: string;
+  actionTaken: string;
+  medicineStatus: 'none' | 'given';
+  medicineName: string;
+  dosage: string;
+  dosageUnit: string;
+  route: string;
+  isCustom?: boolean;
+  updated_at?: string;
+}
+
 export interface InfirmarySettings {
   school_hours_start: string; // HH:mm 24-hour (default "07:30")
   school_hours_end: string; // HH:mm 24-hour (default "15:30")
+  custom_visit_presets?: VisitPresetRecord[];
   updated_at?: string;
+  presets_updated_at?: string;
 }
 
 export const DEFAULT_INFIRMARY_SETTINGS: InfirmarySettings = {
   school_hours_start: '07:30',
   school_hours_end: '15:30',
+  custom_visit_presets: [],
 };
+
+export const DEFAULT_CLINICAL_VISIT_PRESETS: VisitPresetRecord[] = [
+  {
+    id: 'abrasion',
+    label: 'Playground Scrape',
+    reason: 'Minor knee/elbow scrape during recess',
+    observations: 'Minor skin scrape; cleaned, no active bleeding, vitals normal.',
+    actionTaken: 'Cleaned wound with normal saline and antiseptic solution; applied sterile gauze dressing.',
+    medicineStatus: 'none',
+    medicineName: '',
+    dosage: '',
+    dosageUnit: 'ml',
+    route: 'Topical / Cutaneous',
+    isCustom: false,
+  },
+  {
+    id: 'headache-ors',
+    label: 'Headache + ORS',
+    reason: 'Mild headache and fatigue after class period',
+    observations: 'Afebrile (98.4°F), pulse normal. Mild dehydration suspected.',
+    actionTaken: 'Provided oral rehydration (ORS 200 ml) and 20 minutes rest in infirmary.',
+    medicineStatus: 'given',
+    medicineName: 'ORS Electoral Solution',
+    dosage: '200',
+    dosageUnit: 'ml',
+    route: 'Oral',
+    isCustom: false,
+  },
+  {
+    id: 'fever-pcm',
+    label: 'Fever + Paracetamol',
+    reason: 'Low-grade fever and throat irritation',
+    observations: 'Oral temperature 100.1°F; mild pharyngeal redness.',
+    actionTaken: 'Cold sponging performed; parent informed via school office and paracetamol administered per consent.',
+    medicineStatus: 'given',
+    medicineName: 'Paracetamol Suspension',
+    dosage: '5',
+    dosageUnit: 'ml',
+    route: 'Oral',
+    isCustom: false,
+  },
+  {
+    id: 'stomach-rest',
+    label: 'Stomach Ache + Rest',
+    reason: 'Mild stomach discomfort after mid-day tiffin',
+    observations: 'Abdomen soft, afebrile (98.2°F), no nausea.',
+    actionTaken: 'Warm water given and rested in infirmary for 15 minutes.',
+    medicineStatus: 'none',
+    medicineName: '',
+    dosage: '',
+    dosageUnit: 'ml',
+    route: 'Oral',
+    isCustom: false,
+  },
+  {
+    id: 'allergy-cetirizine',
+    label: 'Dust Allergy + Cetirizine',
+    reason: 'Allergic sneezing and nasal irritation',
+    observations: 'Clear chest, SpO2 99%, mild nasal congestion.',
+    actionTaken: 'Face washed with cool water; rested in ventilated infirmary.',
+    medicineStatus: 'given',
+    medicineName: 'Cetirizine Syrup',
+    dosage: '2.5',
+    dosageUnit: 'ml',
+    route: 'Oral',
+    isCustom: false,
+  },
+];
+
+export function normalizeVisitPresets(raw: unknown): VisitPresetRecord[] {
+  let list: unknown = raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    try {
+      list = JSON.parse(trimmed);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(list)) return [];
+  const seenIds = new Set<string>();
+  const out: VisitPresetRecord[] = [];
+  for (let idx = 0; idx < list.length && out.length < 50; idx++) {
+    const item = list[idx] as Record<string, unknown> | null;
+    if (!item || typeof item !== 'object') continue;
+    const label = String(item.label || '').trim().slice(0, 48);
+    const reason = String(item.reason || '').trim().slice(0, 240);
+    const actionTaken = String(item.actionTaken || item.action_taken || '').trim().slice(0, 300);
+    if (!label || !reason || !actionTaken) continue;
+    const rawId = String(item.id || '').trim().slice(0, 64);
+    const id = rawId && !seenIds.has(rawId) ? rawId : `custom-${idx + 1}-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 20)}`;
+    if (seenIds.has(id)) continue;
+    seenIds.add(id);
+    const medicineStatus: 'none' | 'given' = item.medicineStatus === 'given' ? 'given' : 'none';
+    const medicineName = medicineStatus === 'given' ? String(item.medicineName || '').trim().slice(0, 120) : '';
+    if (medicineStatus === 'given' && !medicineName) continue;
+    out.push({
+      id,
+      label,
+      reason,
+      observations: String(item.observations || '').trim().slice(0, 300),
+      actionTaken,
+      medicineStatus,
+      medicineName,
+      dosage: medicineStatus === 'given' ? String(item.dosage || '').trim().slice(0, 40) : '',
+      dosageUnit: medicineStatus === 'given' ? String(item.dosageUnit || 'ml').trim().slice(0, 30) || 'ml' : 'ml',
+      route: String(item.route || 'Oral').trim().slice(0, 40) || 'Oral',
+      isCustom: true,
+      ...(item.updated_at ? { updated_at: String(item.updated_at).trim().slice(0, 40) } : {}),
+    });
+  }
+  return out;
+}
 
 export interface MedicineInventoryRecord {
   medicine_id: string;
@@ -111,6 +245,7 @@ export interface VisitRecord {
   notes: string;
   recorded_by: string;
   created_at: string;
+  updated_at?: string;
 }
 
 export interface MeasurementRecord {
@@ -119,6 +254,9 @@ export interface MeasurementRecord {
   measurement_date: string; // YYYY-MM-DD
   height_cm: number;
   weight_kg: number;
+  hb_g_dl?: number;
+  temperature?: string;
+  skin_problem?: string;
   notes: string;
   updated_at: string;
 }
@@ -190,8 +328,114 @@ export type OpdStatus = 'Referred' | 'Returned' | 'Follow-up';
 export interface OpdImageAttachment {
   drive_file_id?: string;
   image_url?: string;
-  image_data_url?: string; // Compressed local fallback preview
+  image_data_url?: string; // Compressed image or base64 PDF/Word fallback preview
   label?: string;
+  mime_type?: string; // e.g. 'image/jpeg', 'application/pdf', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+  file_name?: string; // Original sanitized filename
+}
+
+export type AttachmentKind = 'image' | 'pdf' | 'word';
+
+export const CLINICAL_ATTACHMENT_ALLOWED_MIMES = [
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'application/pdf',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+] as const;
+
+export const CLINICAL_ATTACHMENT_DATA_URL_REGEX =
+  /^data:(image\/(?:jpeg|jpg|png|webp)|application\/pdf|application\/msword|application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document);base64,([A-Za-z0-9+/=]+)$/i;
+
+export function inferMimeTypeFromFileName(name: string | undefined): string | undefined {
+  if (!name) return undefined;
+  const lower = name.trim().toLowerCase();
+  if (lower.endsWith('.pdf')) return 'application/pdf';
+  if (lower.endsWith('.docx')) {
+    return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  }
+  if (lower.endsWith('.doc')) return 'application/msword';
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  return undefined;
+}
+
+export function getAttachmentMimeType(
+  att: Partial<OpdImageAttachment> | null | undefined
+): string | undefined {
+  if (!att) return undefined;
+  const explicit = typeof att.mime_type === 'string' ? att.mime_type.trim().toLowerCase() : '';
+  if (explicit) return explicit;
+  const dataUrl = typeof att.image_data_url === 'string' ? att.image_data_url.trim() : '';
+  const dataMatch = dataUrl.match(/^data:([^;]+);base64,/i);
+  if (dataMatch && dataMatch[1]) {
+    return dataMatch[1].trim().toLowerCase();
+  }
+  return (
+    inferMimeTypeFromFileName(att.file_name) ||
+    inferMimeTypeFromFileName(att.label) ||
+    inferMimeTypeFromFileName(att.image_url)
+  );
+}
+
+export function getAttachmentKind(
+  att: Partial<OpdImageAttachment> | null | undefined
+): AttachmentKind {
+  const mime = getAttachmentMimeType(att);
+  if (mime === 'application/pdf') return 'pdf';
+  if (
+    mime === 'application/msword' ||
+    mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+  ) {
+    return 'word';
+  }
+  const candidateName = `${att?.file_name || ''} ${att?.label || ''}`.toLowerCase();
+  if (/\.pdf\b/.test(candidateName)) return 'pdf';
+  if (/\.docx?\b/.test(candidateName)) return 'word';
+  return 'image';
+}
+
+export function getAttachmentExtension(
+  att: Partial<OpdImageAttachment> | null | undefined
+): 'pdf' | 'doc' | 'docx' | 'png' | 'webp' | 'jpg' {
+  const mime = getAttachmentMimeType(att);
+  if (mime === 'application/pdf') return 'pdf';
+  if (mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') return 'docx';
+  if (mime === 'application/msword') return 'doc';
+  if (mime === 'image/png') return 'png';
+  if (mime === 'image/webp') return 'webp';
+  const nameLower = `${att?.file_name || ''} ${att?.label || ''}`.toLowerCase();
+  if (nameLower.endsWith('.pdf')) return 'pdf';
+  if (nameLower.endsWith('.docx')) return 'docx';
+  if (nameLower.endsWith('.doc')) return 'doc';
+  return 'jpg';
+}
+
+export function getAttachmentDisplayName(
+  att: Partial<OpdImageAttachment> | null | undefined,
+  index?: number
+): string {
+  const fileName = typeof att?.file_name === 'string' ? att.file_name.trim() : '';
+  if (fileName) return fileName;
+  const label = typeof att?.label === 'string' ? att.label.trim() : '';
+  if (label) return label;
+  const kind = getAttachmentKind(att);
+  const num = typeof index === 'number' ? ` ${index + 1}` : '';
+  if (kind === 'pdf') return `PDF Document${num}`;
+  if (kind === 'word') return `Word Document${num}`;
+  return `Page${num || ' 1'}`;
+}
+
+export function isValidClinicalAttachmentDataUrl(
+  val: unknown,
+  maxLength = 8_000_000
+): val is string {
+  if (typeof val !== 'string') return false;
+  if (val.length === 0 || val.length > maxLength) return false;
+  return CLINICAL_ATTACHMENT_DATA_URL_REGEX.test(val);
 }
 
 export interface OpdRecord {
@@ -211,15 +455,15 @@ export interface OpdRecord {
   drive_file_id?: string;
   image_url?: string;
   image_data_url?: string; // Compressed local fallback preview
-  images?: OpdImageAttachment[]; // Multiple OPD slip / prescription / report photos
+  images?: OpdImageAttachment[]; // Multiple OPD slip / prescription / report photos or PDF/Word docs
   notes?: string;
   recorded_by?: string;
   created_at: string;
 }
 
 /**
- * Returns the unified list of image attachments for an OPD record, seamlessly
- * supporting both multi-image records (`images[]`) and legacy single-photo records.
+ * Returns the unified list of attachments for an OPD record, seamlessly
+ * supporting both multi-file records (`images[]`) and legacy single-file records.
  */
 export function getOpdImages(
   opd: Partial<OpdRecord> | null | undefined
@@ -236,6 +480,73 @@ export function getOpdImages(
         drive_file_id: opd.drive_file_id,
         image_url: opd.image_url,
         image_data_url: opd.image_data_url,
+      },
+    ];
+  }
+  return [];
+}
+
+export type MedicalReportCategory =
+  | 'Lab Test'
+  | 'Prescription'
+  | 'Scan / X-Ray'
+  | 'Vaccination'
+  | 'Specialist Note'
+  | 'Discharge Summary'
+  | 'Other';
+
+export interface MedicalReportRecord {
+  report_id: string;
+  student_id: string;
+  student_name?: string;
+  section?: string;
+  roll_number?: string;
+  report_date: string; // YYYY-MM-DD
+  report_title: string;
+  category: MedicalReportCategory;
+  hospital_or_lab?: string;
+  doctor_name?: string;
+  summary_notes?: string;
+  drive_file_id?: string;
+  image_url?: string;
+  image_data_url?: string;
+  images?: OpdImageAttachment[];
+  recorded_by?: string;
+  created_at: string;
+  updated_at?: string;
+}
+
+export function getMedicalReportImages(
+  report: Partial<MedicalReportRecord> | null | undefined
+): OpdImageAttachment[] {
+  if (!report) return [];
+  if (Array.isArray(report.images) && report.images.length > 0) {
+    return report.images.filter(
+      (img) => Boolean(img && (img.image_data_url || img.image_url || img.drive_file_id))
+    );
+  }
+  const driveIds = String(report.drive_file_id || '')
+    .split(/[\r\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const imageUrls = String(report.image_url || '')
+    .split(/[\r\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const count = Math.max(driveIds.length, imageUrls.length);
+  if (count > 1) {
+    return Array.from({ length: count }, (_, idx) => ({
+      drive_file_id: driveIds[idx] || undefined,
+      image_url: imageUrls[idx] || undefined,
+      image_data_url: idx === 0 ? report.image_data_url : undefined,
+    }));
+  }
+  if (report.image_data_url || imageUrls[0] || driveIds[0]) {
+    return [
+      {
+        drive_file_id: driveIds[0] || undefined,
+        image_url: imageUrls[0] || undefined,
+        image_data_url: report.image_data_url,
       },
     ];
   }
@@ -362,6 +673,7 @@ export interface NurseDatabase {
   campScreenings?: CampScreeningRecord[];
   annualCheckups?: AnnualCheckupRecord[];
   menstrualLogs?: MenstrualLogRecord[];
+  medicalReports?: MedicalReportRecord[];
   settings?: InfirmarySettings;
 }
 
@@ -458,13 +770,13 @@ export function normalizeHHMM(raw: string | undefined | null, fallback: string):
 }
 
 /**
- * Parses decimal or fractional quantities (e.g. "0.5", "1/2", "½", "1/4", "¼", "3/4", "1 1/2")
- * into a rounded non-negative decimal number (up to 2 decimal places), or null if invalid.
+ * Parses decimal or fractional quantities (e.g. "0.5", "0.05", "1/2", "½", "1/4", "¼", "3/4", "1 1/2")
+ * into a rounded non-negative decimal number (up to 3 decimal places), or null if invalid.
  */
 export function parseFractionalQuantity(raw: string | number | undefined | null): number | null {
   if (typeof raw === 'number') {
     if (!Number.isFinite(raw) || raw < 0) return null;
-    return Number(raw.toFixed(2));
+    return Number(raw.toFixed(3));
   }
   const clean = String(raw || '')
     .trim()
@@ -482,7 +794,7 @@ export function parseFractionalQuantity(raw: string | number | undefined | null)
     const num = parseInt(mixed[2], 10);
     const den = parseInt(mixed[3], 10);
     if (den > 0) {
-      return Number((whole + num / den).toFixed(2));
+      return Number((whole + num / den).toFixed(3));
     }
     return null;
   }
@@ -492,7 +804,7 @@ export function parseFractionalQuantity(raw: string | number | undefined | null)
     const num = parseInt(frac[1], 10);
     const den = parseInt(frac[2], 10);
     if (den > 0) {
-      return Number((num / den).toFixed(2));
+      return Number((num / den).toFixed(3));
     }
     return null;
   }
@@ -500,7 +812,7 @@ export function parseFractionalQuantity(raw: string | number | undefined | null)
   if (/^\d+(?:\.\d+)?$/.test(clean)) {
     const val = Number(clean);
     if (Number.isFinite(val) && val >= 0) {
-      return Number(val.toFixed(2));
+      return Number(val.toFixed(3));
     }
   }
   return null;
@@ -567,9 +879,16 @@ export function getStockStatus(currentStock: number, minStockAlert: number): 'ou
   return 'ok';
 }
 
+export function getLocalIsoDate(date: Date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
 export function getExpiryStatus(
   expiryDate: string | undefined | null,
-  referenceDate: string = new Date().toISOString().slice(0, 10)
+  referenceDate: string = getLocalIsoDate()
 ): 'expired' | 'expiring_soon' | 'valid' | 'none' {
   const clean = String(expiryDate || '').trim().slice(0, 10);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return 'none';
@@ -593,7 +912,7 @@ export function calculateBmi(
   return Number((w / (hMeters * hMeters)).toFixed(1));
 }
 
-export function getCurrentAcademicYear(referenceDate: string = new Date().toISOString().slice(0, 10)): string {
+export function getCurrentAcademicYear(referenceDate: string = getLocalIsoDate()): string {
   const clean = String(referenceDate || '').slice(0, 10);
   const parts = clean.split('-');
   const year = parseInt(parts[0] || '', 10) || new Date().getFullYear();
@@ -602,6 +921,22 @@ export function getCurrentAcademicYear(referenceDate: string = new Date().toISOS
   const startYear = month >= 4 ? year : year - 1;
   const endTwoDigit = String((startYear + 1) % 100).padStart(2, '0');
   return `${startYear}-${endTwoDigit}`;
+}
+
+/**
+ * Formats a student's full name into clean Title Case where the first letter of
+ * each word is capitalized and the remaining letters are lowercase
+ * (e.g. "KANISHKA VILAS BANSODE" -> "Kanishka Vilas Bansode").
+ */
+export function formatStudentName(rawName: unknown): string {
+  const trimmed = String(rawName ?? '')
+    .trim()
+    .replace(/\s+/g, ' ');
+  if (!trimmed) return '';
+  if (/^[=+@-]/.test(trimmed)) return trimmed;
+  return trimmed
+    .toLowerCase()
+    .replace(/(^|[\s.'\-(/])([a-z])/g, (_, sep: string, ch: string) => `${sep}${ch.toUpperCase()}`);
 }
 
 /**
@@ -624,7 +959,8 @@ export function generatePermanentId(
     | 'CMP'
     | 'SCR'
     | 'CHK'
-    | 'MNS',
+    | 'MNS'
+    | 'RPT',
   existingIds: string[],
   year: number = 2026
 ): string {
@@ -789,13 +1125,13 @@ export function validateVisitInput(input: VisitFormInput): {
   if (!input.visit_datetime || !input.visit_datetime.trim()) {
     errors.visit_datetime = 'Visit date and time are required.';
   }
-  if (!input.reason || !input.reason.trim()) {
+  if (!input.reason || !stripRichFormatting(input.reason).trim()) {
     errors.reason = 'Reason for visit or health concern is required.';
   }
-  if (!input.action_taken || !input.action_taken.trim()) {
+  if (!input.action_taken || !stripRichFormatting(input.action_taken).trim()) {
     errors.action_taken = 'Care provided or action taken is required.';
   }
-  if (input.medicine_status === 'given' && !input.medicine_name.trim()) {
+  if (input.medicine_status === 'given' && !stripRichFormatting(input.medicine_name).trim()) {
     errors.medicine_name = 'Please enter the medication name, or select "None Given".';
   }
 
@@ -818,8 +1154,15 @@ export function isDuplicateVisitSubmission(
   const nowMs = new Date(nowIso).getTime();
   return existingVisits.some((v) => {
     if (v.student_id !== candidate.student_id) return false;
-    if (v.reason.trim().toLowerCase() !== candidate.reason.trim().toLowerCase()) return false;
-    if (v.action_taken.trim().toLowerCase() !== candidate.action_taken.trim().toLowerCase())
+    if (
+      stripRichFormatting(v.reason).trim().toLowerCase() !==
+      stripRichFormatting(candidate.reason).trim().toLowerCase()
+    )
+      return false;
+    if (
+      stripRichFormatting(v.action_taken).trim().toLowerCase() !==
+      stripRichFormatting(candidate.action_taken).trim().toLowerCase()
+    )
       return false;
     if (v.visit_datetime === candidate.visit_datetime) {
       const createdMs = new Date(v.created_at).getTime();
@@ -1062,7 +1405,7 @@ export function getDailyVisitLog(
   return matching.map((visit, index) => {
     const student: StudentRecord = studentMap.get(visit.student_id) ?? {
       student_id: visit.student_id,
-      full_name: visit.student_name || 'Student Record Not Found',
+      full_name: formatStudentName(visit.student_name) || 'Student Record Not Found',
       section: visit.section || visit.class || 'Unassigned',
       roll_number: visit.roll_number || visit.roll_no || '-',
       active_status: 'Active',
@@ -1245,6 +1588,7 @@ export function parseStudentImportText(
     }
 
     section = normalizeSectionName(section);
+    fullName = formatStudentName(fullName);
     if (!fullName) continue;
 
     const alreadyExists = [...existingStudents, ...newStudents].some(
@@ -1469,12 +1813,15 @@ export function normalizeSheetSyncPayload(
     campScreenings?: Array<Partial<CampScreeningRecord> & Record<string, any>>;
     annualCheckups?: Array<Partial<AnnualCheckupRecord> & Record<string, any>>;
     menstrualLogs?: Array<Partial<MenstrualLogRecord> & Record<string, any>>;
+    medicalReports?: Array<Partial<MedicalReportRecord> & Record<string, any>>;
     settings?: Partial<InfirmarySettings> | Array<{ setting_key?: string; setting_value?: string; key?: string; value?: string }>;
   },
   currentDb: NurseDatabase,
   nowIso: string = new Date().toISOString()
 ): NurseDatabase {
   // Normalize Settings first so visits can derive shift_period accurately
+  const localPresets = normalizeVisitPresets(currentDb.settings?.custom_visit_presets);
+  const localPresetsUpdatedAt = String(currentDb.settings?.presets_updated_at || '').trim();
   let resolvedSettings: InfirmarySettings = {
     school_hours_start: normalizeHHMM(
       currentDb.settings?.school_hours_start,
@@ -1484,8 +1831,13 @@ export function normalizeSheetSyncPayload(
       currentDb.settings?.school_hours_end,
       DEFAULT_INFIRMARY_SETTINGS.school_hours_end
     ),
+    custom_visit_presets: localPresets,
     updated_at: currentDb.settings?.updated_at,
+    presets_updated_at: localPresetsUpdatedAt || undefined,
   };
+  let remotePresetsRaw: unknown = undefined;
+  let hasRemotePresets = false;
+  let remotePresetsUpdatedAt = '';
   if (Array.isArray(payload.settings)) {
     for (const row of payload.settings) {
       const k = String(row?.setting_key || row?.key || '').trim().toLowerCase();
@@ -1494,20 +1846,55 @@ export function normalizeSheetSyncPayload(
         resolvedSettings.school_hours_start = normalizeHHMM(v, resolvedSettings.school_hours_start);
       } else if (k === 'school_hours_end' && v) {
         resolvedSettings.school_hours_end = normalizeHHMM(v, resolvedSettings.school_hours_end);
+      } else if (k === 'visit_presets' || k === 'custom_visit_presets') {
+        hasRemotePresets = true;
+        remotePresetsRaw = v;
+      } else if (k === 'presets_updated_at' && v) {
+        remotePresetsUpdatedAt = v;
       }
     }
   } else if (payload.settings && typeof payload.settings === 'object') {
-    if (payload.settings.school_hours_start) {
+    const settingsObj = payload.settings as Partial<InfirmarySettings> & {
+      has_visit_presets?: boolean;
+      visit_presets?: unknown;
+    };
+    if (settingsObj.school_hours_start) {
       resolvedSettings.school_hours_start = normalizeHHMM(
-        payload.settings.school_hours_start,
+        settingsObj.school_hours_start,
         resolvedSettings.school_hours_start
       );
     }
-    if (payload.settings.school_hours_end) {
+    if (settingsObj.school_hours_end) {
       resolvedSettings.school_hours_end = normalizeHHMM(
-        payload.settings.school_hours_end,
+        settingsObj.school_hours_end,
         resolvedSettings.school_hours_end
       );
+    }
+    if (
+      settingsObj.has_visit_presets === true ||
+      settingsObj.custom_visit_presets !== undefined ||
+      settingsObj.visit_presets !== undefined
+    ) {
+      hasRemotePresets = true;
+      remotePresetsRaw =
+        settingsObj.custom_visit_presets !== undefined
+          ? settingsObj.custom_visit_presets
+          : settingsObj.visit_presets;
+    }
+    if (settingsObj.presets_updated_at) {
+      remotePresetsUpdatedAt = String(settingsObj.presets_updated_at).trim();
+    }
+  }
+  if (hasRemotePresets) {
+    const remotePresets = normalizeVisitPresets(remotePresetsRaw);
+    const localNewerThanRemote =
+      Boolean(localPresetsUpdatedAt) &&
+      (!remotePresetsUpdatedAt || localPresetsUpdatedAt > remotePresetsUpdatedAt);
+    if (!localNewerThanRemote && (remotePresets.length > 0 || Boolean(remotePresetsUpdatedAt))) {
+      resolvedSettings.custom_visit_presets = remotePresets;
+      if (remotePresetsUpdatedAt) {
+        resolvedSettings.presets_updated_at = remotePresetsUpdatedAt;
+      }
     }
   }
   const existingByIdentity = new Map<string, StudentRecord>();
@@ -1535,7 +1922,7 @@ export function normalizeSheetSyncPayload(
   const seenSectionRolls = new Set<string>();
 
   rawStudents.forEach((row, idx) => {
-    const fullName = String(row?.full_name || '').trim();
+    const fullName = formatStudentName(row?.full_name);
     if (!fullName) return;
 
     const rawRoll = String(row?.roll_number || idx + 1).trim();
@@ -1586,9 +1973,12 @@ export function normalizeSheetSyncPayload(
   // If the Google Sheet has a full roster (>= 20 students), treat the Sheet as the authoritative roster
   // so deleted or undone rows in Google Sheets never stay stuck as ghost duplicates.
   // For smaller partial payloads, preserve local students whose (section, roll_number) slot wasn't replaced.
-  let finalStudents = currentDb.students.filter(
-    (s) => !/^\d+\.\d+$/.test(String(s.roll_number || '').trim())
-  );
+  let finalStudents = currentDb.students
+    .filter((s) => !/^\d+\.\d+$/.test(String(s.roll_number || '').trim()))
+    .map((s) => ({
+      ...s,
+      full_name: formatStudentName(s.full_name) || s.full_name,
+    }));
   if (normalizedRemoteStudents.length >= 20) {
     finalStudents = normalizedRemoteStudents;
   } else if (normalizedRemoteStudents.length > 0) {
@@ -1632,6 +2022,13 @@ export function normalizeSheetSyncPayload(
       });
       if (match) {
         studentId = match.student_id;
+      } else if (rawStuName || rawSection || stuRoll) {
+        const legacyKey = `${rawSection || 'GEN'}-${stuRoll || '00'}-${rawStuName || 'STUDENT'}`
+          .toUpperCase()
+          .replace(/[^A-Z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 32);
+        studentId = `STU-LEGACY-${legacyKey || 'RECORD'}`;
       }
     }
 
@@ -1677,9 +2074,9 @@ export function normalizeSheetSyncPayload(
     }
 
     const matchedStudent = finalStudents.find((s) => s.student_id === studentId);
-    const stuName = String(
+    const stuName = formatStudentName(
       row?.student_name || row?.full_name || row?.name || matchedStudent?.full_name || ''
-    ).trim();
+    );
     const stuSection = normalizeSectionName(
       String(row?.section || row?.class || matchedStudent?.section || '')
     );
@@ -1749,6 +2146,7 @@ export function normalizeSheetSyncPayload(
       notes: isUnreadableEncryptedPlaceholder(cleanNotes) ? '' : cleanNotes,
       recorded_by: String(row?.recorded_by || '').trim() || 'Staff In-Charge',
       created_at: String(row?.created_at || '').trim() || nowIso,
+      ...(row?.updated_at ? { updated_at: String(row.updated_at).trim() } : {}),
     });
   });
 
@@ -1768,7 +2166,7 @@ export function normalizeSheetSyncPayload(
     })
     .map((v) => {
       const matched = finalStudents.find((s) => s.student_id === v.student_id);
-      const stuName = v.student_name || matched?.full_name || '';
+      const stuName = formatStudentName(v.student_name || matched?.full_name || '');
       const stuSec = normalizeSectionName(v.section || v.class || matched?.section || '');
       const rawR = String(v.roll_no || v.roll_number || matched?.roll_number || '').trim();
       const stuR = /^\d+$/.test(rawR) ? rawR.padStart(2, '0') : rawR;
@@ -1785,9 +2183,22 @@ export function normalizeSheetSyncPayload(
       };
     });
   if (normalizedRemoteVisits.length > 0) {
-    const remoteVisitIds = new Set(normalizedRemoteVisits.map((v) => v.visit_id));
+    const localVisitById = new Map(finalVisits.map((v) => [v.visit_id, v]));
+    const remoteVisitIds = new Set<string>();
+    const mergedRemoteVisits = normalizedRemoteVisits.map((remoteVisit) => {
+      remoteVisitIds.add(remoteVisit.visit_id);
+      const localVisit = localVisitById.get(remoteVisit.visit_id);
+      if (localVisit?.updated_at) {
+        const lMs = Date.parse(String(localVisit.updated_at).trim());
+        const rMs = Date.parse(String(remoteVisit.updated_at || remoteVisit.created_at || '').trim());
+        if (!Number.isNaN(lMs) && (Number.isNaN(rMs) || lMs > rMs)) {
+          return localVisit;
+        }
+      }
+      return remoteVisit;
+    });
     const localUnsyncedVisits = finalVisits.filter((v) => !remoteVisitIds.has(v.visit_id));
-    finalVisits = [...localUnsyncedVisits, ...normalizedRemoteVisits];
+    finalVisits = [...localUnsyncedVisits, ...mergedRemoteVisits];
   }
 
   // Normalize & deduplicate Measurements (filtering out purged test measurement IDs)
@@ -1797,14 +2208,19 @@ export function normalizeSheetSyncPayload(
   rawMeasurements.forEach((row) => {
     const mId = String(row?.measurement_id || '').trim();
     const stuId = String(row?.student_id || '').trim();
-    const h = parseFloat(String(row?.height_cm ?? ''));
-    const w = parseFloat(String(row?.weight_kg ?? ''));
+    const hRaw = parseFloat(String(row?.height_cm ?? ''));
+    const wRaw = parseFloat(String(row?.weight_kg ?? ''));
+    const hasHW = !Number.isNaN(hRaw) && !Number.isNaN(wRaw) && hRaw > 0 && wRaw > 0;
+    const hbRaw = parseFloat(String(row?.hb_g_dl ?? ''));
+    const hbVal = !Number.isNaN(hbRaw) && hbRaw > 0 ? Math.round(hbRaw * 10) / 10 : undefined;
+    const tempVal = String(row?.temperature ?? '').trim();
+    const skinVal = String(row?.skin_problem ?? '').trim();
+    const hasExtraVitals = hbVal !== undefined || Boolean(tempVal) || Boolean(skinVal);
     if (
       !mId ||
       !stuId ||
       PURGED_TEST_MEASUREMENT_IDS.has(mId) ||
-      Number.isNaN(h) ||
-      Number.isNaN(w) ||
+      (!hasHW && !hasExtraVitals && (Number.isNaN(hRaw) || Number.isNaN(wRaw))) ||
       seenRemoteMIds.has(mId)
     ) {
       return;
@@ -1818,8 +2234,11 @@ export function normalizeSheetSyncPayload(
         String(row?.measurement_date || ''),
         nowIso.slice(0, 10)
       ),
-      height_cm: h,
-      weight_kg: w,
+      height_cm: Number.isFinite(hRaw) && hRaw > 0 ? hRaw : 0,
+      weight_kg: Number.isFinite(wRaw) && wRaw > 0 ? wRaw : 0,
+      ...(hbVal !== undefined ? { hb_g_dl: hbVal } : {}),
+      ...(tempVal ? { temperature: tempVal } : {}),
+      ...(skinVal ? { skin_problem: skinVal } : {}),
       notes: String(row?.notes || '').trim(),
       updated_at: String(row?.updated_at || '').trim() || nowIso,
     });
@@ -1957,8 +2376,17 @@ export function normalizeSheetSyncPayload(
     ...(Array.isArray(payload.classes) ? payload.classes : []),
   ]);
 
-  // Normalize & merge Medicines Inventory
+  const isLocalTimestampNewer = (localTs?: string, remoteTs?: string): boolean => {
+    const lMs = Date.parse(String(localTs || '').trim());
+    if (Number.isNaN(lMs)) return false;
+    const rMs = Date.parse(String(remoteTs || '').trim());
+    if (Number.isNaN(rMs)) return true;
+    return lMs > rMs;
+  };
+
+  // Normalize & merge Medicines Inventory (NEVER overwrite locally newer stock updates with stale Sheet rows)
   const rawMedicines = Array.isArray(payload.medicines) ? payload.medicines : [];
+  const localMedById = new Map((currentDb.medicines || []).map((m) => [m.medicine_id, m]));
   const normalizedRemoteMedicines: MedicineInventoryRecord[] = [];
   const seenRemoteMedIds = new Set<string>();
   rawMedicines.forEach((row) => {
@@ -1966,7 +2394,7 @@ export function normalizeSheetSyncPayload(
     const name = String(row?.name || '').trim();
     if (!id || !name || seenRemoteMedIds.has(id)) return;
     seenRemoteMedIds.add(id);
-    normalizedRemoteMedicines.push({
+    const remoteMed: MedicineInventoryRecord = {
       medicine_id: id,
       name,
       category: String(row?.category || 'General').trim() || 'General',
@@ -1978,7 +2406,13 @@ export function normalizeSheetSyncPayload(
       min_stock_alert: Math.max(0, Number(row?.min_stock_alert) || 0),
       notes: String(row?.notes || '').trim() || undefined,
       updated_at: String(row?.updated_at || '').trim() || nowIso,
-    });
+    };
+    const localMed = localMedById.get(id);
+    if (localMed && isLocalTimestampNewer(localMed.updated_at, remoteMed.updated_at)) {
+      normalizedRemoteMedicines.push(localMed);
+    } else {
+      normalizedRemoteMedicines.push(remoteMed);
+    }
   });
   let finalMedicines: MedicineInventoryRecord[] = Array.isArray(currentDb.medicines)
     ? currentDb.medicines
@@ -1989,8 +2423,9 @@ export function normalizeSheetSyncPayload(
     finalMedicines = [...normalizedRemoteMedicines, ...localOnly];
   }
 
-  // Normalize & merge Items Inventory
+  // Normalize & merge Items Inventory (NEVER overwrite locally newer stock updates with stale Sheet rows)
   const rawItems = Array.isArray(payload.items) ? payload.items : [];
+  const localItemById = new Map((currentDb.items || []).map((it) => [it.item_id, it]));
   const normalizedRemoteItems: ItemInventoryRecord[] = [];
   const seenRemoteItemIds = new Set<string>();
   rawItems.forEach((row) => {
@@ -1998,7 +2433,7 @@ export function normalizeSheetSyncPayload(
     const name = String(row?.name || '').trim();
     if (!id || !name || seenRemoteItemIds.has(id)) return;
     seenRemoteItemIds.add(id);
-    normalizedRemoteItems.push({
+    const remoteItem: ItemInventoryRecord = {
       item_id: id,
       name,
       category: String(row?.category || 'First Aid').trim() || 'First Aid',
@@ -2007,7 +2442,13 @@ export function normalizeSheetSyncPayload(
       min_stock_alert: Math.max(0, Number(row?.min_stock_alert) || 0),
       notes: String(row?.notes || '').trim() || undefined,
       updated_at: String(row?.updated_at || '').trim() || nowIso,
-    });
+    };
+    const localItem = localItemById.get(id);
+    if (localItem && isLocalTimestampNewer(localItem.updated_at, remoteItem.updated_at)) {
+      normalizedRemoteItems.push(localItem);
+    } else {
+      normalizedRemoteItems.push(remoteItem);
+    }
   });
   let finalItems: ItemInventoryRecord[] = Array.isArray(currentDb.items) ? currentDb.items : [];
   if (normalizedRemoteItems.length > 0) {
@@ -2052,6 +2493,50 @@ export function normalizeSheetSyncPayload(
     const remoteIds = new Set(normalizedRemoteTxns.map((t) => t.txn_id));
     const localOnly = finalTxns.filter((t) => !remoteIds.has(t.txn_id));
     finalTxns = [...localOnly, ...normalizedRemoteTxns];
+  }
+
+  // Self-heal medicine & item balances if newer stockTransactions exist (prevents stale Sheet stock reverts)
+  if (finalTxns.length > 0) {
+    const latestMedTxn = new Map<string, StockTransactionRecord>();
+    const latestItemTxn = new Map<string, StockTransactionRecord>();
+    for (const txn of finalTxns) {
+      if (txn.balance_after === undefined || !Number.isFinite(txn.balance_after)) continue;
+      const map = txn.target_type === 'item' ? latestItemTxn : latestMedTxn;
+      const prev = map.get(txn.target_id);
+      if (!prev || isLocalTimestampNewer(txn.created_at, prev.created_at)) {
+        map.set(txn.target_id, txn);
+      }
+    }
+    finalMedicines = finalMedicines.map((med) => {
+      const txn = latestMedTxn.get(med.medicine_id);
+      if (
+        txn &&
+        txn.balance_after !== undefined &&
+        isLocalTimestampNewer(txn.created_at, med.updated_at)
+      ) {
+        return {
+          ...med,
+          current_stock: Math.max(0, Number(txn.balance_after.toFixed(3))),
+          updated_at: txn.created_at,
+        };
+      }
+      return med;
+    });
+    finalItems = finalItems.map((it) => {
+      const txn = latestItemTxn.get(it.item_id);
+      if (
+        txn &&
+        txn.balance_after !== undefined &&
+        isLocalTimestampNewer(txn.created_at, it.updated_at)
+      ) {
+        return {
+          ...it,
+          current_stock: Math.max(0, Number(txn.balance_after.toFixed(3))),
+          updated_at: txn.created_at,
+        };
+      }
+      return it;
+    });
   }
 
   // Normalize & merge Bills (preserving local fallback image_data_url when remote has none)
@@ -2153,7 +2638,7 @@ export function normalizeSheetSyncPayload(
       case_id: id,
       doctor_visit_id: visitId,
       student_id: stuId,
-      student_name: String(row?.student_name || stu?.full_name || '').trim() || undefined,
+      student_name: formatStudentName(row?.student_name || stu?.full_name || '') || undefined,
       section: String(row?.section || row?.class || stu?.section || '').trim() || undefined,
       roll_number: String(row?.roll_number || row?.roll_no || stu?.roll_number || '').trim() || undefined,
       complaint,
@@ -2204,11 +2689,15 @@ export function normalizeSheetSyncPayload(
           : undefined;
         const safeDriveId = String(item.drive_file_id || '').trim() || undefined;
         const safeLabel = String(item.label || '').trim() || undefined;
+        const safeMime = String(item.mime_type || '').trim().toLowerCase() || undefined;
+        const safeFileName = String(item.file_name || '').trim() || undefined;
         if (safeUrl || safeDriveId) {
           parsedRemoteImages.push({
             drive_file_id: safeDriveId,
             image_url: safeUrl,
             label: safeLabel,
+            mime_type: safeMime,
+            file_name: safeFileName,
           });
         }
       }
@@ -2244,9 +2733,11 @@ export function normalizeSheetSyncPayload(
           image_url: rem.image_url || matchedLocal?.image_url,
           image_data_url: matchedLocal?.image_data_url,
           label: rem.label || matchedLocal?.label,
+          mime_type: rem.mime_type || matchedLocal?.mime_type,
+          file_name: rem.file_name || matchedLocal?.file_name,
         };
       });
-      // Preserve any extra local-only images not yet uploaded to Drive
+      // Preserve any extra local-only attachments not yet uploaded to Drive
       for (const loc of prevLocalImages) {
         if (
           loc.image_data_url &&
@@ -2265,7 +2756,7 @@ export function normalizeSheetSyncPayload(
     normalizedRemoteOpd.push({
       opd_id: id,
       student_id: stuId,
-      student_name: String(row?.student_name || stu?.full_name || '').trim() || undefined,
+      student_name: formatStudentName(row?.student_name || stu?.full_name || '') || undefined,
       section: String(row?.section || row?.class || stu?.section || '').trim() || undefined,
       roll_number: String(row?.roll_number || row?.roll_no || stu?.roll_number || '').trim() || undefined,
       referral_datetime: normalizeDatetimeString(
@@ -2344,7 +2835,7 @@ export function normalizeSheetSyncPayload(
       screening_id: id,
       camp_id: campId,
       student_id: stuId,
-      student_name: String(row?.student_name || stu?.full_name || '').trim() || undefined,
+      student_name: formatStudentName(row?.student_name || stu?.full_name || '') || undefined,
       section: String(row?.section || row?.class || stu?.section || '').trim() || undefined,
       roll_number: String(row?.roll_number || row?.roll_no || stu?.roll_number || '').trim() || undefined,
       findings,
@@ -2390,7 +2881,7 @@ export function normalizeSheetSyncPayload(
       checkup_id: id,
       academic_year: String(row?.academic_year || '').trim() || getCurrentAcademicYear(checkupDate),
       student_id: stuId,
-      student_name: String(row?.student_name || stu?.full_name || '').trim() || undefined,
+      student_name: formatStudentName(row?.student_name || stu?.full_name || '') || undefined,
       section: String(row?.section || row?.class || stu?.section || '').trim() || undefined,
       roll_number: String(row?.roll_number || row?.roll_no || stu?.roll_number || '').trim() || undefined,
       checkup_date: checkupDate,
@@ -2434,7 +2925,7 @@ export function normalizeSheetSyncPayload(
     normalizedRemoteMenstrual.push({
       menstrual_id: id,
       student_id: stuId,
-      student_name: String(row?.student_name || stu?.full_name || '').trim() || undefined,
+      student_name: formatStudentName(row?.student_name || stu?.full_name || '') || undefined,
       section: String(row?.section || row?.class || stu?.section || '').trim() || undefined,
       roll_number: String(row?.roll_number || row?.roll_no || stu?.roll_number || '').trim() || undefined,
       cycle_start_date: normalizeDateOnlyString(
@@ -2461,6 +2952,139 @@ export function normalizeSheetSyncPayload(
     finalMenstrualLogs = [...localOnly, ...normalizedRemoteMenstrual];
   }
 
+  // Normalize & merge Student Medical Reports (preserving local image_data_url fallback & multi-page Drive links)
+  const validReportCategories = new Set<MedicalReportCategory>([
+    'Lab Test',
+    'Prescription',
+    'Scan / X-Ray',
+    'Vaccination',
+    'Specialist Note',
+    'Discharge Summary',
+    'Other',
+  ]);
+  const rawReports = Array.isArray(payload.medicalReports) ? payload.medicalReports : [];
+  const localReportsById = new Map(
+    (currentDb.medicalReports || []).map((r) => [r.report_id, r])
+  );
+  const normalizedRemoteReports: MedicalReportRecord[] = [];
+  const seenRemoteReportIds = new Set<string>();
+  rawReports.forEach((row) => {
+    const id = String(row?.report_id || '').trim();
+    const stuId = String(row?.student_id || '').trim();
+    const title = String(row?.report_title || '').trim();
+    if (!id || !stuId || !title || seenRemoteReportIds.has(id)) return;
+    seenRemoteReportIds.add(id);
+    const stu = studentByIdMap.get(stuId);
+    const rawCat = String(row?.category || 'Lab Test').trim() as MedicalReportCategory;
+    const category: MedicalReportCategory = validReportCategories.has(rawCat)
+      ? rawCat
+      : 'Other';
+    const prevLocal = localReportsById.get(id);
+    const prevLocalImages = getMedicalReportImages(prevLocal);
+    const parsedRemoteImages: OpdImageAttachment[] = [];
+
+    if (Array.isArray(row?.images) && row.images.length > 0) {
+      for (const item of row.images) {
+        if (!item || typeof item !== 'object') continue;
+        const safeUrl = /^https:\/\/[^\s]+$/i.test(String(item.image_url || '').trim())
+          ? String(item.image_url).trim()
+          : undefined;
+        const safeDriveId = String(item.drive_file_id || '').trim() || undefined;
+        const safeLabel = String(item.label || '').trim() || undefined;
+        const safeMime = String(item.mime_type || '').trim().toLowerCase() || undefined;
+        const safeFileName = String(item.file_name || '').trim() || undefined;
+        if (safeUrl || safeDriveId) {
+          parsedRemoteImages.push({
+            drive_file_id: safeDriveId,
+            image_url: safeUrl,
+            label: safeLabel,
+            mime_type: safeMime,
+            file_name: safeFileName,
+          });
+        }
+      }
+    } else {
+      const remoteUrls = String(row?.image_url || '')
+        .split(/[\r\n]+/)
+        .map((u) => u.trim())
+        .filter((u) => /^https:\/\/[^\s]+$/i.test(u));
+      const remoteIds = String(row?.drive_file_id || '')
+        .split(/[\r\n]+/)
+        .map((d) => d.trim())
+        .filter(Boolean);
+      const count = Math.max(remoteUrls.length, remoteIds.length);
+      for (let i = 0; i < count; i++) {
+        parsedRemoteImages.push({
+          drive_file_id: remoteIds[i] || undefined,
+          image_url: remoteUrls[i] || undefined,
+        });
+      }
+    }
+
+    let mergedImages: OpdImageAttachment[] = [];
+    if (parsedRemoteImages.length > 0) {
+      mergedImages = parsedRemoteImages.map((rem, idx) => {
+        const matchedLocal =
+          prevLocalImages.find(
+            (l) =>
+              (rem.drive_file_id && l.drive_file_id === rem.drive_file_id) ||
+              (rem.image_url && l.image_url === rem.image_url)
+          ) || prevLocalImages[idx];
+        return {
+          drive_file_id: rem.drive_file_id || matchedLocal?.drive_file_id,
+          image_url: rem.image_url || matchedLocal?.image_url,
+          image_data_url: matchedLocal?.image_data_url,
+          label: rem.label || matchedLocal?.label,
+          mime_type: rem.mime_type || matchedLocal?.mime_type,
+          file_name: rem.file_name || matchedLocal?.file_name,
+        };
+      });
+      for (const loc of prevLocalImages) {
+        if (
+          loc.image_data_url &&
+          !loc.drive_file_id &&
+          !loc.image_url &&
+          !mergedImages.some((m) => m.image_data_url === loc.image_data_url)
+        ) {
+          mergedImages.push(loc);
+        }
+      }
+    } else if (prevLocalImages.length > 0) {
+      mergedImages = prevLocalImages;
+    }
+
+    const primaryImg = mergedImages[0];
+    normalizedRemoteReports.push({
+      report_id: id,
+      student_id: stuId,
+      student_name: formatStudentName(row?.student_name || stu?.full_name || '') || undefined,
+      section: String(row?.section || row?.class || stu?.section || '').trim() || undefined,
+      roll_number:
+        String(row?.roll_number || row?.roll_no || stu?.roll_number || '').trim() || undefined,
+      report_date: normalizeDateOnlyString(String(row?.report_date || ''), nowIso.slice(0, 10)),
+      report_title: title,
+      category,
+      hospital_or_lab: String(row?.hospital_or_lab || '').trim() || undefined,
+      doctor_name: String(row?.doctor_name || '').trim() || undefined,
+      summary_notes: String(row?.summary_notes || '').trim() || undefined,
+      drive_file_id: primaryImg?.drive_file_id || undefined,
+      image_url: primaryImg?.image_url || undefined,
+      image_data_url: primaryImg?.image_data_url || undefined,
+      images: mergedImages.length > 0 ? mergedImages : undefined,
+      recorded_by: String(row?.recorded_by || '').trim() || undefined,
+      created_at: String(row?.created_at || '').trim() || nowIso,
+      updated_at: String(row?.updated_at || '').trim() || undefined,
+    });
+  });
+  let finalMedicalReports: MedicalReportRecord[] = Array.isArray(currentDb.medicalReports)
+    ? currentDb.medicalReports
+    : [];
+  if (normalizedRemoteReports.length > 0) {
+    const remoteIds = new Set(normalizedRemoteReports.map((r) => r.report_id));
+    const localOnly = finalMedicalReports.filter((r) => !remoteIds.has(r.report_id));
+    finalMedicalReports = [...localOnly, ...normalizedRemoteReports];
+  }
+
   return {
     students: finalStudents,
     visits: finalVisits,
@@ -2480,6 +3104,7 @@ export function normalizeSheetSyncPayload(
     campScreenings: finalCampScreenings,
     annualCheckups: finalAnnualCheckups,
     menstrualLogs: finalMenstrualLogs,
+    medicalReports: finalMedicalReports,
     settings: resolvedSettings,
   };
 }
@@ -2513,7 +3138,7 @@ export function generateVisitsCSV(
   ];
 
   const escapeCSV = (val: string | number | undefined | null) => {
-    let s = String(val ?? '').trim();
+    let s = stripRichFormatting(String(val ?? '')).trim();
     if (/^[=+\-@\t\r]/.test(s)) {
       s = `'${s}`;
     }
@@ -2594,7 +3219,7 @@ const ISSUE_CATEGORY_RULES: Array<{ key: string; label: string; pattern: RegExp 
 ];
 
 export function normalizeIssueCategory(rawReason: string): { key: string; label: string } {
-  const clean = String(rawReason || '').trim();
+  const clean = stripRichFormatting(String(rawReason || '')).trim();
   if (!clean || /^(?:\[encrypted\s+record\b|enc:v\d+:)/i.test(clean)) {
     return { key: 'other', label: 'General / Unspecified' };
   }
@@ -2619,7 +3244,7 @@ function getTimeframeStartDate(
   referenceDate: string
 ): string | null {
   if (timeframe === 'all') return null;
-  const cleanRef = String(referenceDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
+  const cleanRef = String(referenceDate || getLocalIsoDate()).slice(0, 10);
   const parts = cleanRef.split('-').map(Number);
   if (parts.length !== 3 || parts.some(Number.isNaN)) return null;
   const refDate = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
@@ -2726,7 +3351,7 @@ export function computeFrequentVisitors(params: {
   referenceDate?: string;
 }): FrequentVisitorInsight[] {
   const timeframe = params.timeframe || '30d';
-  const refDate = params.referenceDate || new Date().toISOString().slice(0, 10);
+  const refDate = params.referenceDate || getLocalIsoDate();
   const secFilter = (params.sectionFilter || 'ALL').trim().toLowerCase();
   const minVisits = Math.max(1, params.minVisits ?? 1);
 
@@ -2792,8 +3417,9 @@ export function computeFrequentVisitors(params: {
     }
     const cat = normalizeIssueCategory(ev.reason);
     bucket.reasonCounts.set(cat.label, (bucket.reasonCounts.get(cat.label) || 0) + 1);
-    if (ev.reason.trim()) {
-      bucket.recentReasons.push({ date: ev.date, reason: ev.reason.trim() });
+    const cleanReason = stripRichFormatting(ev.reason).trim();
+    if (cleanReason) {
+      bucket.recentReasons.push({ date: ev.date, reason: cleanReason });
     }
   }
 
@@ -2841,7 +3467,7 @@ export function computeCommonIssues(params: {
   referenceDate?: string;
 }): CommonIssueInsight[] {
   const timeframe = params.timeframe || '30d';
-  const refDate = params.referenceDate || new Date().toISOString().slice(0, 10);
+  const refDate = params.referenceDate || getLocalIsoDate();
   const recent7dCutoff = getTimeframeStartDate('7d', refDate) || '';
   const secFilter = (params.sectionFilter || 'ALL').trim().toLowerCase();
 
@@ -2924,7 +3550,7 @@ export function computeCommonIssues(params: {
     }
     stuEntry.count++;
     if (ev.date > stuEntry.lastDate) stuEntry.lastDate = ev.date;
-    const trimmedReason = ev.reason.trim();
+    const trimmedReason = stripRichFormatting(ev.reason).trim();
     if (trimmedReason && !stuEntry.sampleReasons.includes(trimmedReason) && stuEntry.sampleReasons.length < 3) {
       stuEntry.sampleReasons.push(trimmedReason);
     }
@@ -2996,6 +3622,262 @@ export function mergeUniqueCategories(
   customList.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
   return [...baseList, ...customList, ...trailingBuckets];
 }
+
+export interface SheetsSyncHealth {
+  writeBlocked: boolean;
+  unsyncedCount: number;
+  unsyncedVisitsCount: number;
+  unsyncedStockTxnsCount: number;
+  lastError: string | null;
+  lastSyncedAt: string | null;
+}
+
+export type AppsScriptErrorKind =
+  | 'permission'
+  | 'lock_timeout'
+  | 'duplicate'
+  | 'unsupported'
+  | 'other';
+
+export interface ClassifiedAppsScriptError {
+  kind: AppsScriptErrorKind;
+  friendlyMessage: string;
+  rawMessage: string;
+}
+
+/**
+ * Classifies Google Apps Script error messages (including localized Japanese/non-English
+ * Google Cloud Run responses) into actionable categories so the server can pause retries
+ * cleanly on permission errors instead of flooding logs.
+ */
+export function classifyAppsScriptError(rawMessage: unknown): ClassifiedAppsScriptError {
+  const raw = String(rawMessage ?? '').trim();
+  const lower = raw.toLowerCase();
+
+  if (lower.includes('duplicate')) {
+    return {
+      kind: 'duplicate',
+      friendlyMessage: 'Record already exists in Google Sheets.',
+      rawMessage: raw,
+    };
+  }
+
+  const isPermission =
+    lower.includes('permission') ||
+    lower.includes('access the requested document') ||
+    lower.includes('do not have access') ||
+    lower.includes('protected sheet') ||
+    lower.includes('protected range') ||
+    lower.includes('authorization is required') ||
+    lower.includes('unauthorized') ||
+    raw.includes('権限がありません') ||
+    raw.includes('アクセスする権限') ||
+    raw.includes('保護された') ||
+    lower.includes('autorisation') ||
+    lower.includes('permiso') ||
+    lower.includes('berechtigung');
+
+  if (isPermission) {
+    return {
+      kind: 'permission',
+      friendlyMessage:
+        'Google Sheets write permission denied. Verify that the Google account owning the Apps Script Web App has Editor access to the spreadsheet (and no Protected Sheet rules block it), deployed as "Execute as: Me" with "Who has access: Anyone".',
+      rawMessage: raw,
+    };
+  }
+
+  const isLockTimeout =
+    lower.includes('lock timeout') ||
+    lower.includes('another process was holding the lock') ||
+    lower.includes('could not obtain lock') ||
+    raw.includes('ロックのタイムアウト') ||
+    raw.includes('ロックを保持');
+
+  if (isLockTimeout) {
+    return {
+      kind: 'lock_timeout',
+      friendlyMessage: 'Google Sheets was busy (lock timeout); the server will retry shortly.',
+      rawMessage: raw,
+    };
+  }
+
+  if (lower.includes('unsupported action')) {
+    return {
+      kind: 'unsupported',
+      friendlyMessage: raw,
+      rawMessage: raw,
+    };
+  }
+
+  return {
+    kind: 'other',
+    friendlyMessage: raw || 'Google Sheets returned an unexpected error.',
+    rawMessage: raw,
+  };
+}
+
+const YEAR_MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+const MONTH_NAMES_FULL = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+
+const MONTH_NAMES_SHORT = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
+export function isValidYearMonth(month?: string | null): month is string {
+  return typeof month === 'string' && YEAR_MONTH_RE.test(month.trim());
+}
+
+export function getCurrentLocalYearMonth(now: Date = new Date()): string {
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  return `${y}-${m}`;
+}
+
+export function formatYearMonthLabel(month: string, short = false): string {
+  if (!isValidYearMonth(month)) return month;
+  const [yStr, mStr] = month.trim().split('-');
+  const mIdx = Number(mStr) - 1;
+  const names = short ? MONTH_NAMES_SHORT : MONTH_NAMES_FULL;
+  return `${names[mIdx] || mStr} ${yStr}`;
+}
+
+export function shiftYearMonth(month: string, deltaMonths: number): string {
+  if (!isValidYearMonth(month)) return getCurrentLocalYearMonth();
+  const [yStr, mStr] = month.trim().split('-');
+  const d = new Date(Number(yStr), Number(mStr) - 1 + deltaMonths, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function extractYearMonthFromDate(value?: string | null): string | null {
+  const datePart = extractDatePart(value || '');
+  if (datePart.length >= 7) {
+    const ym = datePart.slice(0, 7);
+    if (YEAR_MONTH_RE.test(ym)) return ym;
+  }
+  return null;
+}
+
+/**
+ * Returns sorted descending YYYY-MM options covering every month that has any
+ * dated record in the database plus the current local month and recent months.
+ */
+export function getAvailableMonths(
+  db: Partial<NurseDatabase>,
+  now: Date = new Date()
+): string[] {
+  const set = new Set<string>();
+  const currentYm = getCurrentLocalYearMonth(now);
+  set.add(currentYm);
+  for (let i = 1; i <= 5; i++) {
+    set.add(shiftYearMonth(currentYm, -i));
+  }
+
+  const addDate = (val?: string | null) => {
+    const ym = extractYearMonthFromDate(val);
+    if (ym) set.add(ym);
+  };
+
+  for (const v of db.visits || []) addDate(v.visit_datetime || v.created_at);
+  for (const m of db.measurements || []) addDate(m.measurement_date || m.updated_at);
+  for (const h of db.healthProfiles || []) addDate(h.date_recorded || h.last_reviewed);
+  for (const b of db.bills || []) addDate(b.bill_date || b.created_at);
+  for (const t of db.stockTransactions || []) addDate(t.created_at);
+  for (const dv of db.doctorVisits || []) addDate(dv.visit_date || dv.created_at);
+  for (const dc of db.doctorVisitCases || []) addDate(dc.created_at);
+  for (const o of db.opdRecords || []) addDate(o.referral_datetime || o.created_at);
+  for (const c of db.medicalCamps || []) addDate(c.camp_date || c.created_at);
+  for (const cs of db.campScreenings || []) addDate(cs.created_at);
+  for (const ac of db.annualCheckups || []) addDate(ac.checkup_date || ac.created_at);
+  for (const ml of db.menstrualLogs || []) addDate(ml.cycle_start_date || ml.created_at);
+  for (const mr of db.medicalReports || []) addDate(mr.report_date || mr.created_at);
+
+  return Array.from(set).sort((a, b) => b.localeCompare(a));
+}
+
+/**
+ * Filters all dated registers in NurseDatabase to a single YYYY-MM calendar month
+ * while preserving the master student roster and live inventory items/medicines
+ * needed for lookups and current-stock snapshots.
+ */
+export function filterDatabaseByMonth(
+  db: NurseDatabase,
+  month?: string | null
+): NurseDatabase {
+  if (!isValidYearMonth(month)) return db;
+  const target = month.trim();
+  const inMonth = (val?: string | null): boolean => extractYearMonthFromDate(val) === target;
+
+  const matchedDoctorVisits = (db.doctorVisits || []).filter((dv) =>
+    inMonth(dv.visit_date || dv.created_at)
+  );
+  const matchedDoctorVisitIds = new Set(matchedDoctorVisits.map((dv) => dv.doctor_visit_id));
+  const matchedDoctorCases = (db.doctorVisitCases || []).filter(
+    (c) => matchedDoctorVisitIds.has(c.doctor_visit_id) || inMonth(c.created_at)
+  );
+
+  const matchedCamps = (db.medicalCamps || []).filter((c) =>
+    inMonth(c.camp_date || c.created_at)
+  );
+  const matchedCampIds = new Set(matchedCamps.map((c) => c.camp_id));
+  const matchedCampScreenings = (db.campScreenings || []).filter(
+    (s) => matchedCampIds.has(s.camp_id) || inMonth(s.created_at)
+  );
+
+  return {
+    ...db,
+    visits: (db.visits || []).filter((v) => inMonth(v.visit_datetime || v.created_at)),
+    measurements: (db.measurements || []).filter((m) =>
+      inMonth(m.measurement_date || m.updated_at)
+    ),
+    healthProfiles: (db.healthProfiles || []).filter((h) =>
+      inMonth(h.date_recorded || h.last_reviewed)
+    ),
+    bills: (db.bills || []).filter((b) => inMonth(b.bill_date || b.created_at)),
+    stockTransactions: (db.stockTransactions || []).filter((t) => inMonth(t.created_at)),
+    doctorVisits: matchedDoctorVisits,
+    doctorVisitCases: matchedDoctorCases,
+    opdRecords: (db.opdRecords || []).filter((o) =>
+      inMonth(o.referral_datetime || o.created_at)
+    ),
+    medicalCamps: matchedCamps,
+    campScreenings: matchedCampScreenings,
+    annualCheckups: (db.annualCheckups || []).filter((ac) =>
+      inMonth(ac.checkup_date || ac.created_at)
+    ),
+    menstrualLogs: (db.menstrualLogs || []).filter((ml) =>
+      inMonth(ml.cycle_start_date || ml.created_at)
+    ),
+    medicalReports: (db.medicalReports || []).filter((mr) =>
+      inMonth(mr.report_date || mr.created_at)
+    ),
+  };
+}
+
 
 
 

@@ -1,16 +1,15 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import {
-  TrendingUp,
-  Users,
-  Activity,
   ChevronDown,
   ChevronUp,
   ArrowUpRight,
   Search,
+  X,
 } from 'lucide-react';
 import {
   computeFrequentVisitors,
   computeCommonIssues,
+  formatStudentName,
   type StudentRecord,
   type VisitRecord,
   type DoctorVisitSession,
@@ -31,11 +30,15 @@ interface HealthInsightsTabProps {
   onSelectStudent?: (student: StudentRecord) => void;
 }
 
-const TIMEFRAME_OPTIONS: Array<{ value: HealthInsightsTimeframe; label: string }> = [
-  { value: '7d', label: 'Last 7 Days' },
-  { value: '30d', label: 'Last 30 Days' },
-  { value: 'term', label: 'This Term' },
-  { value: 'all', label: 'All Time' },
+const TIMEFRAME_OPTIONS: Array<{
+  value: HealthInsightsTimeframe;
+  label: string;
+  subtitle: string;
+}> = [
+  { value: '7d', label: '7 Days', subtitle: 'Last 7 days' },
+  { value: '30d', label: '30 Days', subtitle: 'Last 30 days' },
+  { value: 'term', label: 'This Term', subtitle: 'Current term' },
+  { value: 'all', label: 'All Time', subtitle: 'All recorded history' },
 ];
 
 function formatShortDate(dateStr?: string): string {
@@ -64,8 +67,16 @@ export const HealthInsightsTab: React.FC<HealthInsightsTabProps> = ({
   const [activeView, setActiveView] = useState<'both' | 'visitors' | 'issues'>('both');
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedIssueKey, setExpandedIssueKey] = useState<string | null>(null);
+  const [visibleVisitorsCount, setVisibleVisitorsCount] = useState<number>(30);
 
   const todayRef = useMemo(() => getTodayLocalDateString(), []);
+
+  useEffect(() => {
+    setVisibleVisitorsCount(30);
+  }, [timeframe, selectedClass, includePrograms, minVisitsFilter, searchQuery]);
+
+  const activeTimeframeMeta =
+    TIMEFRAME_OPTIONS.find((t) => t.value === timeframe) || TIMEFRAME_OPTIONS[1];
 
   const allVisitorsInRange = useMemo(
     () =>
@@ -81,7 +92,17 @@ export const HealthInsightsTab: React.FC<HealthInsightsTabProps> = ({
         minVisits: 1,
         referenceDate: todayRef,
       }),
-    [students, visits, doctorVisits, doctorVisitCases, opdRecords, timeframe, selectedClass, includePrograms, todayRef]
+    [
+      students,
+      visits,
+      doctorVisits,
+      doctorVisitCases,
+      opdRecords,
+      timeframe,
+      selectedClass,
+      includePrograms,
+      todayRef,
+    ]
   );
 
   const frequentVisitors = useMemo(() => {
@@ -123,7 +144,18 @@ export const HealthInsightsTab: React.FC<HealthInsightsTabProps> = ({
             a.student.section.toLowerCase().includes(q)
         )
     );
-  }, [students, visits, doctorVisits, doctorVisitCases, opdRecords, timeframe, selectedClass, includePrograms, todayRef, searchQuery]);
+  }, [
+    students,
+    visits,
+    doctorVisits,
+    doctorVisitCases,
+    opdRecords,
+    timeframe,
+    selectedClass,
+    includePrograms,
+    todayRef,
+    searchQuery,
+  ]);
 
   const summary = useMemo(() => {
     const totalCases = commonIssues.reduce((sum, i) => sum + i.totalCases, 0);
@@ -132,53 +164,64 @@ export const HealthInsightsTab: React.FC<HealthInsightsTabProps> = ({
     return { totalCases, repeatVisitors, topIssue };
   }, [commonIssues, allVisitorsInRange]);
 
-  const maxIssueCount = useMemo(
-    () => Math.max(1, ...commonIssues.map((i) => i.totalCases)),
-    [commonIssues]
-  );
-
   return (
-    <div className="space-y-4">
-      {/* Unified 3-Column Metric Strip */}
-      <div className="grid grid-cols-3 bg-white rounded-xl border border-slate-200/90 divide-x divide-slate-100 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-        <div className="px-3 py-2.5 sm:px-4 sm:py-3">
-          <div className="text-[11px] font-medium text-slate-500 whitespace-nowrap">
-            Clinical Cases
-          </div>
-          <div className="mt-0.5 text-lg sm:text-xl font-semibold text-slate-900 tabular-nums">
+    <div className="space-y-5">
+      {/* Minimal 3-Card Summary Row */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+        <div className="bg-white border border-zinc-200/80 rounded-2xl px-5 py-4">
+          <div className="text-xs font-medium text-zinc-500">Clinical Cases</div>
+          <div className="mt-1.5 text-2xl font-semibold tracking-tight text-zinc-950 font-display tabular-nums leading-none">
             {summary.totalCases}
           </div>
+          <p className="mt-1.5 text-xs text-zinc-400">
+            {activeTimeframeMeta.subtitle}
+            {selectedClass !== 'ALL' ? ` · ${selectedClass}` : ''}
+          </p>
         </div>
-        <div className="px-3 py-2.5 sm:px-4 sm:py-3">
-          <div className="text-[11px] font-medium text-slate-500 whitespace-nowrap">
-            Repeat Visitors (2+)
-          </div>
-          <div className="mt-0.5 text-lg sm:text-xl font-semibold text-amber-700 tabular-nums">
+
+        <div className="bg-white border border-zinc-200/80 rounded-2xl px-5 py-4">
+          <div className="text-xs font-medium text-zinc-500">Repeat Visitors</div>
+          <div className="mt-1.5 text-2xl font-semibold tracking-tight text-zinc-950 font-display tabular-nums leading-none">
             {summary.repeatVisitors}
           </div>
+          <p className="mt-1.5 text-xs text-zinc-400">
+            Students with 2 or more visits
+          </p>
         </div>
-        <div className="px-3 py-2.5 sm:px-4 sm:py-3 min-w-0">
-          <div className="text-[11px] font-medium text-slate-500 whitespace-nowrap">
-            Top Common Issue
-          </div>
-          <div className="mt-0.5 text-sm sm:text-base font-semibold text-teal-800 truncate">
+
+        <div className="bg-white border border-zinc-200/80 rounded-2xl px-5 py-4 min-w-0">
+          <div className="text-xs font-medium text-zinc-500">Top Common Issue</div>
+          <div className="mt-1.5 text-2xl font-semibold tracking-tight text-zinc-950 font-display leading-none truncate">
             {summary.topIssue ? summary.topIssue.label.split(' / ')[0] : '—'}
           </div>
+          <p className="mt-1.5 text-xs text-zinc-400 tabular-nums truncate">
+            {summary.topIssue
+              ? `${summary.topIssue.totalCases} ${
+                  summary.topIssue.totalCases === 1 ? 'case' : 'cases'
+                } · ${summary.topIssue.uniqueStudentCount} ${
+                  summary.topIssue.uniqueStudentCount === 1 ? 'student' : 'students'
+                }`
+              : 'No recorded complaints'}
+          </p>
         </div>
       </div>
 
-      {/* Filter & Timeframe Bar */}
+      {/* Clean Filter Bar */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
-        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl border border-slate-200/70 overflow-x-auto">
+        <div
+          role="group"
+          aria-label="Timeframe filter"
+          className="inline-flex items-center gap-1 p-1 bg-zinc-200/60 rounded-xl w-fit max-w-full overflow-x-auto no-scrollbar"
+        >
           {TIMEFRAME_OPTIONS.map((opt) => (
             <button
               key={opt.value}
               type="button"
               onClick={() => setTimeframe(opt.value)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors duration-100 whitespace-nowrap shrink-0 cursor-pointer ${
                 timeframe === opt.value
-                  ? 'bg-white text-slate-900 shadow-[0_1px_2px_rgba(15,23,42,0.03)]'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-white text-zinc-950 font-semibold shadow-2xs'
+                  : 'text-zinc-600 hover:text-zinc-950'
               }`}
             >
               {opt.label}
@@ -187,19 +230,32 @@ export const HealthInsightsTab: React.FC<HealthInsightsTabProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="relative flex-1 min-w-[180px] sm:w-52 sm:flex-none">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <div className="relative flex-1 min-w-[180px] sm:w-56 sm:flex-none">
+            <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filter student or illness..."
-              className="w-full h-9 pl-8.5 pr-3 rounded-xl border border-slate-200 bg-white text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-teal-600"
+              placeholder="Search student or symptom..."
+              className={`w-full h-9 pl-8.5 ${
+                searchQuery ? 'pr-8' : 'pr-3'
+              } rounded-xl border border-zinc-200/90 bg-white text-xs text-zinc-950 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900`}
             />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="Clear filter"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 text-zinc-400 hover:text-zinc-700 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
 
-          <div className="w-34 shrink-0">
+          <div className="w-36 shrink-0">
             <CustomSelect
+              ariaLabel="Filter by class"
               value={selectedClass}
               onChange={setSelectedClass}
               options={[
@@ -213,19 +269,19 @@ export const HealthInsightsTab: React.FC<HealthInsightsTabProps> = ({
           <button
             type="button"
             onClick={() => setIncludePrograms((v) => !v)}
-            className={`h-9 px-3 rounded-xl border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+            className={`h-9 px-3 rounded-xl border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors duration-100 ${
               includePrograms
-                ? 'bg-teal-50 text-teal-900 border-teal-200'
-                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                ? 'bg-zinc-100 text-zinc-950 border-zinc-200/90 hover:bg-zinc-200/70 font-semibold'
+                : 'bg-white text-zinc-600 border-zinc-200/90 hover:text-zinc-950 hover:bg-zinc-50'
             }`}
           >
-            {includePrograms ? 'Visits + Doctor + OPD' : 'Infirmary Visits Only'}
+            {includePrograms ? 'Visits + Doctor + OPD' : 'Infirmary Only'}
           </button>
         </div>
       </div>
 
-      {/* Mobile / Compact View Switcher */}
-      <div className="flex lg:hidden items-center gap-1 p-1 bg-slate-100 rounded-xl border border-slate-200/70">
+      {/* Mobile / Tablet Panel Switcher */}
+      <div className="flex lg:hidden items-center gap-1 p-1 bg-zinc-200/60 rounded-xl">
         {(
           [
             ['both', 'Overview'],
@@ -237,10 +293,10 @@ export const HealthInsightsTab: React.FC<HealthInsightsTabProps> = ({
             key={val}
             type="button"
             onClick={() => setActiveView(val)}
-            className={`flex-1 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+            className={`flex-1 py-1.5 text-xs font-medium rounded-lg transition-colors duration-100 whitespace-nowrap cursor-pointer ${
               activeView === val
-                ? 'bg-white text-slate-900 shadow-[0_1px_2px_rgba(15,23,42,0.03)]'
-                : 'text-slate-600 hover:text-slate-900'
+                ? 'bg-white text-zinc-950 font-semibold shadow-2xs'
+                : 'text-zinc-600 hover:text-zinc-950'
             }`}
           >
             {label}
@@ -248,304 +304,303 @@ export const HealthInsightsTab: React.FC<HealthInsightsTabProps> = ({
         ))}
       </div>
 
-      {/* Two-Column Insights Grid on Desktop */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+      {/* Balanced Two-Column Minimalist Layout */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
         {/* PANEL 1: FREQUENT VISITORS */}
         {(activeView === 'both' || activeView === 'visitors') && (
-          <section className="bg-white rounded-xl border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden">
-            <div className="px-4 py-3.5 border-b border-slate-100 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <Users className="w-4 h-4 text-teal-700 shrink-0" />
-                <div className="min-w-0">
-                  <h2 className="text-sm font-semibold text-slate-900 truncate">
-                    Frequent Visitors
-                  </h2>
-                  <p className="text-[11.5px] text-slate-500">
-                    Students visiting the infirmary most often
-                  </p>
-                </div>
+          <section className="bg-white rounded-2xl border border-zinc-200/80 overflow-hidden flex flex-col lg:h-[600px]">
+            <div className="px-5 py-4 border-b border-zinc-100 flex items-center justify-between gap-3 shrink-0">
+              <div className="min-w-0">
+                <h2 className="text-sm font-semibold text-zinc-950 font-display truncate">
+                  Frequent Visitors
+                </h2>
+                <p className="text-xs text-zinc-500 mt-0.5">
+                  Students visiting the infirmary most often
+                </p>
               </div>
 
-              <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-lg border border-slate-200/60 shrink-0">
+              <div className="inline-flex items-center p-0.5 bg-zinc-100 rounded-lg shrink-0">
                 {[1, 2, 3].map((minCount) => (
                   <button
                     key={minCount}
                     type="button"
                     onClick={() => setMinVisitsFilter(minCount)}
-                    className={`px-2 py-1 text-[11px] font-medium rounded-md whitespace-nowrap cursor-pointer ${
+                      className={`px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap transition-colors duration-100 cursor-pointer ${
                       minVisitsFilter === minCount
-                        ? 'bg-white text-slate-900 shadow-[0_1px_2px_rgba(15,23,42,0.03)]'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-white text-zinc-950 font-semibold shadow-2xs'
+                        : 'text-zinc-500 hover:text-zinc-900'
                     }`}
                   >
-                    {minCount === 1 ? 'All (1+)' : `${minCount}+ visits`}
+                    {minCount === 1 ? 'All' : `${minCount}+`}
                   </button>
                 ))}
               </div>
             </div>
 
             {frequentVisitors.length === 0 ? (
-              <div className="px-5 py-10 text-center">
-                <TrendingUp className="w-7 h-7 text-slate-300 mx-auto mb-2" />
-                <p className="text-sm font-medium text-slate-700">
-                  No students with {minVisitsFilter}+ visits in this period.
+              <div className="flex-1 px-6 py-14 flex flex-col items-center justify-center text-center">
+                <p className="text-sm font-medium text-zinc-800">
+                  No students with {minVisitsFilter}+ visits in this period
                 </p>
-                <p className="text-xs text-slate-500 mt-1">
-                  Try expanding the timeframe to All Time or switching threshold to All (1+).
+                <p className="text-xs text-zinc-500 mt-1 max-w-xs">
+                  Try widening the timeframe or switching the threshold to All.
                 </p>
                 {minVisitsFilter > 1 && allVisitorsInRange.length > 0 && (
                   <button
                     type="button"
                     onClick={() => setMinVisitsFilter(1)}
-                    className="mt-3 px-3.5 py-1.5 text-xs font-semibold text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-lg cursor-pointer"
+                    className="mt-4 h-8 px-3.5 text-xs font-medium text-zinc-800 bg-white hover:bg-zinc-50 border border-zinc-200/90 rounded-lg transition-colors duration-100 cursor-pointer"
                   >
-                    Show All ({allVisitorsInRange.length}) Visitors
+                    Show all {allVisitorsInRange.length} visitors
                   </button>
                 )}
               </div>
             ) : (
-              <div className="divide-y divide-slate-100 max-h-[560px] overflow-y-auto">
-                {frequentVisitors.map((item, idx) => (
-                  <div
-                    key={item.student.student_id}
-                    className="px-4 py-3 hover:bg-slate-50/70 transition-colors flex items-start justify-between gap-3"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-xs tabular-nums text-slate-400 w-5 shrink-0">
-                          {String(idx + 1).padStart(2, '0')}.
-                        </span>
-                        <span className="text-[13.5px] font-semibold text-slate-900">
-                          {item.student.full_name}
-                        </span>
-                        <span className="text-xs text-slate-500">
-                          {item.student.section} · Roll {item.student.roll_number}
-                        </span>
-                      </div>
-
-                      <div className="mt-1 pl-7 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-600">
-                        <span
-                          className={`font-semibold tabular-nums ${
-                            item.totalVisits >= 4
-                              ? 'text-rose-700'
-                              : item.totalVisits >= 2
-                                ? 'text-amber-700'
-                                : 'text-slate-700'
-                          }`}
-                        >
-                          {item.totalVisits} {item.totalVisits === 1 ? 'visit' : 'visits'}
-                        </span>
-                        {(item.doctorCaseCount > 0 || item.opdCount > 0) && (
-                          <>
-                            <span aria-hidden="true" className="text-slate-300">·</span>
-                            <span className="text-slate-500">
-                              {[
-                                item.visitCount > 0 ? `${item.visitCount} infirmary` : '',
-                                item.doctorCaseCount > 0 ? `${item.doctorCaseCount} doctor` : '',
-                                item.opdCount > 0 ? `${item.opdCount} OPD` : '',
-                              ]
-                                .filter(Boolean)
-                                .join(', ')}
-                            </span>
-                          </>
-                        )}
-                        <span aria-hidden="true" className="text-slate-300">·</span>
-                        <span className="text-slate-500">
-                          Last: {formatShortDate(item.lastVisitDate)}
-                        </span>
-                      </div>
-
-                      {item.topReasons.length > 0 && (
-                        <div className="mt-1 pl-7 text-xs text-slate-500">
-                          Recurring:{' '}
-                          {item.topReasons
-                            .map((r) => `${r.label.split(' / ')[0]} (${r.count})`)
-                            .join(' · ')}
-                        </div>
-                      )}
-                    </div>
-
-                    {onSelectStudent && (
-                      <button
-                        type="button"
-                        onClick={() => onSelectStudent(item.student)}
-                        className="h-8 px-2.5 text-xs font-medium text-teal-800 hover:text-teal-950 bg-teal-50/70 hover:bg-teal-100 border border-teal-200/70 rounded-lg inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              <>
+                <div className="divide-y divide-zinc-100 flex-1 overflow-y-auto overscroll-contain">
+                  {frequentVisitors.slice(0, visibleVisitorsCount).map((item, idx) => {
+                    const displayName =
+                      formatStudentName(item.student.full_name) || item.student.full_name;
+                    return (
+                      <div
+                        key={item.student.student_id}
+                        className="px-5 py-3.5 hover:bg-zinc-50 transition-colors duration-75 flex items-start justify-between gap-3"
                       >
-                        <span>Profile</span>
-                        <ArrowUpRight className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-baseline gap-2 flex-wrap">
+                            <span className="text-xs tabular-nums text-zinc-400 w-5 shrink-0">
+                              {String(idx + 1).padStart(2, '0')}
+                            </span>
+                            <span className="text-sm font-medium text-zinc-950">
+                              {displayName}
+                            </span>
+                            <span className="text-xs text-zinc-400 tabular-nums">
+                              {item.student.section} · Roll {item.student.roll_number}
+                            </span>
+                          </div>
+
+                          <div className="mt-1 pl-7 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-zinc-500">
+                            <span className="font-semibold tabular-nums text-zinc-900">
+                              {item.totalVisits} {item.totalVisits === 1 ? 'visit' : 'visits'}
+                            </span>
+                            {(item.doctorCaseCount > 0 || item.opdCount > 0) && (
+                              <>
+                                <span aria-hidden="true" className="text-zinc-300">·</span>
+                                <span>
+                                  {[
+                                    item.visitCount > 0 ? `${item.visitCount} infirmary` : '',
+                                    item.doctorCaseCount > 0 ? `${item.doctorCaseCount} doctor` : '',
+                                    item.opdCount > 0 ? `${item.opdCount} OPD` : '',
+                                  ]
+                                    .filter(Boolean)
+                                    .join(', ')}
+                                </span>
+                              </>
+                            )}
+                            <span aria-hidden="true" className="text-zinc-300">·</span>
+                            <span>Last {formatShortDate(item.lastVisitDate)}</span>
+                          </div>
+
+                          {item.topReasons.length > 0 && (
+                            <p className="mt-1 pl-7 text-xs text-zinc-400 truncate">
+                              {item.topReasons
+                                .map((r) => `${r.label.split(' / ')[0]} (${r.count})`)
+                                .join(' · ')}
+                            </p>
+                          )}
+                        </div>
+
+                        {onSelectStudent && (
+                          <button
+                            type="button"
+                            onClick={() => onSelectStudent(item.student)}
+                            className="h-8 px-2.5 text-xs font-medium text-zinc-600 hover:text-zinc-950 bg-zinc-100 hover:bg-zinc-200/70 rounded-lg inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors duration-75"
+                          >
+                            <span>Profile</span>
+                            <ArrowUpRight className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="px-5 py-2.5 border-t border-zinc-100 bg-zinc-50/70 flex items-center justify-between gap-2 shrink-0 text-xs">
+                  <span className="text-zinc-500 tabular-nums">
+                    Showing {Math.min(visibleVisitorsCount, frequentVisitors.length)} of{' '}
+                    {frequentVisitors.length}
+                  </span>
+                  {visibleVisitorsCount < frequentVisitors.length && (
+                    <button
+                      type="button"
+                      onClick={() => setVisibleVisitorsCount((c) => c + 40)}
+                      className="text-xs font-medium text-zinc-700 hover:text-zinc-950 transition-colors duration-75 cursor-pointer"
+                    >
+                      Load more
+                    </button>
+                  )}
+                </div>
+              </>
             )}
           </section>
         )}
 
-        {/* PANEL 2: COMMON ISSUES / ILLNESSES */}
+        {/* PANEL 2: COMMON ISSUES & ILLNESSES */}
         {(activeView === 'both' || activeView === 'issues') && (
-          <section className="bg-white rounded-xl border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden">
-            <div className="px-4 py-3.5 border-b border-slate-100 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <Activity className="w-4 h-4 text-teal-700 shrink-0" />
-                <div className="min-w-0">
-                  <h2 className="text-sm font-semibold text-slate-900 truncate">
-                    Common Issues &amp; Illnesses
-                  </h2>
-                  <p className="text-[11.5px] text-slate-500">
-                    Clustered symptoms &amp; class-wise spread to spot outbreaks early
-                  </p>
-                </div>
+          <section className="bg-white rounded-2xl border border-zinc-200/80 overflow-hidden flex flex-col lg:h-[600px]">
+            <div className="px-5 py-4 border-b border-zinc-100 flex items-center justify-between gap-3 shrink-0">
+              <div className="min-w-0">
+                <h2 className="text-sm font-semibold text-zinc-950 font-display truncate">
+                  Common Issues
+                </h2>
+                <p className="text-xs text-zinc-500 mt-0.5">
+                  Grouped symptoms and class-wise breakdown
+                </p>
               </div>
-              <span className="text-xs tabular-nums text-slate-500 shrink-0">
+              <span className="text-xs tabular-nums text-zinc-400 shrink-0">
                 {commonIssues.length} {commonIssues.length === 1 ? 'category' : 'categories'}
               </span>
             </div>
 
             {commonIssues.length === 0 ? (
-              <div className="px-5 py-10 text-center">
-                <Activity className="w-7 h-7 text-slate-300 mx-auto mb-2" />
-                <p className="text-sm font-medium text-slate-700">
-                  No health complaints recorded in this timeframe.
+              <div className="flex-1 px-6 py-14 flex flex-col items-center justify-center text-center">
+                <p className="text-sm font-medium text-zinc-800">
+                  No health complaints recorded in this timeframe
                 </p>
-                <p className="text-xs text-slate-500 mt-1">
-                  Once student visits are logged, recurring complaints and classroom clusters appear here automatically.
+                <p className="text-xs text-zinc-500 mt-1 max-w-xs">
+                  Recurring complaints and class patterns appear here automatically once visits are logged.
                 </p>
               </div>
             ) : (
-              <div className="divide-y divide-slate-100 max-h-[560px] overflow-y-auto">
-                {commonIssues.map((issue) => {
-                  const isExpanded = expandedIssueKey === issue.issueKey;
-                  const barPct = Math.max(8, Math.round((issue.totalCases / maxIssueCount) * 100));
-                  const hasClusterAlert =
-                    issue.recent7dCount >= 3 ||
-                    issue.classBreakdown.some((c) => c.count >= 3);
+              <>
+                <div className="divide-y divide-zinc-100 flex-1 overflow-y-auto overscroll-contain">
+                  {commonIssues.map((issue) => {
+                    const isExpanded = expandedIssueKey === issue.issueKey;
 
-                  return (
-                    <div key={issue.issueKey} className="transition-colors">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setExpandedIssueKey(isExpanded ? null : issue.issueKey)
-                        }
-                        className="w-full px-4 py-3.5 text-left hover:bg-slate-50/70 transition-colors cursor-pointer"
-                      >
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span className="text-[13.5px] font-semibold text-slate-900">
-                                {issue.label}
-                              </span>
-                              {hasClusterAlert && (
-                                <span className="text-[11.5px] font-semibold text-amber-700">
-                                  · Cluster Watch
+                    return (
+                      <div key={issue.issueKey}>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedIssueKey(isExpanded ? null : issue.issueKey)
+                          }
+                          aria-expanded={isExpanded}
+                          className="w-full px-5 py-3.5 text-left hover:bg-zinc-50 transition-colors duration-75 cursor-pointer"
+                        >
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-baseline justify-between gap-3">
+                                <span className="text-sm font-medium text-zinc-950 truncate">
+                                  {issue.label}
                                 </span>
-                              )}
-                            </div>
-
-                            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-600">
-                              <span className="tabular-nums font-semibold text-slate-900">
-                                {issue.totalCases} {issue.totalCases === 1 ? 'case' : 'cases'}
-                              </span>
-                              <span aria-hidden="true" className="text-slate-300">·</span>
-                              <span className="tabular-nums">
-                                {issue.uniqueStudentCount}{' '}
-                                {issue.uniqueStudentCount === 1 ? 'student' : 'students'}
-                              </span>
-                              {issue.recent7dCount > 0 && (
-                                <>
-                                  <span aria-hidden="true" className="text-slate-300">·</span>
-                                  <span className="text-teal-800 font-medium tabular-nums">
-                                    {issue.recent7dCount} in last 7d
+                                <span className="text-xs font-semibold text-zinc-900 tabular-nums whitespace-nowrap shrink-0">
+                                  {issue.totalCases}{' '}
+                                  <span className="font-normal text-zinc-500">
+                                    {issue.totalCases === 1 ? 'case' : 'cases'}
                                   </span>
-                                </>
-                              )}
-                            </div>
+                                </span>
+                              </div>
 
-                            {/* Proportional Frequency Bar */}
-                            <div className="mt-2 h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
-                              <div
-                                className={`h-full rounded-full ${
-                                  hasClusterAlert ? 'bg-amber-600' : 'bg-teal-700'
-                                }`}
-                                style={{ width: `${barPct}%` }}
-                              />
-                            </div>
-
-                            {/* Class-wise Spread */}
-                            <div className="mt-1.5 text-[11.5px] text-slate-500">
-                              Classes:{' '}
-                              {issue.classBreakdown
-                                .slice(0, 5)
-                                .map((c) => `${c.section} (${c.count})`)
-                                .join(' · ')}
-                              {issue.classBreakdown.length > 5
-                                ? ` · +${issue.classBreakdown.length - 5} more`
-                                : ''}
-                            </div>
-                          </div>
-
-                          <span className="text-slate-400 mt-0.5 shrink-0">
-                            {isExpanded ? (
-                              <ChevronUp className="w-4 h-4" />
-                            ) : (
-                              <ChevronDown className="w-4 h-4" />
-                            )}
-                          </span>
-                        </div>
-                      </button>
-
-                      {/* Expandable Affected Students List */}
-                      {isExpanded && (
-                        <div className="px-4 pb-3.5 pt-1 bg-slate-50/70 border-t border-slate-100 space-y-1.5">
-                          <div className="text-[11px] font-semibold text-slate-500 py-1">
-                            Affected Students ({issue.affectedStudents.length})
-                          </div>
-                          <div className="divide-y divide-slate-200/60 bg-white rounded-lg border border-slate-200/80 overflow-hidden">
-                            {issue.affectedStudents.map((entry) => (
-                              <div
-                                key={entry.student.student_id}
-                                className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
-                              >
-                                <div className="min-w-0">
-                                  <div className="flex items-center gap-1.5 flex-wrap">
-                                    <span className="font-semibold text-slate-900">
-                                      {entry.student.full_name}
+                              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-zinc-500">
+                                <span className="tabular-nums">
+                                  {issue.uniqueStudentCount}{' '}
+                                  {issue.uniqueStudentCount === 1 ? 'student' : 'students'}
+                                </span>
+                                {issue.recent7dCount > 0 && (
+                                  <>
+                                    <span aria-hidden="true" className="text-zinc-300">·</span>
+                                    <span className="tabular-nums text-zinc-700">
+                                      {issue.recent7dCount} in last 7d
                                     </span>
-                                    <span className="text-slate-500">
-                                      {entry.student.section} · Roll {entry.student.roll_number}
-                                    </span>
-                                  </div>
-                                  <div className="text-[11px] text-slate-500 mt-0.5 truncate">
-                                    <span className="tabular-nums font-medium text-slate-700">
-                                      {entry.count}×
-                                    </span>{' '}
-                                    · Last {formatShortDate(entry.lastDate)}
-                                    {entry.sampleReasons.length > 0
-                                      ? ` · ${entry.sampleReasons.join(', ')}`
-                                      : ''}
-                                  </div>
-                                </div>
-
-                                {onSelectStudent && (
-                                  <button
-                                    type="button"
-                                    onClick={() => onSelectStudent(entry.student)}
-                                    className="px-2 py-1 text-[11px] font-medium text-teal-800 hover:text-teal-950 hover:bg-teal-50 rounded-md inline-flex items-center gap-0.5 shrink-0 cursor-pointer"
-                                  >
-                                    <span>View</span>
-                                    <ArrowUpRight className="w-3 h-3" />
-                                  </button>
+                                  </>
                                 )}
                               </div>
-                            ))}
+
+                              <p className="mt-1 text-xs text-zinc-400 truncate">
+                                {issue.classBreakdown
+                                  .slice(0, 5)
+                                  .map((c) => `${c.section} (${c.count})`)
+                                  .join(' · ')}
+                                {issue.classBreakdown.length > 5
+                                  ? ` · +${issue.classBreakdown.length - 5} more`
+                                  : ''}
+                              </p>
+                            </div>
+
+                            <span className="text-zinc-400 mt-0.5 shrink-0">
+                              {isExpanded ? (
+                                <ChevronUp className="w-4 h-4" />
+                              ) : (
+                                <ChevronDown className="w-4 h-4" />
+                              )}
+                            </span>
                           </div>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
+                        </button>
+
+                        {/* Clean Flat Expandable Affected Students List */}
+                        {isExpanded && (
+                          <div className="px-5 py-3 bg-zinc-50/70 border-t border-zinc-100">
+                            <div className="text-xs font-medium text-zinc-500 mb-2">
+                              Affected Students ({issue.affectedStudents.length})
+                            </div>
+                            <div className="divide-y divide-zinc-200/60">
+                              {issue.affectedStudents.map((entry) => {
+                                const studentName =
+                                  formatStudentName(entry.student.full_name) ||
+                                  entry.student.full_name;
+                                return (
+                                  <div
+                                    key={entry.student.student_id}
+                                    className="py-2 first:pt-0 last:pb-0 flex items-center justify-between gap-2 text-xs"
+                                  >
+                                    <div className="min-w-0">
+                                      <div className="flex items-baseline gap-1.5 flex-wrap">
+                                        <span className="font-medium text-zinc-950">
+                                          {studentName}
+                                        </span>
+                                        <span className="text-xs tabular-nums text-zinc-500">
+                                          {entry.student.section} · Roll {entry.student.roll_number}
+                                        </span>
+                                      </div>
+                                      <div className="text-xs text-zinc-500 mt-0.5 truncate">
+                                        <span className="tabular-nums font-medium text-zinc-700">
+                                          {entry.count}×
+                                        </span>{' '}
+                                        · Last {formatShortDate(entry.lastDate)}
+                                        {entry.sampleReasons.length > 0
+                                          ? ` · ${entry.sampleReasons.join(', ')}`
+                                          : ''}
+                                      </div>
+                                    </div>
+
+                                    {onSelectStudent && (
+                                      <button
+                                        type="button"
+                                        onClick={() => onSelectStudent(entry.student)}
+                                        className="px-2 py-1 text-xs font-medium text-zinc-600 hover:text-zinc-950 hover:bg-zinc-200/60 rounded-md inline-flex items-center gap-0.5 shrink-0 transition-colors duration-75 cursor-pointer"
+                                      >
+                                        <span>Profile</span>
+                                        <ArrowUpRight className="w-3 h-3" />
+                                      </button>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="px-5 py-2.5 border-t border-zinc-100 bg-zinc-50/70 flex items-center justify-between gap-2 shrink-0 text-xs text-zinc-500">
+                  <span className="tabular-nums">
+                    {commonIssues.length} {commonIssues.length === 1 ? 'issue category' : 'issue categories'}
+                  </span>
+                  <span className="text-zinc-400">Click any row to inspect students</span>
+                </div>
+              </>
             )}
           </section>
         )}

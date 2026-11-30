@@ -17,17 +17,25 @@ import type {
   CampScreeningRecord,
   AnnualCheckupRecord,
   MenstrualLogRecord,
+  MedicalReportRecord,
   InfirmarySettings,
 } from './src/utils/nurseLogic.ts';
 import {
   extractDatePart,
   formatTimeFromDatetime,
   formatMedicineDisplay,
+  formatStudentName,
   resolveVisitShiftPeriod,
   formatShiftPeriodLabel,
   getStockStatus,
   calculateBmi,
+  getOpdImages,
+  getMedicalReportImages,
+  isValidYearMonth,
+  formatYearMonthLabel,
+  filterDatabaseByMonth,
 } from './src/utils/nurseLogic.ts';
+import { stripRichFormatting } from './src/utils/richText.ts';
 
 const officeCrypto =
   (officeCryptoModule as unknown as {
@@ -49,6 +57,7 @@ export type ClinicalExcelTab =
   | 'External OPD'
   | 'Medical Camps'
   | 'Annual Checkups'
+  | 'Medical Reports'
   | 'Menstrual Log'
   | 'All';
 
@@ -65,6 +74,7 @@ export const ALLOWED_EXCEL_TABS = new Set<ClinicalExcelTab>([
   'External OPD',
   'Medical Camps',
   'Annual Checkups',
+  'Medical Reports',
   'Menstrual Log',
   'All',
 ]);
@@ -81,7 +91,7 @@ export function getExcelExportPassword(): string {
  * Neutralizes spreadsheet formula injection (CWE-1236) in text cells.
  */
 function sanitizeExcelText(value: unknown): string {
-  const s = String(value ?? '').trim();
+  const s = stripRichFormatting(String(value ?? '')).trim();
   if (!s) return '';
   if (/^[=+\-@\t\r]/.test(s)) {
     return `'${s}`;
@@ -89,18 +99,17 @@ function sanitizeExcelText(value: unknown): string {
   return s;
 }
 
-const THIN_BORDER: Partial<ExcelJS.Borders> = {
-  top: { style: 'thin', color: { argb: 'FFE5E7EB' } },
-  left: { style: 'thin', color: { argb: 'FFE5E7EB' } },
-  bottom: { style: 'thin', color: { argb: 'FFE5E7EB' } },
-  right: { style: 'thin', color: { argb: 'FFE5E7EB' } },
+const DATA_ROW_BORDER: Partial<ExcelJS.Borders> = {
+  bottom: { style: 'thin', color: { argb: 'FFE4E4E7' } },
 };
 
 const HEADER_BORDER: Partial<ExcelJS.Borders> = {
-  top: { style: 'thin', color: { argb: 'FF0F4C5C' } },
-  left: { style: 'thin', color: { argb: 'FF1D6A62' } },
-  bottom: { style: 'medium', color: { argb: 'FF0D3B47' } },
-  right: { style: 'thin', color: { argb: 'FF1D6A62' } },
+  top: { style: 'thin', color: { argb: 'FFD4D4D8' } },
+  bottom: { style: 'medium', color: { argb: 'FF18181B' } },
+};
+
+const TITLE_RULE_BORDER: Partial<ExcelJS.Borders> = {
+  bottom: { style: 'medium', color: { argb: 'FF18181B' } },
 };
 
 function setupStyledSheet(
@@ -108,10 +117,11 @@ function setupStyledSheet(
   sheetName: string,
   title: string,
   recordCount: number,
-  columns: Array<{ header: string; key: string; width: number; alignment?: Partial<ExcelJS.Alignment> }>
+  columns: Array<{ header: string; key: string; width: number; alignment?: Partial<ExcelJS.Alignment> }>,
+  options?: { isPasswordProtected?: boolean }
 ): ExcelJS.Worksheet {
   const ws = workbook.addWorksheet(sheetName, {
-    views: [{ state: 'frozen', ySplit: 4 }],
+    views: [{ state: 'frozen', ySplit: 4, showGridLines: false }],
     pageSetup: {
       orientation: 'landscape',
       fitToPage: true,
@@ -139,26 +149,32 @@ function setupStyledSheet(
     hour12: true,
   });
 
-  // Row 1: School Banner
+  // Row 1: Clean Monochrome Institutional Title (crisp black ink on pure white)
   ws.mergeCells(1, 1, 1, colCount);
   const titleCell = ws.getCell(1, 1);
-  titleCell.value = `SARASWATI VIDYA ACADEMY — SCHOOL INFIRMARY  ·  ${title.toUpperCase()}`;
-  titleCell.font = { name: 'Calibri', size: 13, bold: true, color: { argb: 'FFFFFFFF' } };
-  titleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F4C5C' } };
-  titleCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
-  ws.getRow(1).height = 30;
+  titleCell.value = `Saraswati Vidya Academy  ·  ${title}`;
+  titleCell.font = { name: 'Calibri', size: 14, bold: true, color: { argb: 'FF111111' } };
+  titleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFFFF' } };
+  titleCell.alignment = { vertical: 'bottom', horizontal: 'left' };
+  ws.getRow(1).height = 28;
 
-  // Row 2: Subtitle & Metadata Bar
+  // Row 2: Quiet Metadata Line with Crisp Black Bottom Rule
   ws.mergeCells(2, 1, 2, colCount);
   const metaCell = ws.getCell(2, 1);
-  metaCell.value = `Generated: ${generatedStr}    |    Total Records: ${recordCount}    |    Confidential School Medical Register (AES-256 Password Protected)`;
-  metaCell.font = { name: 'Calibri', size: 9.5, italic: true, color: { argb: 'FF475569' } };
-  metaCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF5F4F0' } };
-  metaCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+  const confidentialityLabel = options?.isPasswordProtected
+    ? 'Confidential · Nurse & Admin Only · Password Protected'
+    : 'School Infirmary & Student Health Register';
+  metaCell.value = `${confidentialityLabel}    ·    ${recordCount} ${recordCount === 1 ? 'record' : 'records'}    ·    Generated ${generatedStr}`;
+  metaCell.font = { name: 'Calibri', size: 9.5, color: { argb: 'FF6B7280' } };
+  metaCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFFFF' } };
+  metaCell.alignment = { vertical: 'top', horizontal: 'left' };
+  for (let c = 1; c <= colCount; c++) {
+    ws.getCell(2, c).border = TITLE_RULE_BORDER;
+  }
   ws.getRow(2).height = 20;
 
-  // Row 3: Subtle breathing spacer
-  ws.getRow(3).height = 7;
+  // Row 3: Minimal breathing space
+  ws.getRow(3).height = 10;
 
   // Set column widths & keys
   ws.columns = columns.map((c) => ({
@@ -166,17 +182,19 @@ function setupStyledSheet(
     width: c.width,
   }));
 
-  // Row 4: Styled Column Header Row
+  // Row 4: Minimalist Monochrome Column Header Row
   const headerRow = ws.getRow(4);
-  headerRow.height = 25;
+  headerRow.height = 28;
   columns.forEach((col, idx) => {
     const cell = headerRow.getCell(idx + 1);
+    const hAlign = col.alignment?.horizontal || 'left';
     cell.value = col.header;
-    cell.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FFFFFFFF' } };
-    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF134E4A' } };
+    cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF111111' } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF4F4F5' } };
     cell.alignment = {
       vertical: 'middle',
-      horizontal: col.alignment?.horizontal || 'left',
+      horizontal: hAlign,
+      indent: hAlign === 'left' ? 1 : 0,
       wrapText: true,
     };
     cell.border = HEADER_BORDER;
@@ -192,38 +210,157 @@ function setupStyledSheet(
   return ws;
 }
 
+function excelCellDisplayText(val: ExcelJS.CellValue): string {
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'object' && 'text' in val && typeof val.text === 'string') {
+    return val.text;
+  }
+  return String(val);
+}
+
+function isSafeHttpsUrl(raw: string | undefined): raw is string {
+  return Boolean(raw && /^https:\/\/[^\s]+$/i.test(raw.trim()));
+}
+
+function autoFitWorksheetColumns(ws: ExcelJS.Worksheet): void {
+  const headerRow = ws.getRow(4);
+  const colCount = ws.columnCount || headerRow.cellCount;
+
+  for (let c = 1; c <= colCount; c++) {
+    const col = ws.getColumn(c);
+    const baseWidth = typeof col.width === 'number' && col.width > 0 ? col.width : 14;
+    const headerVal = excelCellDisplayText(headerRow.getCell(c).value).trim();
+    let maxLineLen = headerVal.length;
+
+    // Scan data rows (starting at row 5)
+    for (let r = 5; r <= ws.rowCount; r++) {
+      const val = ws.getRow(r).getCell(c).value;
+      if (val === null || val === undefined) continue;
+      const str = excelCellDisplayText(val).trim();
+      if (!str || str === '-') continue;
+      for (const part of str.split(/\r?\n/)) {
+        const len = part.trim().length;
+        if (len > maxLineLen) maxLineLen = len;
+      }
+    }
+
+    // Generous breathing space (+5 chars for filter arrow / indent padding), capped for tidy wrap
+    const minCap = Math.max(8, Math.min(baseWidth, 16));
+    const maxCap = Math.max(baseWidth + 6, 42);
+    const fitted = Math.max(minCap, Math.min(maxCap, maxLineLen + 5));
+    col.width = Math.round(fitted * 10) / 10;
+  }
+}
+
+/**
+ * Appends a clean, print-ready 3-column sign-off block (Nurse, Bursar, Principal)
+ * at the bottom of every downloadable Excel worksheet, keeping AutoFilter scoped
+ * strictly to the data rows above.
+ */
+function appendOfficialSignBlock(ws: ExcelJS.Worksheet): void {
+  const headerRow = ws.getRow(4);
+  const colCount = Math.max(3, ws.columnCount || headerRow.cellCount);
+  const lastDataRow = Math.max(4, ws.rowCount);
+
+  // Restrict Excel filter strictly to header + data rows so sign-off rows never get sorted/filtered
+  ws.autoFilter = {
+    from: { row: 4, column: 1 },
+    to: { row: lastDataRow, column: colCount },
+  };
+
+  // Open signing space row above the signature lines & role labels
+  const spacerRow = ws.addRow([]);
+  spacerRow.height = 18;
+
+  // Divide columns into 3 balanced horizontal blocks (Nurse | Bursar | Principal)
+  const b1Start = 1;
+  const b1End = Math.max(1, Math.floor(colCount / 3));
+  const b2Start = b1End + 1;
+  const b2End = Math.max(b2Start, Math.floor((colCount * 2) / 3));
+  const b3Start = Math.min(colCount, b2End + 1);
+  const b3End = colCount;
+
+  const blocks = [
+    { label: 'Nurse', start: b1Start, end: b1End },
+    { label: 'Bursar', start: b2Start, end: b2End },
+    { label: 'Principal', start: b3Start, end: b3End },
+  ];
+
+  // Row 1: Generous signing space (38pt high) with signature line at the bottom
+  const lineRow = ws.addRow([]);
+  lineRow.height = 38;
+  const lineRowNum = lineRow.number;
+
+  // Row 2: Role labels (Nurse, Bursar, Principal) directly below the signature line
+  const labelRow = ws.addRow([]);
+  labelRow.height = 22;
+  const labelRowNum = labelRow.number;
+
+  for (const blk of blocks) {
+    if (blk.end > blk.start) {
+      ws.mergeCells(lineRowNum, blk.start, lineRowNum, blk.end);
+      ws.mergeCells(labelRowNum, blk.start, labelRowNum, blk.end);
+    }
+
+    const lineCell = ws.getCell(lineRowNum, blk.start);
+    lineCell.value = '______________________';
+    lineCell.font = { name: 'Calibri', size: 10, color: { argb: 'FF71717A' } };
+    lineCell.alignment = { vertical: 'bottom', horizontal: 'center', wrapText: false };
+
+    const titleCell = ws.getCell(labelRowNum, blk.start);
+    titleCell.value = blk.label;
+    titleCell.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FF18181B' } };
+    titleCell.alignment = { vertical: 'top', horizontal: 'center' };
+  }
+}
+
 function styleDataRow(
   row: ExcelJS.Row,
   index: number,
-  columns: Array<{ alignment?: Partial<ExcelJS.Alignment> }>,
+  columns: Array<{ width?: number; alignment?: Partial<ExcelJS.Alignment> }>,
   statusColIndex?: number
 ): void {
   const isEven = index % 2 === 1;
-  row.height = 22;
+  let maxWrappedLines = 1;
+
   columns.forEach((col, idx) => {
     const cell = row.getCell(idx + 1);
+    const rawStr = excelCellDisplayText(cell.value);
+    const colWidth = Math.max(10, (col.width ?? 18) - 2);
+    if (rawStr.length > 0) {
+      const lines = rawStr.split(/\r?\n/).reduce((acc, part) => {
+        return acc + Math.max(1, Math.ceil(part.length / colWidth));
+      }, 0);
+      if (lines > maxWrappedLines) maxWrappedLines = lines;
+    }
+
+    const hAlign = col.alignment?.horizontal || 'left';
     cell.font = { name: 'Calibri', size: 10, color: { argb: 'FF18181B' } };
     cell.fill = {
       type: 'pattern',
       pattern: 'solid',
-      fgColor: { argb: isEven ? 'FFF8FAF9' : 'FFFFFFFF' },
+      fgColor: { argb: isEven ? 'FFFAFAFA' : 'FFFFFFFF' },
     };
     cell.alignment = {
       vertical: 'middle',
-      horizontal: col.alignment?.horizontal || 'left',
+      horizontal: hAlign,
+      indent: hAlign === 'left' ? 1 : 0,
       wrapText: true,
     };
-    cell.border = THIN_BORDER;
+    cell.border = DATA_ROW_BORDER;
 
     if (statusColIndex !== undefined && idx === statusColIndex) {
-      const val = String(cell.value || '').toLowerCase();
-      if (val === 'active') {
-        cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF047857' } };
-      } else if (val === 'inactive' || val === 'resolved') {
+      const val = rawStr.toLowerCase();
+      if (val === 'active' || val === 'yes' || val === 'low stock' || val === 'out of stock') {
+        cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF111111' } };
+      } else if (val === 'inactive' || val === 'resolved' || val === 'no') {
         cell.font = { name: 'Calibri', size: 10, color: { argb: 'FF71717A' } };
       }
     }
   });
+
+  // Auto-size row height gracefully so wrapped notes never clip while staying clean and compact
+  row.height = Math.max(24, Math.min(104, 10 + maxWrappedLines * 15));
 }
 
 function buildStudentMap(students: StudentRecord[]): Map<string, StudentRecord> {
@@ -256,7 +393,7 @@ function addStudentsWorksheet(workbook: ExcelJS.Workbook, students: StudentRecor
     const row = ws.addRow({
       sr: idx + 1,
       gr_number: sanitizeExcelText(s.gr_number || ''),
-      full_name: sanitizeExcelText(s.full_name),
+      full_name: sanitizeExcelText(formatStudentName(s.full_name)),
       section: sanitizeExcelText(s.section),
       roll_number: sanitizeExcelText(s.roll_number),
       active_status: sanitizeExcelText(s.active_status || 'Active'),
@@ -309,7 +446,7 @@ function addVisitsWorksheet(
       date: extractDatePart(v.visit_datetime),
       time: formatTimeFromDatetime(v.visit_datetime),
       shift: sanitizeExcelText(shiftLabel),
-      student_name: sanitizeExcelText(v.student_name || stu?.full_name || 'Unknown'),
+      student_name: sanitizeExcelText(formatStudentName(v.student_name || stu?.full_name) || 'Unknown'),
       section: sanitizeExcelText(v.class || v.section || stu?.section || '-'),
       roll_no: sanitizeExcelText(v.roll_no || v.roll_number || stu?.roll_number || '-'),
       reason: sanitizeExcelText(v.reason),
@@ -350,36 +487,44 @@ function addMeasurementsWorksheet(
     { header: 'Student Name', key: 'student_name', width: 28 },
     { header: 'Class', key: 'section', width: 14, alignment: { horizontal: 'center' as const } },
     { header: 'Roll No', key: 'roll_no', width: 10, alignment: { horizontal: 'center' as const } },
-    { header: 'Height (cm)', key: 'height_cm', width: 14, alignment: { horizontal: 'right' as const } },
-    { header: 'Weight (kg)', key: 'weight_kg', width: 14, alignment: { horizontal: 'right' as const } },
-    { header: 'BMI', key: 'bmi', width: 11, alignment: { horizontal: 'right' as const } },
-    { header: 'Notes', key: 'notes', width: 32 },
+    { header: 'Height (cm)', key: 'height_cm', width: 13, alignment: { horizontal: 'right' as const } },
+    { header: 'Weight (kg)', key: 'weight_kg', width: 13, alignment: { horizontal: 'right' as const } },
+    { header: 'BMI', key: 'bmi', width: 10, alignment: { horizontal: 'right' as const } },
+    { header: 'Temperature', key: 'temperature', width: 14, alignment: { horizontal: 'center' as const } },
+    { header: 'HB (g/dl)', key: 'hb_g_dl', width: 12, alignment: { horizontal: 'right' as const } },
+    { header: 'Skin Problem', key: 'skin_problem', width: 24 },
+    { header: 'Notes', key: 'notes', width: 28 },
   ];
 
   const ws = setupStyledSheet(
     workbook,
     'Measurements',
-    'Growth & Anthropometric Measurements',
+    'Growth & Health Checkup Measurements',
     sorted.length,
     columns
   );
   sorted.forEach((m, idx) => {
     const stu = studentMap.get(m.student_id);
-    const hMeters = Number(m.height_cm) > 0 ? Number(m.height_cm) / 100 : 0;
+    const hVal = Number(m.height_cm);
+    const wVal = Number(m.weight_kg);
+    const hMeters = hVal > 0 ? hVal / 100 : 0;
     const bmi =
-      hMeters > 0 && Number(m.weight_kg) > 0
-        ? Number((Number(m.weight_kg) / (hMeters * hMeters)).toFixed(1))
+      hMeters > 0 && wVal > 0
+        ? Number((wVal / (hMeters * hMeters)).toFixed(1))
         : '';
     const row = ws.addRow({
       sr: idx + 1,
       measurement_id: sanitizeExcelText(m.measurement_id),
       measurement_date: extractDatePart(m.measurement_date),
-      student_name: sanitizeExcelText(stu?.full_name || m.student_id),
+      student_name: sanitizeExcelText(formatStudentName(stu?.full_name) || m.student_id),
       section: sanitizeExcelText(stu?.section || '-'),
       roll_no: sanitizeExcelText(stu?.roll_number || '-'),
-      height_cm: Number(m.height_cm) || 0,
-      weight_kg: Number(m.weight_kg) || 0,
+      height_cm: hVal > 0 ? hVal : '-',
+      weight_kg: wVal > 0 ? wVal : '-',
       bmi,
+      temperature: sanitizeExcelText(m.temperature || '-'),
+      hb_g_dl: typeof m.hb_g_dl === 'number' && m.hb_g_dl > 0 ? m.hb_g_dl : '-',
+      skin_problem: sanitizeExcelText(m.skin_problem || '-'),
       notes: sanitizeExcelText(m.notes || '-'),
     });
     styleDataRow(row, idx, columns);
@@ -421,7 +566,7 @@ function addHealthProfilesWorksheet(
     const row = ws.addRow({
       sr: idx + 1,
       health_record_id: sanitizeExcelText(h.health_record_id),
-      student_name: sanitizeExcelText(stu?.full_name || h.student_id),
+      student_name: sanitizeExcelText(formatStudentName(stu?.full_name) || h.student_id),
       section: sanitizeExcelText(stu?.section || '-'),
       roll_no: sanitizeExcelText(stu?.roll_number || '-'),
       condition_or_note: sanitizeExcelText(h.condition_or_note),
@@ -443,11 +588,9 @@ function addMedicinesWorksheet(
   const sorted = [...medicines].sort((a, b) => a.name.localeCompare(b.name));
   const columns = [
     { header: 'Sr No', key: 'sr', width: 8, alignment: { horizontal: 'center' as const } },
-    { header: 'Medicine ID', key: 'medicine_id', width: 16, alignment: { horizontal: 'center' as const } },
-    { header: 'Medicine Name', key: 'name', width: 28 },
-    { header: 'Category', key: 'category', width: 16 },
-    { header: 'Form & Strength', key: 'form_strength', width: 20 },
-    { header: 'Batch No.', key: 'batch_number', width: 16, alignment: { horizontal: 'center' as const } },
+    { header: 'Medicine Name', key: 'name', width: 32 },
+    { header: 'Category', key: 'category', width: 18 },
+    { header: 'Form & Strength', key: 'form_strength', width: 22 },
     { header: 'Expiry Date', key: 'expiry_date', width: 14, alignment: { horizontal: 'center' as const } },
     { header: 'Current Stock', key: 'current_stock', width: 14, alignment: { horizontal: 'right' as const } },
     { header: 'Unit', key: 'unit', width: 12, alignment: { horizontal: 'center' as const } },
@@ -461,18 +604,16 @@ function addMedicinesWorksheet(
     const statusLabel = st === 'out' ? 'Out of Stock' : st === 'low' ? 'Low Stock' : 'In Stock';
     const row = ws.addRow({
       sr: idx + 1,
-      medicine_id: sanitizeExcelText(m.medicine_id),
       name: sanitizeExcelText(m.name),
       category: sanitizeExcelText(m.category || 'General'),
       form_strength: sanitizeExcelText(m.form_strength || '-'),
-      batch_number: sanitizeExcelText(m.batch_number || '-'),
       expiry_date: m.expiry_date ? extractDatePart(m.expiry_date) : '-',
       current_stock: Number(m.current_stock) || 0,
       unit: sanitizeExcelText(m.unit || 'tablets'),
       min_stock_alert: Number(m.min_stock_alert) || 0,
       status: statusLabel,
     });
-    styleDataRow(row, idx, columns);
+    styleDataRow(row, idx, columns, 8);
   });
 }
 
@@ -508,7 +649,7 @@ function addItemsWorksheet(
       status: statusLabel,
       notes: sanitizeExcelText(it.notes || '-'),
     });
-    styleDataRow(row, idx, columns);
+    styleDataRow(row, idx, columns, 7);
   });
 }
 
@@ -531,6 +672,7 @@ function addBillsWorksheet(
 
   const ws = setupStyledSheet(workbook, 'Bills', 'Infirmary Bills & Pharmacy Receipts', sorted.length, columns);
   sorted.forEach((b, idx) => {
+    const safeLink = isSafeHttpsUrl(b.image_url) ? b.image_url.trim() : undefined;
     const row = ws.addRow({
       sr: idx + 1,
       bill_id: sanitizeExcelText(b.bill_id),
@@ -539,10 +681,20 @@ function addBillsWorksheet(
       vendor_name: sanitizeExcelText(b.vendor_name),
       category: sanitizeExcelText(b.category),
       total_amount: Number(b.total_amount) || 0,
-      image_url: sanitizeExcelText(b.image_url || (b.image_data_url ? 'Attached in App' : '-')),
+      image_url: safeLink ? 'View Receipt Photo' : b.image_data_url || b.drive_file_id ? 'Attached in App' : '-',
       notes: sanitizeExcelText(b.notes || '-'),
     });
     styleDataRow(row, idx, columns);
+    if (safeLink) {
+      const linkCell = row.getCell(8);
+      linkCell.value = { text: 'View Receipt Photo', hyperlink: safeLink };
+      linkCell.font = {
+        name: 'Calibri',
+        size: 10,
+        color: { argb: 'FF0F766E' },
+        underline: true,
+      };
+    }
   });
 }
 
@@ -656,7 +808,7 @@ function addDoctorVisitsWorksheet(
       session_time: sanitizeExcelText(sess?.session_time || '-'),
       doctor_name: sanitizeExcelText(sess?.doctor_name || '-'),
       specialization: sanitizeExcelText(sess?.specialization || '-'),
-      student_name: sanitizeExcelText(c.student_name || stu?.full_name || c.student_id),
+      student_name: sanitizeExcelText(formatStudentName(c.student_name || stu?.full_name) || c.student_id),
       section: sanitizeExcelText(c.section || stu?.section || '-'),
       roll_no: sanitizeExcelText(c.roll_number || stu?.roll_number || '-'),
       complaint: sanitizeExcelText(c.complaint),
@@ -727,12 +879,25 @@ function addOpdWorksheet(
 
   sorted.forEach((o, idx) => {
     const stu = studentMap.get(o.student_id);
+    const opdImgs = getOpdImages(o);
+    const driveUrls = opdImgs
+      .map((img) => img.image_url)
+      .filter((u): u is string => isSafeHttpsUrl(u))
+      .map((u) => u.trim());
+    const linkLabel =
+      driveUrls.length > 1
+        ? `View Primary (+${driveUrls.length - 1} more)`
+        : driveUrls.length === 1
+          ? 'View OPD Photo'
+          : opdImgs.length > 0
+            ? `${opdImgs.length} photo${opdImgs.length === 1 ? '' : 's'} attached`
+            : '-';
     const row = ws.addRow({
       sr: idx + 1,
       opd_id: sanitizeExcelText(o.opd_id),
       date: extractDatePart(o.referral_datetime),
       time: formatTimeFromDatetime(o.referral_datetime),
-      student_name: sanitizeExcelText(o.student_name || stu?.full_name || o.student_id),
+      student_name: sanitizeExcelText(formatStudentName(o.student_name || stu?.full_name) || o.student_id),
       section: sanitizeExcelText(o.section || stu?.section || '-'),
       roll_no: sanitizeExcelText(o.roll_number || stu?.roll_number || '-'),
       hospital_or_clinic: sanitizeExcelText(o.hospital_or_clinic),
@@ -742,10 +907,23 @@ function addOpdWorksheet(
       diagnosis_and_advice: sanitizeExcelText(o.diagnosis_and_advice || '-'),
       follow_up_date: o.follow_up_date ? extractDatePart(o.follow_up_date) : '-',
       status: sanitizeExcelText(o.status || 'Referred'),
-      image_url: sanitizeExcelText(o.image_url || (o.image_data_url ? 'Attached in App' : '-')),
+      image_url: linkLabel,
       notes: sanitizeExcelText(o.notes || '-'),
     });
-    styleDataRow(row, idx, columns, 12);
+    styleDataRow(row, idx, columns, 13);
+    if (driveUrls[0]) {
+      const linkCell = row.getCell(15);
+      linkCell.value = {
+        text: linkLabel,
+        hyperlink: driveUrls[0],
+      };
+      linkCell.font = {
+        name: 'Calibri',
+        size: 10,
+        color: { argb: 'FF0F766E' },
+        underline: true,
+      };
+    }
   });
 }
 
@@ -801,7 +979,7 @@ function addMedicalCampsWorksheet(
       camp_title: sanitizeExcelText(camp?.camp_title || sc.camp_id),
       camp_type: sanitizeExcelText(camp?.camp_type || 'General Health'),
       organizer: sanitizeExcelText(orgLabel || '-'),
-      student_name: sanitizeExcelText(sc.student_name || stu?.full_name || sc.student_id),
+      student_name: sanitizeExcelText(formatStudentName(sc.student_name || stu?.full_name) || sc.student_id),
       section: sanitizeExcelText(sc.section || stu?.section || '-'),
       roll_no: sanitizeExcelText(sc.roll_number || stu?.roll_number || '-'),
       findings: sanitizeExcelText(sc.findings),
@@ -884,7 +1062,7 @@ function addAnnualCheckupsWorksheet(
       checkup_id: sanitizeExcelText(c.checkup_id),
       academic_year: sanitizeExcelText(c.academic_year),
       checkup_date: extractDatePart(c.checkup_date),
-      student_name: sanitizeExcelText(c.student_name || stu?.full_name || c.student_id),
+      student_name: sanitizeExcelText(formatStudentName(c.student_name || stu?.full_name) || c.student_id),
       section: sanitizeExcelText(c.section || stu?.section || '-'),
       roll_no: sanitizeExcelText(c.roll_number || stu?.roll_number || '-'),
       height_cm: c.height_cm ?? '',
@@ -900,6 +1078,90 @@ function addAnnualCheckupsWorksheet(
       doctor_remarks: sanitizeExcelText(c.doctor_remarks || '-'),
     });
     styleDataRow(row, idx, columns, 15);
+  });
+}
+
+function addMedicalReportsWorksheet(
+  workbook: ExcelJS.Workbook,
+  reports: MedicalReportRecord[],
+  studentMap: Map<string, StudentRecord>
+): void {
+  const sorted = [...reports].sort((a, b) =>
+    (b.report_date || b.created_at || '').localeCompare(a.report_date || a.created_at || '')
+  );
+
+  const columns = [
+    { header: 'Sr No', key: 'sr', width: 8, alignment: { horizontal: 'center' as const } },
+    { header: 'Report ID', key: 'report_id', width: 15, alignment: { horizontal: 'center' as const } },
+    { header: 'Report Date', key: 'report_date', width: 14, alignment: { horizontal: 'center' as const } },
+    { header: 'Student Name', key: 'student_name', width: 26 },
+    { header: 'Class', key: 'section', width: 12, alignment: { horizontal: 'center' as const } },
+    { header: 'Roll No', key: 'roll_no', width: 10, alignment: { horizontal: 'center' as const } },
+    { header: 'Report Title', key: 'report_title', width: 28 },
+    { header: 'Category', key: 'category', width: 18, alignment: { horizontal: 'center' as const } },
+    { header: 'Lab / Hospital', key: 'hospital_or_lab', width: 24 },
+    { header: 'Doctor', key: 'doctor_name', width: 20 },
+    { header: 'Pages', key: 'page_count', width: 9, alignment: { horizontal: 'right' as const } },
+    { header: 'Drive Link(s)', key: 'drive_link', width: 42 },
+    { header: 'Summary Notes', key: 'summary_notes', width: 32 },
+    { header: 'Recorded By', key: 'recorded_by', width: 18 },
+  ];
+
+  const ws = setupStyledSheet(
+    workbook,
+    'Medical Reports',
+    'Student Medical Reports & Diagnostic Attachments',
+    sorted.length,
+    columns
+  );
+
+  sorted.forEach((r, idx) => {
+    const stu = studentMap.get(r.student_id);
+    const imgs = getMedicalReportImages(r);
+    const driveUrls = imgs
+      .map((i) => i.image_url)
+      .filter((u): u is string => isSafeHttpsUrl(u))
+      .map((u) => u.trim());
+    const linkLabel =
+      driveUrls.length > 1
+        ? `View Primary (+${driveUrls.length - 1} more)`
+        : driveUrls.length === 1
+          ? 'View Report Image'
+          : imgs.length > 0
+            ? 'Local image attached'
+            : '-';
+    const row = ws.addRow({
+      sr: idx + 1,
+      report_id: sanitizeExcelText(r.report_id),
+      report_date: extractDatePart(r.report_date || r.created_at),
+      student_name: sanitizeExcelText(
+        formatStudentName(r.student_name || stu?.full_name) || r.student_id
+      ),
+      section: sanitizeExcelText(r.section || stu?.section || '-'),
+      roll_no: sanitizeExcelText(r.roll_number || stu?.roll_number || '-'),
+      report_title: sanitizeExcelText(r.report_title),
+      category: sanitizeExcelText(r.category || 'Lab Test'),
+      hospital_or_lab: sanitizeExcelText(r.hospital_or_lab || '-'),
+      doctor_name: sanitizeExcelText(r.doctor_name || '-'),
+      page_count: imgs.length,
+      drive_link: linkLabel,
+      summary_notes: sanitizeExcelText(r.summary_notes || '-'),
+      recorded_by: sanitizeExcelText(r.recorded_by || 'School Nurse'),
+    });
+    styleDataRow(row, idx, columns);
+    if (driveUrls[0]) {
+      const linkCell = row.getCell(12);
+      linkCell.value = {
+        text: linkLabel,
+        hyperlink: driveUrls[0],
+      };
+      linkCell.font = {
+        name: 'Calibri',
+        size: 10,
+        color: { argb: 'FF0F766E' },
+        underline: true,
+      };
+    }
   });
 }
 
@@ -930,9 +1192,10 @@ function addMenstrualLogWorksheet(
   const ws = setupStyledSheet(
     workbook,
     'Menstrual Log',
-    'CONFIDENTIAL — Private Menstrual Health Register (Nurse & Admin Only)',
+    'Private Menstrual Health Register',
     sorted.length,
-    columns
+    columns,
+    { isPasswordProtected: true }
   );
 
   sorted.forEach((m, idx) => {
@@ -942,7 +1205,7 @@ function addMenstrualLogWorksheet(
       menstrual_id: sanitizeExcelText(m.menstrual_id),
       cycle_start_date: extractDatePart(m.cycle_start_date),
       cycle_end_date: m.cycle_end_date ? extractDatePart(m.cycle_end_date) : '-',
-      student_name: sanitizeExcelText(m.student_name || stu?.full_name || m.student_id),
+      student_name: sanitizeExcelText(formatStudentName(m.student_name || stu?.full_name) || m.student_id),
       section: sanitizeExcelText(m.section || stu?.section || '-'),
       roll_no: sanitizeExcelText(m.roll_number || stu?.roll_number || '-'),
       flow_or_pain_notes: sanitizeExcelText(m.flow_or_pain_notes || '-'),
@@ -958,75 +1221,107 @@ function addMenstrualLogWorksheet(
 export async function generateEncryptedExcelWorkbook(
   db: NurseDatabase,
   tab: ClinicalExcelTab,
-  passwordOverride?: string
+  passwordOrOptions?: string | { passwordOverride?: string; month?: string | null }
 ): Promise<{ buffer: Buffer; filename: string }> {
+  const passwordOverride =
+    typeof passwordOrOptions === 'string'
+      ? passwordOrOptions
+      : passwordOrOptions?.passwordOverride;
+  const requestedMonth =
+    typeof passwordOrOptions === 'object' && passwordOrOptions !== null
+      ? passwordOrOptions.month
+      : null;
+  const validMonth = isValidYearMonth(requestedMonth) ? requestedMonth.trim() : null;
+  const effectiveDb = validMonth ? filterDatabaseByMonth(db, validMonth) : db;
+
   const workbook = new ExcelJS.Workbook();
   workbook.creator = 'Saraswati Vidya Academy — School Infirmary';
   workbook.created = new Date();
   workbook.modified = new Date();
 
-  const studentMap = buildStudentMap(db.students || []);
+  const studentMap = buildStudentMap(effectiveDb.students || []);
 
   if (tab === 'Students' || tab === 'All') {
-    addStudentsWorksheet(workbook, db.students || []);
+    addStudentsWorksheet(workbook, effectiveDb.students || []);
   }
   if (tab === 'Visits' || tab === 'All') {
-    addVisitsWorksheet(workbook, db.visits || [], studentMap, db.settings);
+    addVisitsWorksheet(workbook, effectiveDb.visits || [], studentMap, effectiveDb.settings);
   }
   if (tab === 'Measurements' || tab === 'All') {
-    addMeasurementsWorksheet(workbook, db.measurements || [], studentMap);
+    addMeasurementsWorksheet(workbook, effectiveDb.measurements || [], studentMap);
   }
   if (tab === 'Health Profiles' || tab === 'All') {
-    addHealthProfilesWorksheet(workbook, db.healthProfiles || [], studentMap);
+    addHealthProfilesWorksheet(workbook, effectiveDb.healthProfiles || [], studentMap);
   }
   if (tab === 'Medicines' || tab === 'All') {
-    addMedicinesWorksheet(workbook, db.medicines || []);
+    addMedicinesWorksheet(workbook, effectiveDb.medicines || []);
   }
   if (tab === 'Items' || tab === 'All') {
-    addItemsWorksheet(workbook, db.items || []);
+    addItemsWorksheet(workbook, effectiveDb.items || []);
   }
   if (tab === 'Bills' || tab === 'All') {
-    addBillsWorksheet(workbook, db.bills || []);
+    addBillsWorksheet(workbook, effectiveDb.bills || []);
   }
   if (tab === 'Stock Ledger' || tab === 'All') {
-    addStockLedgerWorksheet(workbook, db.stockTransactions || []);
+    addStockLedgerWorksheet(workbook, effectiveDb.stockTransactions || []);
   }
   if (tab === 'Doctor Visits' || tab === 'All') {
     addDoctorVisitsWorksheet(
       workbook,
-      db.doctorVisits || [],
-      db.doctorVisitCases || [],
+      effectiveDb.doctorVisits || [],
+      effectiveDb.doctorVisitCases || [],
       studentMap
     );
   }
   if (tab === 'External OPD' || tab === 'All') {
-    addOpdWorksheet(workbook, db.opdRecords || [], studentMap);
+    addOpdWorksheet(workbook, effectiveDb.opdRecords || [], studentMap);
   }
   if (tab === 'Medical Camps' || tab === 'All') {
     addMedicalCampsWorksheet(
       workbook,
-      db.medicalCamps || [],
-      db.campScreenings || [],
+      effectiveDb.medicalCamps || [],
+      effectiveDb.campScreenings || [],
       studentMap
     );
   }
   if (tab === 'Annual Checkups' || tab === 'All') {
-    addAnnualCheckupsWorksheet(workbook, db.annualCheckups || [], studentMap);
+    addAnnualCheckupsWorksheet(workbook, effectiveDb.annualCheckups || [], studentMap);
+  }
+  if (tab === 'Medical Reports' || tab === 'All') {
+    addMedicalReportsWorksheet(workbook, effectiveDb.medicalReports || [], studentMap);
   }
   // Privacy Safeguard: Menstrual Log is strictly excluded from "All" exports and only generated on explicit opt-in
   if (tab === 'Menstrual Log') {
-    addMenstrualLogWorksheet(workbook, db.menstrualLogs || [], studentMap);
+    addMenstrualLogWorksheet(workbook, effectiveDb.menstrualLogs || [], studentMap);
+  }
+
+  // Auto-fit column widths, stamp any selected month period, and append official sign-off rows on every worksheet
+  for (const ws of workbook.worksheets) {
+    autoFitWorksheetColumns(ws);
+    if (validMonth) {
+      const periodLabel = formatYearMonthLabel(validMonth);
+      const metaCell = ws.getCell(2, 1);
+      const existing = String(metaCell.value || '');
+      metaCell.value = `Period: ${periodLabel}    ·    ${existing}`;
+    }
+    appendOfficialSignBlock(ws);
   }
 
   const rawBuffer = Buffer.from(await workbook.xlsx.writeBuffer());
-  const password = (passwordOverride || '').trim() || getExcelExportPassword();
-  const encryptedBuffer = await officeCrypto.encrypt(rawBuffer, { password });
+  // Privacy Safeguard: Only the private Menstrual Log workbook is AES-256 password-protected;
+  // all other operational and clinical Excel workbooks open directly without a password.
+  const finalBuffer =
+    tab === 'Menstrual Log'
+      ? await officeCrypto.encrypt(rawBuffer, {
+          password: (passwordOverride || '').trim() || getExcelExportPassword(),
+        })
+      : rawBuffer;
 
-  const todayStamp = new Date().toISOString().slice(0, 10);
+  const stamp = validMonth || new Date().toISOString().slice(0, 10);
   const filename =
     tab === 'All'
-      ? `SVA_Infirmary_All_Sheets_${todayStamp}.xlsx`
-      : `SVA_${tab.replace(/\s+/g, '_')}_${todayStamp}.xlsx`;
+      ? `SVA_Infirmary_All_Sheets_${stamp}.xlsx`
+      : `SVA_${tab.replace(/\s+/g, '_')}_${stamp}.xlsx`;
 
-  return { buffer: encryptedBuffer, filename };
+  return { buffer: finalBuffer, filename };
 }

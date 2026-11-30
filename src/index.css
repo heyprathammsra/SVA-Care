@@ -3,15 +3,19 @@
 @layer base {
   :root {
     --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
-    --font-display: 'Outfit', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-display: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
     --font-mono: 'JetBrains Mono', monospace;
+    --ease-out-smooth: cubic-bezier(0.22, 1, 0.36, 1);
+    --dur-fast: 140ms;
+    --dur-base: 160ms;
+    --dur-page: 180ms;
   }
 
   html {
     -webkit-text-size-adjust: 100%;
     text-size-adjust: 100%;
-    scroll-behavior: smooth;
     color-scheme: light;
+    scroll-behavior: smooth;
   }
 
   body {
@@ -30,12 +34,28 @@
     letter-spacing: -0.024em;
   }
 
-  /* Prevent iOS Safari auto-zoom when tapping form controls on mobile */
+  /* Smooth, refined placeholder typography across all screen sizes */
+  input::placeholder,
+  textarea::placeholder {
+    color: #A1A1AA;
+    font-weight: 400;
+    letter-spacing: -0.006em;
+  }
+
+  /* Prevent iOS Safari auto-zoom when tapping form controls on mobile,
+     while keeping placeholder text refined and proportionate (13px) */
   @media (max-width: 639px) {
     input,
     select,
-    textarea {
+    textarea,
+    [contenteditable="true"] {
       font-size: 16px !important;
+    }
+
+    input::placeholder,
+    textarea::placeholder {
+      font-size: 13px !important;
+      line-height: 1.4 !important;
     }
   }
 
@@ -55,6 +75,23 @@
     cursor: pointer;
   }
 
+  /* Subtle, tactile click feedback on standard action buttons without bouncing
+     or affecting tabs, dropdown options, cards, list rows, or spreadsheet cells */
+  button:not(:disabled):not([role="tab"]):not([role="option"]):not(.no-press):not(.card-interactive):not(.list-row-opt) {
+    transition-property: color, background-color, border-color, box-shadow, opacity, transform;
+    transition-duration: 150ms;
+    transition-timing-function: ease-out;
+  }
+
+  button:not(:disabled):not([role="tab"]):not([role="option"]):not(.no-press):not(.card-interactive):not(.list-row-opt):active {
+    transform: scale(0.985);
+  }
+
+  table button:active,
+  nav button:active {
+    transform: none;
+  }
+
   :focus-visible {
     outline: 2px solid rgba(24, 24, 27, 0.22);
     outline-offset: 2px;
@@ -62,8 +99,12 @@
 }
 
 .font-mono {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
+}
+
+.sva-logo-crisp {
+  image-rendering: auto;
 }
 
 /* Hide horizontal scrollbar on mobile filter pills while preserving touch scroll */
@@ -92,25 +133,229 @@
 }
 
 /* ============================================================================
-   MOBILE & LOW-END DEVICE PERFORMANCE OPTIMIZATIONS
+   SUBTLE COMPOSITOR-ONLY MICRO-ANIMATIONS (STICKY-SAFE & ZERO DELAY)
    ============================================================================ */
-.chrome-sticky {
-  -webkit-backface-visibility: hidden;
-  backface-visibility: hidden;
-  transform: translateZ(0);
-}
-
-@media (min-width: 640px) {
-  .chrome-sticky {
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
+@keyframes pageEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 7px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
   }
 }
 
-/* Virtualize offscreen rendering for long student/visit lists on mobile */
+@keyframes panelEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes modalBackdropEnter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes modalPanelEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale(0.988);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes modalSheetEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes dropdownEnterDown {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes dropdownEnterUp {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes bannerEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* Note: animation-fill-mode uses 'backwards' (not 'forwards') so completed
+   transitions leave zero lingering transform layer that could break sticky/fixed */
+.page-enter {
+  animation: pageEnter var(--dur-page) var(--ease-out-smooth) backwards;
+}
+
+.panel-enter {
+  animation: panelEnter 150ms var(--ease-out-smooth) backwards;
+}
+
+.modal-backdrop-enter {
+  animation: modalBackdropEnter var(--dur-base) ease-out backwards;
+}
+
+.modal-panel-enter {
+  animation: modalPanelEnter var(--dur-page) var(--ease-out-smooth) backwards;
+}
+
+@media (max-width: 639px) {
+  .modal-panel-enter {
+    animation: modalSheetEnter 190ms var(--ease-out-smooth) backwards;
+  }
+}
+
+.dropdown-enter-down {
+  animation: dropdownEnterDown var(--dur-fast) var(--ease-out-smooth) backwards;
+}
+
+.dropdown-enter-up {
+  animation: dropdownEnterUp var(--dur-fast) var(--ease-out-smooth) backwards;
+}
+
+.banner-enter {
+  animation: bannerEnter 150ms var(--ease-out-smooth) backwards;
+}
+
+@keyframes toastEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.toast-enter {
+  animation: toastEnter 160ms var(--ease-out-smooth) backwards;
+}
+
+@keyframes drawerEnterRight {
+  from {
+    opacity: 0;
+    transform: translate3d(24px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.drawer-enter-right {
+  animation: drawerEnterRight 185ms var(--ease-out-smooth) backwards;
+}
+
+.card-interactive {
+  transition: border-color 150ms ease-out, box-shadow 150ms ease-out, background-color 150ms ease-out;
+}
+
+h1 {
+  text-wrap: balance;
+}
+
+/* Consistent accessible focus ring for keyboard navigation */
+button:focus-visible,
+a:focus-visible,
+[role="button"]:focus-visible {
+  outline: 2px solid rgba(15, 118, 110, 0.55);
+  outline-offset: 2px;
+}
+
+/* Refined enterprise thin scrollbar for internal split-pane lists & drawers */
+.enterprise-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(161, 161, 170, 0.45) transparent;
+}
+
+.enterprise-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.enterprise-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.enterprise-scroll::-webkit-scrollbar-thumb {
+  background-color: rgba(161, 161, 170, 0.35);
+  border-radius: 9999px;
+}
+
+.enterprise-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(113, 113, 122, 0.55);
+}
+
+/* ============================================================================
+   ENTERPRISE DISPLAY DENSITY (DESKTOP COMPACT MODE)
+   ============================================================================ */
+@media (min-width: 640px) {
+  .density-compact table thead th {
+    padding-top: 0.45rem;
+    padding-bottom: 0.45rem;
+  }
+
+  .density-compact table tbody td {
+    padding-top: 0.42rem;
+    padding-bottom: 0.42rem;
+  }
+
+  .density-compact .density-row {
+    padding-top: 0.48rem !important;
+    padding-bottom: 0.48rem !important;
+  }
+}
+
+/* ============================================================================
+   MOBILE & LOW-END DEVICE PERFORMANCE OPTIMIZATIONS
+   ============================================================================ */
+.chrome-sticky {
+  contain: layout style;
+}
+
 .list-row-opt {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 60px;
+  contain: layout style;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -128,26 +373,32 @@
    A4 CLINICAL PRINT & PDF EXPORT STYLESHEET
    ============================================================================ */
 @media print {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+
   @page {
     size: A4 portrait;
-    margin: 12mm 14mm;
+    margin: 10mm 11mm;
   }
 
   html,
   body {
     background: #FFFFFF !important;
     color: #09090B !important;
-    font-size: 10pt !important;
-    line-height: 1.4 !important;
     margin: 0 !important;
     padding: 0 !important;
     width: 100% !important;
+    height: auto !important;
     overflow: visible !important;
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }
 
-  /* Hide interactive workspace chrome when printing */
+  /* Hide interactive workspace chrome and offscreen measurement sandbox when printing */
   .no-print {
     display: none !important;
   }
@@ -160,14 +411,47 @@
     padding: 0 !important;
   }
 
+  .print-report-root {
+    background: #FFFFFF !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    min-height: 0 !important;
+  }
+
+  .print-sheets-stack {
+    display: block !important;
+    overflow: visible !important;
+    width: 100% !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    gap: 0 !important;
+  }
+
+  .print-scaled-container {
+    position: static !important;
+    width: 100% !important;
+    height: auto !important;
+    overflow: visible !important;
+    margin: 0 !important;
+  }
+
   .print-sheet {
+    position: static !important;
+    transform: none !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    height: auto !important;
+    min-height: 272mm !important;
     box-shadow: none !important;
     border: none !important;
     border-radius: 0 !important;
     padding: 0 !important;
     margin: 0 !important;
-    max-width: 100% !important;
-    width: 100% !important;
+    display: flex !important;
+    flex-direction: column !important;
+    justify-content: space-between !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
   }
 
   /* Multi-page table pagination rules */
@@ -197,56 +481,8 @@
     page-break-after: avoid;
     break-after: avoid;
   }
-}
 
-/* Screen preview presentation for the print document */
-@media screen {
-  .print-only {
-    display: none;
-  }
-
-  .print-preview-backdrop {
-    background: #F1F5F9;
-    background-image: radial-gradient(#CBD5E1 0.75px, transparent 0.75px);
-    background-size: 18px 18px;
-  }
-
-  .print-sheet {
-    width: 100%;
-    max-width: 210mm;
-    min-height: 297mm;
-    margin: 0 auto;
-    background: #FFFFFF;
-    box-shadow: 0 4px 24px -4px rgba(15, 23, 42, 0.06), 0 1px 3px 0 rgba(15, 23, 42, 0.04);
-    border: 1px solid #E4E4E7;
-    border-radius: 12px;
-  }
-
-  /* Interactive Paginated Screen Preview */
-  .print-sheet-paginated {
-    width: 100%;
-    max-width: 210mm;
-    margin: 0 auto;
-    background: #FFFFFF;
-    box-shadow: 0 4px 24px -4px rgba(15, 23, 42, 0.06), 0 1px 3px 0 rgba(15, 23, 42, 0.04);
-    border: 1px solid #E4E4E7;
-    border-radius: 14px;
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-  }
-
-  @media (max-width: 640px) {
-    .print-sheet,
-    .print-sheet-paginated {
-      min-height: auto;
-      border-radius: 12px;
-    }
-  }
-}
-
-/* Print-specific page breaks when printing all pages */
-@media print {
+  .print-page-break,
   .print-page-break-after {
     page-break-after: always;
     break-after: page;
@@ -262,5 +498,38 @@
     width: 100% !important;
     min-height: auto !important;
     display: block !important;
+  }
+}
+
+/* Screen preview presentation for the print document */
+@media screen {
+  .print-only {
+    display: none;
+  }
+
+  .print-preview-backdrop {
+    background: #F1F5F9;
+    background-image: radial-gradient(#CBD5E1 0.75px, transparent 0.75px);
+    background-size: 18px 18px;
+  }
+
+  .print-sheet {
+    background: #FFFFFF;
+    box-shadow: 0 4px 24px -4px rgba(15, 23, 42, 0.06), 0 1px 3px 0 rgba(15, 23, 42, 0.04);
+    border: 1px solid #E4E4E7;
+  }
+
+  /* Interactive Paginated Screen Preview */
+  .print-sheet-paginated {
+    width: 100%;
+    max-width: 210mm;
+    margin: 0 auto;
+    background: #FFFFFF;
+    box-shadow: 0 4px 24px -4px rgba(15, 23, 42, 0.06), 0 1px 3px 0 rgba(15, 23, 42, 0.04);
+    border: 1px solid #E4E4E7;
+    border-radius: 14px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
   }
 }
