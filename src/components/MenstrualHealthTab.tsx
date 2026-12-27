@@ -233,7 +233,7 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
           <Lock className="w-4 h-4 text-zinc-600 shrink-0 mt-0.5" />
           <div className="text-xs text-zinc-700 leading-relaxed">
             <span className="font-semibold text-zinc-950">Restricted to Nurse &amp; Admin only.</span>{' '}
-            Hidden from Hostel Warden accounts and excluded from default shared exports.
+            Hidden from School Store accounts and excluded from default shared exports.
           </div>
         </div>
         <button

@@ -403,6 +403,7 @@ export const AnnualCheckupTab: React.FC<AnnualCheckupTabProps> = ({
               onChange={setSelectedYear}
               options={academicYearOptions.map((y) => ({ value: y, label: y }))}
               size="md"
+              allowCustom={false}
             />
           </div>
           <div className="w-36 shrink-0">
@@ -414,6 +415,7 @@ export const AnnualCheckupTab: React.FC<AnnualCheckupTabProps> = ({
                 ...classes.map((c) => ({ value: c, label: c })),
               ]}
               size="md"
+              allowCustom={false}
             />
           </div>
         </div>
@@ -814,27 +816,14 @@ export const AnnualCheckupTab: React.FC<AnnualCheckupTabProps> = ({
               <SmartAutocompleteInput
                 domain={['observation', 'notes']}
                 localSuggestions={DENTAL_PRESETS}
+                showOnFocus
+                showDropdownChevron
+                multiValueSeparator=", "
                 value={dentalStatus}
                 onValueChange={setDentalStatus}
-                placeholder="Healthy / Caries noted / Cleaning advised"
+                placeholder="Select or type dental status..."
                 className="w-full h-10 px-3 rounded-xl border border-zinc-200/90 bg-zinc-50/70 text-sm text-zinc-950 focus:bg-white focus:outline-none focus:border-zinc-900"
               />
-              <div className="flex flex-wrap gap-1.5 mt-1.5">
-                {DENTAL_PRESETS.map((p) => (
-                  <button
-                    key={p}
-                    type="button"
-                    onClick={() => setDentalStatus(p)}
-                    className={`px-2 py-0.5 text-[11px] rounded-md border transition-colors cursor-pointer ${
-                      dentalStatus === p
-                        ? 'bg-zinc-900 text-white border-zinc-900 font-medium'
-                        : 'bg-white text-zinc-600 border-zinc-200 hover:bg-zinc-50 hover:text-zinc-900'
-                    }`}
-                  >
-                    {p}
-                  </button>
-                ))}
-              </div>
             </div>
             <div>
               <label className="block text-xs font-medium text-zinc-700 mb-1.5">
@@ -843,9 +832,12 @@ export const AnnualCheckupTab: React.FC<AnnualCheckupTabProps> = ({
               <SmartAutocompleteInput
                 domain={['observation', 'notes']}
                 localSuggestions={['Normal', 'Ear wax', 'Tonsils enlarged', 'Throat congestion']}
+                showOnFocus
+                showDropdownChevron
+                multiValueSeparator=", "
                 value={entNotes}
                 onValueChange={setEntNotes}
-                placeholder="Normal / Ear wax / Tonsils"
+                placeholder="Select or type ENT notes..."
                 className="w-full h-10 px-3 rounded-xl border border-zinc-200/90 bg-zinc-50/70 text-sm text-zinc-950 focus:bg-white focus:outline-none focus:border-zinc-900"
               />
             </div>

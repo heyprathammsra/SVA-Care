@@ -35,6 +35,7 @@ import {
   formatYearMonthLabel,
   filterDatabaseByMonth,
 } from './src/utils/nurseLogic.ts';
+import { stripRichFormatting } from './src/utils/richText.ts';
 
 const officeCrypto =
   (officeCryptoModule as unknown as {
@@ -90,7 +91,7 @@ export function getExcelExportPassword(): string {
  * Neutralizes spreadsheet formula injection (CWE-1236) in text cells.
  */
 function sanitizeExcelText(value: unknown): string {
-  const s = String(value ?? '').trim();
+  const s = stripRichFormatting(String(value ?? '')).trim();
   if (!s) return '';
   if (/^[=+\-@\t\r]/.test(s)) {
     return `'${s}`;

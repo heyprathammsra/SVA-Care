@@ -12,6 +12,9 @@ import {
   AlertCircle,
   CheckCircle2,
   Plus,
+  ShieldCheck,
+  RefreshCw,
+  Store,
 } from 'lucide-react';
 import {
   sanitizeClassSectionName,
@@ -23,6 +26,12 @@ import {
   type AppUserRecord,
   type InfirmarySettings,
 } from '../utils/nurseLogic';
+import {
+  filterAuditEvents,
+  formatAuditEventMeta,
+  type AuditEventCategory,
+  type SecurityAuditEventItem,
+} from '../utils/enterpriseHelpers';
 import { type AuthRole, type AuthUser } from '../utils/auth';
 import { CustomSelect } from './CustomSelect';
 import { ModalDialog } from './ModalDialog';
@@ -30,6 +39,15 @@ import { ModalDialog } from './ModalDialog';
 export interface AdminActionResult {
   ok: boolean;
   message: string;
+}
+
+export interface SecurityAuditPayload {
+  ok: boolean;
+  activeSessions?: number;
+  hashedUsersCount?: number;
+  totalUsersCount?: number;
+  recentEvents?: SecurityAuditEventItem[];
+  message?: string;
 }
 
 interface AdminPanelViewProps {
@@ -52,12 +70,16 @@ interface AdminPanelViewProps {
   onUpsertUser: (user: AppUserRecord) => Promise<AdminActionResult>;
   onDeleteUser: (username: string) => Promise<AdminActionResult>;
   onUpdateSchoolHours?: (start: string, end: string) => Promise<AdminActionResult>;
+  onFetchSecurityAudit?: () => Promise<SecurityAuditPayload>;
+  initialTab?: AdminTab;
+  initialTabNonce?: number;
   onOpenStudentProfile: (studentId: string) => void;
   onOpenSheetsSetup: () => void;
+  onOpenSchoolStore?: () => void;
   onBackToHome: () => void;
 }
 
-type AdminTab = 'users' | 'classes' | 'students' | 'hours';
+export type AdminTab = 'users' | 'classes' | 'students' | 'hours' | 'audit';
 
 const ROLE_META: Record<AuthRole, { label: string; defaultBadge: string; textClass: string }> = {
   admin: {
@@ -70,10 +92,10 @@ const ROLE_META: Record<AuthRole, { label: string; defaultBadge: string; textCla
     defaultBadge: 'Infirmary Nurse',
     textClass: 'text-teal-700 font-medium',
   },
-  warden: {
-    label: 'Warden',
-    defaultBadge: 'Hostel Warden',
-    textClass: 'text-amber-700 font-medium',
+  store: {
+    label: 'Store',
+    defaultBadge: 'School Store',
+    textClass: 'text-indigo-700 font-medium',
   },
 };
 
@@ -91,15 +113,54 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   onUpsertUser,
   onDeleteUser,
   onUpdateSchoolHours,
+  onFetchSecurityAudit,
+  initialTab,
+  initialTabNonce,
   onOpenStudentProfile,
   onOpenSheetsSetup,
+  onOpenSchoolStore,
   onBackToHome,
 }) => {
-  const [activeTab, setActiveTab] = useState<AdminTab>('users');
+  const [activeTab, setActiveTab] = useState<AdminTab>(initialTab || 'users');
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null
   );
   const [busy, setBusy] = useState(false);
+
+  // Admin Activity & Security Audit Log state
+  const [auditData, setAuditData] = useState<SecurityAuditPayload | null>(null);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditCategory, setAuditCategory] = useState<AuditEventCategory>('all');
+  const [auditSearch, setAuditSearch] = useState('');
+
+  useEffect(() => {
+    if (initialTab) {
+      setActiveTab(initialTab);
+      setFeedback(null);
+    }
+  }, [initialTab, initialTabNonce]);
+
+  const loadSecurityAudit = async () => {
+    if (!onFetchSecurityAudit) return;
+    setAuditLoading(true);
+    try {
+      const res = await onFetchSecurityAudit();
+      setAuditData(res);
+    } finally {
+      setAuditLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'audit' && onFetchSecurityAudit) {
+      void loadSecurityAudit();
+    }
+  }, [activeTab]);
+
+  const filteredAuditEvents = useMemo(
+    () => filterAuditEvents(auditData?.recentEvents || [], auditCategory, auditSearch),
+    [auditData?.recentEvents, auditCategory, auditSearch]
+  );
 
   // School Hours / Shift Settings state
   const [hoursStart, setHoursStart] = useState(
@@ -138,9 +199,10 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     for (const u of users) {
       const key = (u.username || '').trim().toLowerCase();
       if (!key) continue;
+      if (u.role !== 'admin' && u.role !== 'nurse' && u.role !== 'store') continue;
       byKey.set(key, { ...u, username: key });
     }
-    const roleOrder: Record<AuthRole, number> = { admin: 0, nurse: 1, warden: 2 };
+    const roleOrder: Record<AuthRole, number> = { admin: 0, nurse: 1, store: 2 };
     return Array.from(byKey.values()).sort((a, b) => {
       const rDiff = roleOrder[a.role] - roleOrder[b.role];
       if (rDiff !== 0) return rDiff;
@@ -282,7 +344,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
             ? 'Infirmary Administrator'
             : roleInput === 'nurse'
               ? 'School Nurse'
-              : `${cleanUsername} (Hostel Warden)`),
+              : 'School Storekeeper'),
         badge_title: badgeTitleInput.trim() || ROLE_META[roleInput].defaultBadge,
         active_status: userStatusInput,
       });
@@ -471,6 +533,17 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
             <span>Back</span>
           </button>
 
+          {onOpenSchoolStore && (
+            <button
+              type="button"
+              onClick={onOpenSchoolStore}
+              className="h-9 px-3.5 text-xs font-medium text-zinc-700 bg-white border border-zinc-200/90 rounded-xl hover:bg-zinc-50 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Store className="w-3.5 h-3.5 text-zinc-500" />
+              <span>School Store</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onOpenSheetsSetup}
@@ -592,6 +665,26 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
             Hours
           </button>
         )}
+
+        {onFetchSecurityAudit && (
+          <button
+            type="button"
+            role="tab"
+            data-testid="admin-tab-audit"
+            aria-selected={activeTab === 'audit'}
+            onClick={() => {
+              setActiveTab('audit');
+              setFeedback(null);
+            }}
+            className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-all duration-150 whitespace-nowrap cursor-pointer ${
+              activeTab === 'audit'
+                ? 'bg-white text-zinc-950 font-semibold shadow-2xs'
+                : 'text-zinc-600 hover:text-zinc-900'
+            }`}
+          >
+            Activity &amp; Security
+          </button>
+        )}
       </div>
 
       <div key={activeTab} className="panel-enter">
@@ -631,7 +724,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                   value={userIdInput}
                   disabled={Boolean(editingUsername)}
                   onChange={(e) => setUserIdInput(e.target.value)}
-                  placeholder="e.g. nurse2, warden_priya"
+                  placeholder="e.g. nurse2, store_rahul"
                   className="w-full h-10 px-3 text-sm bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900 disabled:opacity-60 disabled:bg-zinc-100 transition-colors"
                 />
               </div>
@@ -678,7 +771,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                     className="w-full"
                     options={[
                       { value: 'nurse', label: 'Nurse', sublabel: 'Infirmary Portal' },
-                      { value: 'warden', label: 'Warden', sublabel: 'Hostel Pass Portal' },
+                      { value: 'store', label: 'Store', sublabel: 'School Store Portal' },
                       { value: 'admin', label: 'Admin', sublabel: 'Full Control' },
                     ]}
                   />
@@ -1434,6 +1527,203 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* ========================================================================
+          TAB 5: ACTIVITY & SECURITY AUDIT LOG (ADMIN ONLY)
+      ======================================================================== */}
+      {activeTab === 'audit' && onFetchSecurityAudit && (
+        <div data-testid="admin-audit-panel" className="space-y-5">
+          {/* Posture Strip */}
+          <div className="bg-white border border-zinc-200/80 rounded-2xl grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-zinc-100 overflow-hidden">
+            <div className="px-5 py-4">
+              <div className="text-xs font-medium text-zinc-500">Active Sessions</div>
+              <div className="text-2xl font-semibold text-zinc-950 font-display tabular-nums mt-1">
+                {auditData && auditData.ok ? auditData.activeSessions ?? 0 : '—'}
+              </div>
+              <div className="text-[11px] text-zinc-400 mt-0.5">
+                Signed-in devices right now
+              </div>
+            </div>
+            <div className="px-5 py-4">
+              <div className="text-xs font-medium text-zinc-500">Protected Staff Accounts</div>
+              <div className="text-2xl font-semibold text-teal-700 font-display tabular-nums mt-1">
+                {auditData && auditData.ok
+                  ? `${auditData.hashedUsersCount ?? 0} / ${auditData.totalUsersCount ?? users.length}`
+                  : '—'}
+              </div>
+              <div className="text-[11px] text-zinc-400 mt-0.5">
+                Salted password hashes verified
+              </div>
+            </div>
+            <div className="px-5 py-4">
+              <div className="text-xs font-medium text-zinc-500">Recorded Events</div>
+              <div className="text-2xl font-semibold text-zinc-950 font-display tabular-nums mt-1">
+                {auditData && auditData.ok ? (auditData.recentEvents || []).length : '—'}
+              </div>
+              <div className="text-[11px] text-zinc-400 mt-0.5">
+                Latest server security trail (up to 50)
+              </div>
+            </div>
+          </div>
+
+          {/* Audit Event Ledger */}
+          <div className="bg-white border border-zinc-200/80 rounded-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-zinc-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-zinc-100 text-zinc-700 flex items-center justify-center shrink-0 mt-0.5">
+                  <ShieldCheck className="w-4 h-4" />
+                </div>
+                <div>
+                  <h2 className="text-sm font-semibold text-zinc-950 font-display">
+                    Security &amp; Activity Audit Trail
+                  </h2>
+                  <p className="text-xs text-zinc-500 mt-0.5">
+                    Sign-ins, protected exports, staff changes, and blocked access attempts.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                data-testid="admin-audit-refresh-btn"
+                disabled={auditLoading}
+                onClick={() => void loadSecurityAudit()}
+                className="h-8 px-3 rounded-xl text-xs font-medium text-zinc-700 bg-white border border-zinc-200/90 hover:bg-zinc-50 inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer whitespace-nowrap self-start sm:self-center"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 text-zinc-500 ${auditLoading ? 'animate-spin' : ''}`} />
+                <span>{auditLoading ? 'Refreshing...' : 'Refresh'}</span>
+              </button>
+            </div>
+
+            {/* Category Filters + Search */}
+            <div className="px-5 py-3 border-b border-zinc-100 bg-zinc-50/50 flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+              <div
+                role="group"
+                aria-label="Filter security events by category"
+                className="inline-flex flex-wrap items-center gap-1 p-1 bg-zinc-200/60 rounded-xl w-fit"
+              >
+                {(
+                  [
+                    { key: 'all', label: 'All' },
+                    { key: 'access', label: 'Access' },
+                    { key: 'exports', label: 'Exports' },
+                    { key: 'admin', label: 'Admin' },
+                    { key: 'alerts', label: 'Alerts' },
+                  ] as Array<{ key: AuditEventCategory; label: string }>
+                ).map((cat) => (
+                  <button
+                    key={cat.key}
+                    type="button"
+                    data-testid={`admin-audit-filter-${cat.key}`}
+                    onClick={() => setAuditCategory(cat.key)}
+                    className={`px-2.5 py-1 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                      auditCategory === cat.key
+                        ? 'bg-white text-zinc-950 font-semibold shadow-2xs'
+                        : 'text-zinc-600 hover:text-zinc-900'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="relative w-full md:w-64">
+                <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  aria-label="Search security audit events"
+                  value={auditSearch}
+                  onChange={(e) => setAuditSearch(e.target.value)}
+                  placeholder="Filter by staff, event, or detail..."
+                  className="w-full h-8 pl-8 pr-7 text-xs bg-white border border-zinc-200/90 rounded-lg text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900"
+                />
+                {auditSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setAuditSearch('')}
+                    aria-label="Clear audit search"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {auditLoading && !auditData ? (
+              <div className="divide-y divide-zinc-100 p-5 space-y-3">
+                {[0, 1, 2, 3].map((idx) => (
+                  <div key={idx} className="h-9 rounded-lg bg-zinc-100/80 animate-pulse" />
+                ))}
+              </div>
+            ) : auditData && !auditData.ok ? (
+              <div className="p-6 text-center text-xs text-rose-700 flex flex-col items-center gap-2">
+                <AlertCircle className="w-5 h-5 text-rose-600" />
+                <p className="font-medium">{auditData.message || 'Unable to load security activity log.'}</p>
+              </div>
+            ) : filteredAuditEvents.length === 0 ? (
+              <div className="py-12 px-6 text-center text-xs text-zinc-500">
+                No security events match this filter.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-zinc-100 text-[11px] font-semibold uppercase tracking-wider text-zinc-400 bg-zinc-50/40">
+                      <th className="py-2.5 px-5 whitespace-nowrap">Time</th>
+                      <th className="py-2.5 px-4 whitespace-nowrap">Event</th>
+                      <th className="py-2.5 px-4 whitespace-nowrap">Staff</th>
+                      <th className="py-2.5 px-4">Details</th>
+                      <th className="py-2.5 px-5 text-right whitespace-nowrap">Source</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-100">
+                    {filteredAuditEvents.map((ev) => {
+                      const meta = formatAuditEventMeta(ev.type);
+                      const toneClass =
+                        meta.tone === 'teal'
+                          ? 'text-teal-700 font-semibold'
+                          : meta.tone === 'amber'
+                            ? 'text-amber-700 font-semibold'
+                            : meta.tone === 'rose'
+                              ? 'text-rose-700 font-semibold'
+                              : 'text-zinc-800 font-semibold';
+                      const parsed = new Date(ev.timestamp);
+                      const timeLabel = Number.isNaN(parsed.getTime())
+                        ? ev.timestamp
+                        : parsed.toLocaleString([], {
+                            month: 'short',
+                            day: 'numeric',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          });
+                      return (
+                        <tr key={ev.id} className="hover:bg-zinc-50/70 transition-colors">
+                          <td className="py-3 px-5 text-zinc-500 tabular-nums whitespace-nowrap">
+                            {timeLabel}
+                          </td>
+                          <td className={`py-3 px-4 whitespace-nowrap ${toneClass}`}>
+                            {meta.label}
+                          </td>
+                          <td className="py-3 px-4 font-medium text-zinc-900 whitespace-nowrap">
+                            {ev.actor || 'system'}
+                          </td>
+                          <td className="py-3 px-4 text-zinc-600 max-w-md">
+                            {ev.detail}
+                          </td>
+                          <td className="py-3 px-5 text-right text-zinc-400 tabular-nums whitespace-nowrap">
+                            {ev.ipMasked || '—'}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         </div>
       )}
       </div>

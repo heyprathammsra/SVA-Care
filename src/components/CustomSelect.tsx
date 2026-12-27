@@ -1,6 +1,12 @@
-import React, { useState, useRef, useEffect, useLayoutEffect, useId, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useLayoutEffect, useId, useCallback, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronDown, Check } from 'lucide-react';
+import { ChevronDown, Check, Plus, Search } from 'lucide-react';
+import {
+  addCustomDropdownOption,
+  mergeDropdownOptions,
+  useCustomDropdownOptions,
+} from '../utils/customDropdownStore';
+import { computeSimilarSpellingScore } from '../utils/smartAutocomplete';
 
 export interface CustomSelectOption {
   value: string;
@@ -22,6 +28,9 @@ interface CustomSelectProps {
   triggerClassName?: string;
   menuMinWidth?: number;
   leadingIcon?: React.ReactNode;
+  allowCustom?: boolean;
+  customOptionKey?: string;
+  searchable?: boolean;
 }
 
 interface MenuCoords {
@@ -30,6 +39,38 @@ interface MenuCoords {
   left: number;
   width: number;
   maxHeight: number;
+}
+
+function isDateOrTemporalField(descriptor: string, options: CustomSelectOption[]): boolean {
+  if (/\b(month|date|year|period|quarter|academic\s*year)\b/i.test(descriptor)) {
+    return true;
+  }
+  // Check if all options look like YYYY-MM or 4-digit years or month names
+  if (
+    options.length > 0 &&
+    options.every(
+      (o) =>
+        /^\d{4}(-\d{2})?$/.test(o.value) ||
+        /^\d{4}-\d{2,4}$/.test(o.value) ||
+        /^(january|february|march|april|may|june|july|august|september|october|november|december)/i.test(
+          o.label
+        )
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isStructuredEntityIdOptions(options: CustomSelectOption[]): boolean {
+  if (options.length === 0) return false;
+  // Detect dropdowns whose values are internal entity IDs (MED-001, ITM-001, DOC-001, __create_session__, etc.)
+  // or strict enum filters ("all", "given", "none") where value !== label for most items
+  return options.some(
+    (o) =>
+      /^(MED|ITM|DOC|STU|CAMP|VIS|OPD|CHK|REP|BILL)-\w+/i.test(o.value) ||
+      o.value.startsWith('__')
+  );
 }
 
 export const CustomSelect: React.FC<CustomSelectProps> = ({
@@ -46,18 +87,88 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
   triggerClassName = '',
   menuMinWidth,
   leadingIcon,
+  allowCustom,
+  customOptionKey,
+  searchable = true,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
-  const [highlightedIndex, setHighlightedIndex] = useState<number>(-1);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [highlightedIndex, setHighlightedIndex] = useState<number>(0);
   const [menuCoords, setMenuCoords] = useState<MenuCoords | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const generatedId = useId();
   const listboxId = `${id || generatedId}-listbox`;
 
-  const selectedIndex = options.findIndex((o) => o.value === value);
-  const selectedOption = selectedIndex >= 0 ? options[selectedIndex] : null;
+  const descriptor = `${customOptionKey || ''} ${id || ''} ${ariaLabel || ''} ${placeholder || ''}`.trim();
+  const temporal = useMemo(() => isDateOrTemporalField(descriptor, options), [descriptor, options]);
+  const structuredIds = useMemo(() => isStructuredEntityIdOptions(options), [options]);
+
+  const canCreateCustom =
+    allowCustom !== undefined ? allowCustom : !temporal && !structuredIds;
+  const showSearchInput = canCreateCustom || (searchable && !temporal && options.length >= 4);
+
+  const resolvedStorageKey = useMemo(() => {
+    if (!canCreateCustom) return undefined;
+    return customOptionKey || id || ariaLabel || placeholder || 'custom_select';
+  }, [canCreateCustom, customOptionKey, id, ariaLabel, placeholder]);
+
+  // Subscribe to shared custom options for this dropdown key
+  useCustomDropdownOptions(resolvedStorageKey);
+
+  const mergedOptions = useMemo<CustomSelectOption[]>(() => {
+    const baseMerged = canCreateCustom
+      ? mergeDropdownOptions(resolvedStorageKey, options)
+      : [...options];
+    // Ensure current non-empty value is always represented in options so it renders cleanly
+    const cleanVal = String(value || '').trim();
+    if (
+      cleanVal &&
+      canCreateCustom &&
+      !baseMerged.some(
+        (o) =>
+          o.value.toLowerCase() === cleanVal.toLowerCase() ||
+          o.label.toLowerCase() === cleanVal.toLowerCase()
+      )
+    ) {
+      return [...baseMerged, { value: cleanVal, label: cleanVal }];
+    }
+    return baseMerged;
+  }, [canCreateCustom, resolvedStorageKey, options, value]);
+
+  const filteredOptions = useMemo<CustomSelectOption[]>(() => {
+    const q = searchQuery.trim();
+    if (!q) return mergedOptions;
+    const scored: Array<{ opt: CustomSelectOption; score: number }> = [];
+    for (const opt of mergedOptions) {
+      const labelScore = computeSimilarSpellingScore(q, opt.label);
+      const subScore = opt.sublabel ? computeSimilarSpellingScore(q, opt.sublabel) : 0;
+      const valScore = computeSimilarSpellingScore(q, opt.value);
+      const best = Math.max(labelScore, subScore, valScore);
+      if (best > 0) {
+        scored.push({ opt, score: best });
+      }
+    }
+    scored.sort((a, b) => b.score - a.score);
+    return scored.map((s) => s.opt);
+  }, [mergedOptions, searchQuery]);
+
+  const trimmedQuery = searchQuery.replace(/\s+/g, ' ').trim();
+  const hasExactOptionMatch = useMemo(() => {
+    if (!trimmedQuery) return true;
+    const lower = trimmedQuery.toLowerCase();
+    return mergedOptions.some(
+      (o) => o.label.trim().toLowerCase() === lower || o.value.trim().toLowerCase() === lower
+    );
+  }, [mergedOptions, trimmedQuery]);
+
+  const showAddCustomRow = canCreateCustom && trimmedQuery.length > 0 && !hasExactOptionMatch;
+  const totalNavigableCount = filteredOptions.length + (showAddCustomRow ? 1 : 0);
+
+  const selectedIndex = mergedOptions.findIndex((o) => o.value === value);
+  const selectedOption = selectedIndex >= 0 ? mergedOptions[selectedIndex] : null;
 
   const updateMenuPosition = useCallback(() => {
     const trigger = triggerRef.current;
@@ -67,37 +178,36 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
     const vw = window.innerWidth;
     const vh = window.innerHeight;
 
-    // Close if the trigger scrolled completely out of the viewport
     if (rect.bottom < 0 || rect.top > vh) {
       setIsOpen(false);
       return;
     }
 
     const gutter = 8;
-    const desiredWidth = Math.max(rect.width, menuMinWidth || 0);
+    const desiredWidth = Math.max(rect.width, menuMinWidth || (showSearchInput ? 220 : 0));
     const width = Math.min(desiredWidth, vw - gutter * 2);
     const left = Math.max(gutter, Math.min(rect.left, vw - width - gutter));
 
     const spaceBelow = vh - rect.bottom - 12;
     const spaceAbove = rect.top - 12;
-    const openBelow = spaceBelow >= 200 || spaceBelow >= spaceAbove;
+    const openBelow = spaceBelow >= 220 || spaceBelow >= spaceAbove;
 
     if (openBelow) {
       setMenuCoords({
         top: rect.bottom + 6,
         left,
         width,
-        maxHeight: Math.max(120, Math.min(280, spaceBelow)),
+        maxHeight: Math.max(140, Math.min(310, spaceBelow)),
       });
     } else {
       setMenuCoords({
         bottom: vh - rect.top + 6,
         left,
         width,
-        maxHeight: Math.max(120, Math.min(280, spaceAbove)),
+        maxHeight: Math.max(140, Math.min(310, spaceAbove)),
       });
     }
-  }, [menuMinWidth]);
+  }, [menuMinWidth, showSearchInput]);
 
   useLayoutEffect(() => {
     if (!isOpen) {
@@ -106,6 +216,18 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
     }
     updateMenuPosition();
   }, [isOpen, updateMenuPosition]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setSearchQuery('');
+      return;
+    }
+    if (showSearchInput) {
+      requestAnimationFrame(() => {
+        searchInputRef.current?.focus();
+      });
+    }
+  }, [isOpen, showSearchInput]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -118,7 +240,6 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
     };
 
     const handleScrollOrResize = (e: Event) => {
-      // Ignore scrolling inside the dropdown list itself
       if (e.target && listRef.current && listRef.current.contains(e.target as Node)) {
         return;
       }
@@ -137,18 +258,10 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
     };
   }, [isOpen, updateMenuPosition]);
 
-  useEffect(() => {
-    if (isOpen && listRef.current && highlightedIndex >= 0) {
-      const itemEl = listRef.current.children[highlightedIndex] as HTMLElement | undefined;
-      if (itemEl && typeof itemEl.scrollIntoView === 'function') {
-        itemEl.scrollIntoView({ block: 'nearest' });
-      }
-    }
-  }, [isOpen, highlightedIndex]);
-
   const handleToggle = () => {
     if (disabled) return;
     if (!isOpen) {
+      setSearchQuery('');
       setHighlightedIndex(selectedIndex >= 0 ? selectedIndex : 0);
       setIsOpen(true);
     } else {
@@ -159,14 +272,26 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
   const handleSelect = (optionValue: string) => {
     onChange(optionValue);
     setIsOpen(false);
+    setSearchQuery('');
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+  const handleAddAndUseCustom = () => {
+    if (!trimmedQuery) return;
+    if (resolvedStorageKey) {
+      addCustomDropdownOption(resolvedStorageKey, trimmedQuery);
+    }
+    onChange(trimmedQuery);
+    setIsOpen(false);
+    setSearchQuery('');
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
     if (disabled) return;
 
     if (!isOpen) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
+        setSearchQuery('');
         setHighlightedIndex(selectedIndex >= 0 ? selectedIndex : 0);
         setIsOpen(true);
       }
@@ -178,14 +303,27 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
       setIsOpen(false);
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
-      setHighlightedIndex((prev) => (prev + 1) % Math.max(1, options.length));
+      if (totalNavigableCount > 0) {
+        setHighlightedIndex((prev) => (prev + 1) % totalNavigableCount);
+      }
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      setHighlightedIndex((prev) => (prev - 1 + Math.max(1, options.length)) % Math.max(1, options.length));
-    } else if (e.key === 'Enter' || e.key === ' ') {
+      if (totalNavigableCount > 0) {
+        setHighlightedIndex(
+          (prev) => (prev - 1 + totalNavigableCount) % totalNavigableCount
+        );
+      }
+    } else if (e.key === 'Enter') {
       e.preventDefault();
-      if (highlightedIndex >= 0 && highlightedIndex < options.length) {
-        handleSelect(options[highlightedIndex].value);
+      if (highlightedIndex >= 0 && highlightedIndex < filteredOptions.length) {
+        handleSelect(filteredOptions[highlightedIndex].value);
+      } else if (showAddCustomRow) {
+        handleAddAndUseCustom();
+      }
+    } else if (e.key === ' ' && e.target !== searchInputRef.current) {
+      e.preventDefault();
+      if (highlightedIndex >= 0 && highlightedIndex < filteredOptions.length) {
+        handleSelect(filteredOptions[highlightedIndex].value);
       }
     } else if (e.key === 'Tab') {
       setIsOpen(false);
@@ -220,41 +358,100 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
               width: `${menuCoords.width}px`,
               maxHeight: `${menuCoords.maxHeight}px`,
             }}
-            className={`z-[120] overflow-y-auto overscroll-contain bg-white border border-zinc-200 rounded-xl shadow-[0_12px_32px_-8px_rgba(15,23,42,0.16)] p-1 ${
+            className={`z-[120] flex flex-col bg-white border border-zinc-200 rounded-xl shadow-[0_12px_32px_-8px_rgba(15,23,42,0.16)] overflow-hidden ${
               menuCoords.top !== undefined ? 'dropdown-enter-down' : 'dropdown-enter-up'
             }`}
           >
-            {options.map((opt, idx) => {
-              const isSelected = opt.value === value;
-              const isHighlighted = idx === highlightedIndex;
-              return (
+            {showSearchInput && (
+              <div className="p-1.5 border-b border-zinc-100 bg-zinc-50/60 shrink-0">
+                <div className="relative flex items-center">
+                  <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 pointer-events-none" />
+                  <input
+                    ref={searchInputRef}
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => {
+                      setSearchQuery(e.target.value);
+                      setHighlightedIndex(0);
+                    }}
+                    onKeyDown={handleKeyDown}
+                    placeholder={
+                      canCreateCustom ? 'Type to search or add new...' : 'Filter options...'
+                    }
+                    className="w-full h-8 pl-8 pr-2.5 text-xs bg-white border border-zinc-200/90 rounded-lg text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900"
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="overflow-y-auto overscroll-contain no-scrollbar p-1 space-y-0.5">
+              {filteredOptions.map((opt, idx) => {
+                const isSelected = opt.value === value;
+                const isHighlighted = idx === highlightedIndex;
+                return (
+                  <button
+                    key={`${opt.value}-${idx}`}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    onMouseEnter={() => setHighlightedIndex(idx)}
+                    onClick={() => handleSelect(opt.value)}
+                    className={`w-full px-3 py-2 rounded-lg text-left text-xs flex items-center justify-between gap-2 transition-colors duration-150 cursor-pointer ${
+                      isSelected
+                        ? 'bg-zinc-100 text-zinc-950 font-semibold'
+                        : isHighlighted
+                          ? 'bg-zinc-50 text-zinc-900 font-medium'
+                          : 'text-zinc-700 hover:bg-zinc-50'
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <span className="block truncate">{opt.label}</span>
+                      {opt.sublabel && (
+                        <span className="block text-xs text-zinc-400 truncate mt-0.5">
+                          {opt.sublabel}
+                        </span>
+                      )}
+                    </div>
+                    {isSelected && <Check className="w-3.5 h-3.5 text-zinc-900 shrink-0" />}
+                  </button>
+                );
+              })}
+
+              {showAddCustomRow && (
                 <button
-                  key={`${opt.value}-${idx}`}
                   type="button"
                   role="option"
-                  aria-selected={isSelected}
-                  onMouseEnter={() => setHighlightedIndex(idx)}
-                  onClick={() => handleSelect(opt.value)}
-                  className={`w-full px-3 py-2 rounded-lg text-left text-xs flex items-center justify-between gap-2 transition-colors duration-150 cursor-pointer ${
-                    isSelected
-                      ? 'bg-zinc-100 text-zinc-950 font-semibold'
-                      : isHighlighted
-                        ? 'bg-zinc-50 text-zinc-900 font-medium'
-                        : 'text-zinc-700 hover:bg-zinc-50'
+                  aria-selected={highlightedIndex === filteredOptions.length}
+                  onMouseEnter={() => setHighlightedIndex(filteredOptions.length)}
+                  onClick={handleAddAndUseCustom}
+                  className={`w-full px-3 py-2 rounded-lg text-left text-xs flex items-center justify-between gap-2 transition-colors duration-150 cursor-pointer border-t border-zinc-100 mt-0.5 ${
+                    highlightedIndex === filteredOptions.length
+                      ? 'bg-zinc-900 text-white font-semibold'
+                      : 'text-zinc-900 bg-zinc-50/80 hover:bg-zinc-100 font-medium'
                   }`}
                 >
-                  <div className="min-w-0 flex-1">
-                    <span className="block truncate">{opt.label}</span>
-                    {opt.sublabel && (
-                      <span className="block text-xs text-zinc-400 truncate mt-0.5">
-                        {opt.sublabel}
-                      </span>
-                    )}
-                  </div>
-                  {isSelected && <Check className="w-3.5 h-3.5 text-zinc-900 shrink-0" />}
+                  <span className="flex items-center gap-1.5 min-w-0 truncate">
+                    <Plus className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Add &amp; use &ldquo;{trimmedQuery}&rdquo;</span>
+                  </span>
+                  <span
+                    className={`text-[10px] shrink-0 ${
+                      highlightedIndex === filteredOptions.length
+                        ? 'text-zinc-300'
+                        : 'text-zinc-400'
+                    }`}
+                  >
+                    Save option
+                  </span>
                 </button>
-              );
-            })}
+              )}
+
+              {filteredOptions.length === 0 && !showAddCustomRow && (
+                <div className="px-3 py-2.5 text-xs text-zinc-400 text-center">
+                  No matching options
+                </div>
+              )}
+            </div>
           </div>,
           document.body
         )
@@ -275,9 +472,15 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
         onKeyDown={handleKeyDown}
         className={`w-full ${heightClasses} ${surfaceClasses} border font-medium text-zinc-800 flex items-center justify-between gap-2 transition-colors duration-150 focus:outline-none focus:bg-white focus:border-zinc-900 focus:ring-2 focus:ring-zinc-900/10 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer select-none no-press`}
       >
-        <span className={`flex items-center gap-1.5 min-w-0 truncate text-left ${selectedOption ? 'text-zinc-900' : 'text-zinc-400'}`}>
+        <span
+          className={`flex items-center gap-1.5 min-w-0 truncate text-left ${
+            selectedOption ? 'text-zinc-900' : 'text-zinc-400'
+          }`}
+        >
           {leadingIcon && <span className="shrink-0 flex items-center">{leadingIcon}</span>}
-          <span className="truncate">{selectedOption ? selectedOption.label : placeholder}</span>
+          <span className="truncate">
+            {selectedOption ? selectedOption.label : value || placeholder}
+          </span>
         </span>
         <ChevronDown
           className={`w-3.5 h-3.5 text-zinc-400 shrink-0 transition-transform duration-150 ease-out ${

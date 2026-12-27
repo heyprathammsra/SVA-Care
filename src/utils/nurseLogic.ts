@@ -1,3 +1,5 @@
+import { stripRichFormatting } from './richText.ts';
+
 export interface StudentRecord {
   student_id: string;
   gr_number?: string;
@@ -31,14 +33,17 @@ export interface InfirmarySettings {
   school_hours_start: string; // HH:mm 24-hour (default "07:30")
   school_hours_end: string; // HH:mm 24-hour (default "15:30")
   custom_visit_presets?: VisitPresetRecord[];
+  custom_dropdown_options?: Record<string, string[]>;
   updated_at?: string;
   presets_updated_at?: string;
+  dropdown_options_updated_at?: string;
 }
 
 export const DEFAULT_INFIRMARY_SETTINGS: InfirmarySettings = {
   school_hours_start: '07:30',
   school_hours_end: '15:30',
   custom_visit_presets: [],
+  custom_dropdown_options: {},
 };
 
 export const DEFAULT_CLINICAL_VISIT_PRESETS: VisitPresetRecord[] = [
@@ -155,6 +160,68 @@ export function normalizeVisitPresets(raw: unknown): VisitPresetRecord[] {
   return out;
 }
 
+export function normalizeCustomDropdownOptions(raw: unknown): Record<string, string[]> {
+  let obj: unknown = raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return {};
+    try {
+      obj = JSON.parse(trimmed);
+    } catch {
+      return {};
+    }
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return {};
+  const out: Record<string, string[]> = {};
+  const entries = Object.entries(obj as Record<string, unknown>);
+  for (let i = 0; i < entries.length && i < 120; i++) {
+    const [rawKey, rawList] = entries[i];
+    const key = String(rawKey || '').trim().toLowerCase().slice(0, 80);
+    if (!key || !Array.isArray(rawList)) continue;
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (let j = 0; j < rawList.length && list.length < 80; j++) {
+      const val = String(rawList[j] || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+      if (!val) continue;
+      const lower = val.toLowerCase();
+      if (seen.has(lower)) continue;
+      seen.add(lower);
+      list.push(val);
+    }
+    if (list.length > 0) {
+      out[key] = list;
+    }
+  }
+  return out;
+}
+
+export function mergeCustomDropdownOptions(
+  primaryRaw: unknown,
+  secondaryRaw: unknown
+): Record<string, string[]> {
+  const a = normalizeCustomDropdownOptions(primaryRaw);
+  const b = normalizeCustomDropdownOptions(secondaryRaw);
+  const merged: Record<string, string[]> = {};
+  const allKeys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  for (const key of allKeys) {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const val of [...(a[key] || []), ...(b[key] || [])]) {
+      const lower = val.toLowerCase();
+      if (seen.has(lower)) continue;
+      seen.add(lower);
+      list.push(val);
+    }
+    if (list.length > 0) {
+      merged[key] = list;
+    }
+  }
+  return merged;
+}
+
+export type ContainerPackUnit = 'ml' | 'uses' | 'g' | 'drops';
+export type MedicineDeductMode = 'direct' | 'open_container' | 'whole_container';
+
 export interface MedicineInventoryRecord {
   medicine_id: string;
   name: string;
@@ -165,6 +232,9 @@ export interface MedicineInventoryRecord {
   expiry_date: string; // YYYY-MM-DD or ''
   current_stock: number;
   min_stock_alert: number;
+  pack_size?: number; // Capacity per container (e.g., 60 ml bottle or 20 uses tube)
+  pack_unit?: ContainerPackUnit; // Unit of pack_size & open_remaining
+  open_remaining?: number; // Remaining ml/uses/g/drops in currently open container (0 or undefined = none open)
   notes?: string;
   updated_at: string;
 }
@@ -215,6 +285,18 @@ export interface BillRecord {
   created_at: string;
 }
 
+export interface VisitMedicineLine {
+  medicine_name: string;
+  dosage: string;
+  dosage_unit: string;
+  route: string;
+  medicine_id?: string;
+  medicine_qty?: number;
+  medicine_deduct_mode?: MedicineDeductMode;
+  mark_container_finished?: boolean;
+  save_pack_size?: { pack_size: number; pack_unit: ContainerPackUnit };
+}
+
 export interface VisitRecord {
   visit_id: string;
   student_id: string;
@@ -233,6 +315,8 @@ export interface VisitRecord {
   medicine_name: string; // Stored in Sheets as "None (No medicine given)", "Not recorded", or actual name
   medicine_id?: string;
   medicine_qty?: number;
+  medicine_deduct_mode?: MedicineDeductMode;
+  extra_medicines?: VisitMedicineLine[];
   item_id?: string;
   item_name?: string;
   item_qty?: number;
@@ -287,7 +371,7 @@ export interface WardenDispatchRecord {
 export interface AppUserRecord {
   username: string;
   password: string;
-  role: 'nurse' | 'admin' | 'warden';
+  role: 'nurse' | 'admin' | 'store';
   display_name?: string;
   badge_title?: string;
   active_status?: 'Active' | 'Inactive';
@@ -326,8 +410,114 @@ export type OpdStatus = 'Referred' | 'Returned' | 'Follow-up';
 export interface OpdImageAttachment {
   drive_file_id?: string;
   image_url?: string;
-  image_data_url?: string; // Compressed local fallback preview
+  image_data_url?: string; // Compressed image or base64 PDF/Word fallback preview
   label?: string;
+  mime_type?: string; // e.g. 'image/jpeg', 'application/pdf', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+  file_name?: string; // Original sanitized filename
+}
+
+export type AttachmentKind = 'image' | 'pdf' | 'word';
+
+export const CLINICAL_ATTACHMENT_ALLOWED_MIMES = [
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'application/pdf',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+] as const;
+
+export const CLINICAL_ATTACHMENT_DATA_URL_REGEX =
+  /^data:(image\/(?:jpeg|jpg|png|webp)|application\/pdf|application\/msword|application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document);base64,([A-Za-z0-9+/=]+)$/i;
+
+export function inferMimeTypeFromFileName(name: string | undefined): string | undefined {
+  if (!name) return undefined;
+  const lower = name.trim().toLowerCase();
+  if (lower.endsWith('.pdf')) return 'application/pdf';
+  if (lower.endsWith('.docx')) {
+    return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  }
+  if (lower.endsWith('.doc')) return 'application/msword';
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  return undefined;
+}
+
+export function getAttachmentMimeType(
+  att: Partial<OpdImageAttachment> | null | undefined
+): string | undefined {
+  if (!att) return undefined;
+  const explicit = typeof att.mime_type === 'string' ? att.mime_type.trim().toLowerCase() : '';
+  if (explicit) return explicit;
+  const dataUrl = typeof att.image_data_url === 'string' ? att.image_data_url.trim() : '';
+  const dataMatch = dataUrl.match(/^data:([^;]+);base64,/i);
+  if (dataMatch && dataMatch[1]) {
+    return dataMatch[1].trim().toLowerCase();
+  }
+  return (
+    inferMimeTypeFromFileName(att.file_name) ||
+    inferMimeTypeFromFileName(att.label) ||
+    inferMimeTypeFromFileName(att.image_url)
+  );
+}
+
+export function getAttachmentKind(
+  att: Partial<OpdImageAttachment> | null | undefined
+): AttachmentKind {
+  const mime = getAttachmentMimeType(att);
+  if (mime === 'application/pdf') return 'pdf';
+  if (
+    mime === 'application/msword' ||
+    mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+  ) {
+    return 'word';
+  }
+  const candidateName = `${att?.file_name || ''} ${att?.label || ''}`.toLowerCase();
+  if (/\.pdf\b/.test(candidateName)) return 'pdf';
+  if (/\.docx?\b/.test(candidateName)) return 'word';
+  return 'image';
+}
+
+export function getAttachmentExtension(
+  att: Partial<OpdImageAttachment> | null | undefined
+): 'pdf' | 'doc' | 'docx' | 'png' | 'webp' | 'jpg' {
+  const mime = getAttachmentMimeType(att);
+  if (mime === 'application/pdf') return 'pdf';
+  if (mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') return 'docx';
+  if (mime === 'application/msword') return 'doc';
+  if (mime === 'image/png') return 'png';
+  if (mime === 'image/webp') return 'webp';
+  const nameLower = `${att?.file_name || ''} ${att?.label || ''}`.toLowerCase();
+  if (nameLower.endsWith('.pdf')) return 'pdf';
+  if (nameLower.endsWith('.docx')) return 'docx';
+  if (nameLower.endsWith('.doc')) return 'doc';
+  return 'jpg';
+}
+
+export function getAttachmentDisplayName(
+  att: Partial<OpdImageAttachment> | null | undefined,
+  index?: number
+): string {
+  const fileName = typeof att?.file_name === 'string' ? att.file_name.trim() : '';
+  if (fileName) return fileName;
+  const label = typeof att?.label === 'string' ? att.label.trim() : '';
+  if (label) return label;
+  const kind = getAttachmentKind(att);
+  const num = typeof index === 'number' ? ` ${index + 1}` : '';
+  if (kind === 'pdf') return `PDF Document${num}`;
+  if (kind === 'word') return `Word Document${num}`;
+  return `Page${num || ' 1'}`;
+}
+
+export function isValidClinicalAttachmentDataUrl(
+  val: unknown,
+  maxLength = 11_000_000
+): val is string {
+  if (typeof val !== 'string') return false;
+  if (val.length === 0 || val.length > maxLength) return false;
+  return CLINICAL_ATTACHMENT_DATA_URL_REGEX.test(val);
 }
 
 export interface OpdRecord {
@@ -347,15 +537,15 @@ export interface OpdRecord {
   drive_file_id?: string;
   image_url?: string;
   image_data_url?: string; // Compressed local fallback preview
-  images?: OpdImageAttachment[]; // Multiple OPD slip / prescription / report photos
+  images?: OpdImageAttachment[]; // Multiple OPD slip / prescription / report photos or PDF/Word docs
   notes?: string;
   recorded_by?: string;
   created_at: string;
 }
 
 /**
- * Returns the unified list of image attachments for an OPD record, seamlessly
- * supporting both multi-image records (`images[]`) and legacy single-photo records.
+ * Returns the unified list of attachments for an OPD record, seamlessly
+ * supporting both multi-file records (`images[]`) and legacy single-file records.
  */
 export function getOpdImages(
   opd: Partial<OpdRecord> | null | undefined
@@ -581,6 +771,10 @@ export interface VisitFormInput {
   medicine_name: string;
   medicine_id?: string;
   medicine_qty?: number;
+  medicine_deduct_mode?: MedicineDeductMode;
+  mark_container_finished?: boolean;
+  save_pack_size?: { pack_size: number; pack_unit: ContainerPackUnit };
+  extra_medicines?: VisitMedicineLine[];
   item_id?: string;
   item_name?: string;
   item_qty?: number;
@@ -662,13 +856,13 @@ export function normalizeHHMM(raw: string | undefined | null, fallback: string):
 }
 
 /**
- * Parses decimal or fractional quantities (e.g. "0.5", "1/2", "½", "1/4", "¼", "3/4", "1 1/2")
- * into a rounded non-negative decimal number (up to 2 decimal places), or null if invalid.
+ * Parses decimal or fractional quantities (e.g. "0.5", "0.05", "1/2", "½", "1/4", "¼", "3/4", "1 1/2")
+ * into a rounded non-negative decimal number (up to 3 decimal places), or null if invalid.
  */
 export function parseFractionalQuantity(raw: string | number | undefined | null): number | null {
   if (typeof raw === 'number') {
     if (!Number.isFinite(raw) || raw < 0) return null;
-    return Number(raw.toFixed(2));
+    return Number(raw.toFixed(3));
   }
   const clean = String(raw || '')
     .trim()
@@ -686,7 +880,7 @@ export function parseFractionalQuantity(raw: string | number | undefined | null)
     const num = parseInt(mixed[2], 10);
     const den = parseInt(mixed[3], 10);
     if (den > 0) {
-      return Number((whole + num / den).toFixed(2));
+      return Number((whole + num / den).toFixed(3));
     }
     return null;
   }
@@ -696,7 +890,7 @@ export function parseFractionalQuantity(raw: string | number | undefined | null)
     const num = parseInt(frac[1], 10);
     const den = parseInt(frac[2], 10);
     if (den > 0) {
-      return Number((num / den).toFixed(2));
+      return Number((num / den).toFixed(3));
     }
     return null;
   }
@@ -704,7 +898,7 @@ export function parseFractionalQuantity(raw: string | number | undefined | null)
   if (/^\d+(?:\.\d+)?$/.test(clean)) {
     const val = Number(clean);
     if (Number.isFinite(val) && val >= 0) {
-      return Number(val.toFixed(2));
+      return Number(val.toFixed(3));
     }
   }
   return null;
@@ -967,12 +1161,101 @@ export function searchStudents(
 }
 
 /**
- * Formats medication summary so "No medicine given" and "Not recorded" are explicitly distinguished.
+ * Formats a single medicine line into a readable string (e.g. "Paracetamol Suspension 5 ml (Oral)").
+ */
+export function formatSingleMedicineLine(
+  line: Pick<VisitMedicineLine, 'medicine_name' | 'dosage' | 'dosage_unit' | 'route'>
+): string {
+  const baseName = (line.medicine_name || '').trim() || 'Medicine given';
+  const cleanDose = normalizeDosageString(line.dosage);
+  const dosePart = cleanDose
+    ? `${cleanDose}${(line.dosage_unit || '').trim() ? ' ' + line.dosage_unit.trim() : ''}`
+    : '';
+  const routePart = (line.route || '').trim() ? `(${line.route.trim()})` : '';
+  return [baseName, dosePart, routePart].filter(Boolean).join(' ');
+}
+
+/**
+ * Combines a primary medicine line and optional extra medicines into unified storage fields
+ * (`medicine_name`, `dosage`, `dosage_unit`, `route`, `extra_medicines`) so multi-medicine visits
+ * display and sync cleanly to Google Sheets, PDFs, and Excel while preserving individual stock deductions.
+ */
+export function combineMedicineLinesForStorage(
+  primary: VisitMedicineLine,
+  extraMedicines?: VisitMedicineLine[]
+): {
+  medicine_name: string;
+  dosage: string;
+  dosage_unit: string;
+  route: string;
+  extra_medicines?: VisitMedicineLine[];
+} {
+  const validExtras = (extraMedicines || []).filter(
+    (m) => stripRichFormatting(m.medicine_name || '').trim().length > 0
+  );
+  if (validExtras.length === 0) {
+    return {
+      medicine_name: primary.medicine_name.trim(),
+      dosage: primary.dosage.trim(),
+      dosage_unit: primary.dosage_unit.trim(),
+      route: primary.route.trim(),
+      extra_medicines: undefined,
+    };
+  }
+
+  const allLines: VisitMedicineLine[] = [
+    {
+      ...primary,
+      medicine_name: primary.medicine_name.trim(),
+      dosage: primary.dosage.trim(),
+      dosage_unit: primary.dosage_unit.trim(),
+      route: primary.route.trim(),
+    },
+    ...validExtras.map((m) => ({
+      ...m,
+      medicine_name: m.medicine_name.trim(),
+      dosage: (m.dosage || '').trim(),
+      dosage_unit: (m.dosage_unit || '').trim(),
+      route: (m.route || '').trim(),
+    })),
+  ];
+
+  const combinedName = allLines.map((l) => formatSingleMedicineLine(l)).join(' + ');
+  const combinedDosage = allLines
+    .map((l) => {
+      const cleanDose = normalizeDosageString(l.dosage);
+      if (!cleanDose) return '';
+      return `${cleanDose}${l.dosage_unit ? ' ' + l.dosage_unit : ''}`;
+    })
+    .filter(Boolean)
+    .join(' + ');
+  const distinctRoutes = Array.from(
+    new Set(allLines.map((l) => l.route).filter(Boolean))
+  );
+
+  return {
+    medicine_name: combinedName,
+    dosage: combinedDosage,
+    dosage_unit: '',
+    route: distinctRoutes.join(' + '),
+    extra_medicines: validExtras,
+  };
+}
+
+/**
+ * Formats medication summary so "No medicine given" and "Not recorded" are explicitly distinguished,
+ * and multi-medicine visits render without duplicate dosage/route suffixes.
  */
 export function formatMedicineDisplay(
   visit: Pick<
     VisitRecord,
-    'medicine_status' | 'medicine_name' | 'dosage' | 'dosage_unit' | 'route' | 'administration_time'
+    | 'medicine_status'
+    | 'medicine_name'
+    | 'dosage'
+    | 'dosage_unit'
+    | 'route'
+    | 'administration_time'
+    | 'extra_medicines'
   >
 ): string {
   const rawName = (visit.medicine_name || '').trim();
@@ -992,14 +1275,33 @@ export function formatMedicineDisplay(
   if (!visit.medicine_status && !rawName) {
     return 'No medicine given';
   }
-  const baseName = rawName || 'Medicine given';
-  const cleanDose = normalizeDosageString(visit.dosage);
-  const dosePart = cleanDose
-    ? `${cleanDose}${(visit.dosage_unit || '').trim() ? ' ' + visit.dosage_unit.trim() : ''}`
-    : '';
-  const routePart = (visit.route || '').trim() ? `(${visit.route.trim()})` : '';
 
-  return [baseName, dosePart, routePart].filter(Boolean).join(' ');
+  // If this visit has already-combined multi-medicine summary in medicine_name (e.g. "Med A 5 ml (Oral) + Med B 200 ml (Oral)")
+  if (rawName.includes(' + ') && (rawName.includes('(') || (visit.dosage || '').includes(' + '))) {
+    return rawName;
+  }
+
+  // If extra_medicines array is present on an uncombined record, format each line and join with " + "
+  if (Array.isArray(visit.extra_medicines) && visit.extra_medicines.length > 0) {
+    const validExtras = visit.extra_medicines.filter((m) => (m.medicine_name || '').trim().length > 0);
+    if (validExtras.length > 0) {
+      const primaryFormatted = formatSingleMedicineLine({
+        medicine_name: rawName,
+        dosage: visit.dosage,
+        dosage_unit: visit.dosage_unit,
+        route: visit.route,
+      });
+      const extrasFormatted = validExtras.map((m) => formatSingleMedicineLine(m));
+      return [primaryFormatted, ...extrasFormatted].join(' + ');
+    }
+  }
+
+  return formatSingleMedicineLine({
+    medicine_name: rawName,
+    dosage: visit.dosage,
+    dosage_unit: visit.dosage_unit,
+    route: visit.route,
+  });
 }
 
 /**
@@ -1017,13 +1319,13 @@ export function validateVisitInput(input: VisitFormInput): {
   if (!input.visit_datetime || !input.visit_datetime.trim()) {
     errors.visit_datetime = 'Visit date and time are required.';
   }
-  if (!input.reason || !input.reason.trim()) {
+  if (!input.reason || !stripRichFormatting(input.reason).trim()) {
     errors.reason = 'Reason for visit or health concern is required.';
   }
-  if (!input.action_taken || !input.action_taken.trim()) {
+  if (!input.action_taken || !stripRichFormatting(input.action_taken).trim()) {
     errors.action_taken = 'Care provided or action taken is required.';
   }
-  if (input.medicine_status === 'given' && !input.medicine_name.trim()) {
+  if (input.medicine_status === 'given' && !stripRichFormatting(input.medicine_name).trim()) {
     errors.medicine_name = 'Please enter the medication name, or select "None Given".';
   }
 
@@ -1046,8 +1348,15 @@ export function isDuplicateVisitSubmission(
   const nowMs = new Date(nowIso).getTime();
   return existingVisits.some((v) => {
     if (v.student_id !== candidate.student_id) return false;
-    if (v.reason.trim().toLowerCase() !== candidate.reason.trim().toLowerCase()) return false;
-    if (v.action_taken.trim().toLowerCase() !== candidate.action_taken.trim().toLowerCase())
+    if (
+      stripRichFormatting(v.reason).trim().toLowerCase() !==
+      stripRichFormatting(candidate.reason).trim().toLowerCase()
+    )
+      return false;
+    if (
+      stripRichFormatting(v.action_taken).trim().toLowerCase() !==
+      stripRichFormatting(candidate.action_taken).trim().toLowerCase()
+    )
       return false;
     if (v.visit_datetime === candidate.visit_datetime) {
       const createdMs = new Date(v.created_at).getTime();
@@ -1553,6 +1862,103 @@ export const PURGED_TEST_VISIT_IDS = new Set<string>([
   'VIS-2026-0017',
   'VIS-2026-0018',
   'VIS-2026-0019',
+  // Test & early demo entries permanently removed from official reports
+  'VIS-2026-0020',
+  'VIS-2026-0021',
+  'VIS-2026-0022',
+  'VIS-2026-0023',
+  'VIS-2026-0024',
+  'VIS-2026-0025',
+  'VIS-2026-0026',
+  'VIS-2026-0027',
+  'VIS-2026-0028',
+  'VIS-2026-0029',
+  'VIS-2026-0030',
+  'VIS-2026-0032',
+  'VIS-2026-0033',
+  'VIS-2026-0035',
+  'VIS-2026-0158',
+  'VIS-2026-0159',
+  'VIS-2026-0160',
+  'VIS-2026-0161',
+  'VIS-2026-0162',
+  'VIS-2026-0163',
+  'VIS-2026-0164',
+  'VIS-2026-0165',
+  'VIS-2026-0166',
+  'VIS-2026-0167',
+  'VIS-2026-0168',
+  'VIS-2026-0169',
+  'VIS-2026-0170',
+  'VIS-2026-0171',
+  'VIS-2026-0172',
+  'VIS-2026-0173',
+  'VIS-2026-0174',
+  'VIS-2026-0196',
+  // Incorrect 25 Nov photo-upload batch permanently removed (new corrected uploads get fresh IDs >= VIS-2026-0197)
+  'VIS-2026-0087',
+  'VIS-2026-0093',
+  'VIS-2026-0094',
+  'VIS-2026-0095',
+  'VIS-2026-0121',
+  'VIS-2026-0122',
+  'VIS-2026-0123',
+  'VIS-2026-0124',
+  'VIS-2026-0125',
+  'VIS-2026-0126',
+  'VIS-2026-0127',
+  'VIS-2026-0128',
+  'VIS-2026-0129',
+  'VIS-2026-0130',
+  'VIS-2026-0131',
+  'VIS-2026-0132',
+  'VIS-2026-0133',
+  'VIS-2026-0134',
+  'VIS-2026-0135',
+  'VIS-2026-0136',
+  'VIS-2026-0137',
+  'VIS-2026-0138',
+  'VIS-2026-0139',
+  'VIS-2026-0140',
+  'VIS-2026-0141',
+  'VIS-2026-0142',
+  'VIS-2026-0143',
+  'VIS-2026-0144',
+  'VIS-2026-0145',
+  'VIS-2026-0146',
+  'VIS-2026-0147',
+  'VIS-2026-0148',
+  'VIS-2026-0149',
+  'VIS-2026-0150',
+  'VIS-2026-0151',
+  'VIS-2026-0152',
+  'VIS-2026-0153',
+  'VIS-2026-0154',
+  'VIS-2026-0155',
+  'VIS-2026-0156',
+  'VIS-2026-0157',
+]);
+
+export const PURGED_TEST_STOCK_TXN_IDS = new Set<string>([
+  'TXN-2026-0072',
+  'TXN-2026-0073',
+  'TXN-2026-0074',
+  'TXN-2026-0075',
+  'TXN-2026-0076',
+  'TXN-2026-0077',
+  'TXN-2026-0078',
+  'TXN-2026-0079',
+  'TXN-2026-0080',
+  'TXN-2026-0081',
+  'TXN-2026-0082',
+  'TXN-2026-0083',
+  'TXN-2026-0084',
+  'TXN-2026-0085',
+  'TXN-2026-0086',
+  'TXN-2026-0087',
+  'TXN-2026-0088',
+  'TXN-2026-0089',
+  'TXN-2026-0090',
 ]);
 
 export const PURGED_TEST_MEASUREMENT_IDS = new Set<string>([
@@ -1707,6 +2113,12 @@ export function normalizeSheetSyncPayload(
   // Normalize Settings first so visits can derive shift_period accurately
   const localPresets = normalizeVisitPresets(currentDb.settings?.custom_visit_presets);
   const localPresetsUpdatedAt = String(currentDb.settings?.presets_updated_at || '').trim();
+  const localDropdownOptions = normalizeCustomDropdownOptions(
+    currentDb.settings?.custom_dropdown_options
+  );
+  const localDropdownOptionsUpdatedAt = String(
+    currentDb.settings?.dropdown_options_updated_at || ''
+  ).trim();
   let resolvedSettings: InfirmarySettings = {
     school_hours_start: normalizeHHMM(
       currentDb.settings?.school_hours_start,
@@ -1717,12 +2129,17 @@ export function normalizeSheetSyncPayload(
       DEFAULT_INFIRMARY_SETTINGS.school_hours_end
     ),
     custom_visit_presets: localPresets,
+    custom_dropdown_options: localDropdownOptions,
     updated_at: currentDb.settings?.updated_at,
     presets_updated_at: localPresetsUpdatedAt || undefined,
+    dropdown_options_updated_at: localDropdownOptionsUpdatedAt || undefined,
   };
   let remotePresetsRaw: unknown = undefined;
   let hasRemotePresets = false;
   let remotePresetsUpdatedAt = '';
+  let remoteDropdownOptionsRaw: unknown = undefined;
+  let hasRemoteDropdownOptions = false;
+  let remoteDropdownOptionsUpdatedAt = '';
   if (Array.isArray(payload.settings)) {
     for (const row of payload.settings) {
       const k = String(row?.setting_key || row?.key || '').trim().toLowerCase();
@@ -1736,12 +2153,19 @@ export function normalizeSheetSyncPayload(
         remotePresetsRaw = v;
       } else if (k === 'presets_updated_at' && v) {
         remotePresetsUpdatedAt = v;
+      } else if (k === 'custom_dropdown_options' || k === 'dropdown_options') {
+        hasRemoteDropdownOptions = true;
+        remoteDropdownOptionsRaw = v;
+      } else if (k === 'dropdown_options_updated_at' && v) {
+        remoteDropdownOptionsUpdatedAt = v;
       }
     }
   } else if (payload.settings && typeof payload.settings === 'object') {
     const settingsObj = payload.settings as Partial<InfirmarySettings> & {
       has_visit_presets?: boolean;
       visit_presets?: unknown;
+      has_dropdown_options?: boolean;
+      dropdown_options?: unknown;
     };
     if (settingsObj.school_hours_start) {
       resolvedSettings.school_hours_start = normalizeHHMM(
@@ -1769,6 +2193,20 @@ export function normalizeSheetSyncPayload(
     if (settingsObj.presets_updated_at) {
       remotePresetsUpdatedAt = String(settingsObj.presets_updated_at).trim();
     }
+    if (
+      settingsObj.has_dropdown_options === true ||
+      settingsObj.custom_dropdown_options !== undefined ||
+      settingsObj.dropdown_options !== undefined
+    ) {
+      hasRemoteDropdownOptions = true;
+      remoteDropdownOptionsRaw =
+        settingsObj.custom_dropdown_options !== undefined
+          ? settingsObj.custom_dropdown_options
+          : settingsObj.dropdown_options;
+    }
+    if (settingsObj.dropdown_options_updated_at) {
+      remoteDropdownOptionsUpdatedAt = String(settingsObj.dropdown_options_updated_at).trim();
+    }
   }
   if (hasRemotePresets) {
     const remotePresets = normalizeVisitPresets(remotePresetsRaw);
@@ -1780,6 +2218,19 @@ export function normalizeSheetSyncPayload(
       if (remotePresetsUpdatedAt) {
         resolvedSettings.presets_updated_at = remotePresetsUpdatedAt;
       }
+    }
+  }
+  if (hasRemoteDropdownOptions) {
+    resolvedSettings.custom_dropdown_options = mergeCustomDropdownOptions(
+      localDropdownOptions,
+      remoteDropdownOptionsRaw
+    );
+    if (
+      remoteDropdownOptionsUpdatedAt &&
+      (!localDropdownOptionsUpdatedAt ||
+        remoteDropdownOptionsUpdatedAt > localDropdownOptionsUpdatedAt)
+    ) {
+      resolvedSettings.dropdown_options_updated_at = remoteDropdownOptionsUpdatedAt;
     }
   }
   const existingByIdentity = new Map<string, StudentRecord>();
@@ -2228,15 +2679,24 @@ export function normalizeSheetSyncPayload(
     if (seenUsernames.has(lowerUser)) return;
     seenUsernames.add(lowerUser);
 
-    const rawRole = String(row?.role || row?.account_type || row?.type || 'warden').trim().toLowerCase();
-    const role: 'nurse' | 'admin' | 'warden' =
-      rawRole === 'admin' ? 'admin' : rawRole === 'nurse' ? 'nurse' : 'warden';
+    const rawRole = String(row?.role || row?.account_type || row?.type || '').trim().toLowerCase();
+    // Skip legacy 'warden' accounts and unrecognized roles so removed roles never resurrect from Sheets
+    if (rawRole !== 'admin' && rawRole !== 'nurse' && rawRole !== 'store') return;
+    const role: 'nurse' | 'admin' | 'store' = rawRole;
 
     const displayName = String(row?.display_name || row?.full_name || row?.name || '').trim() ||
-      (role === 'admin' ? 'Infirmary Administrator' : role === 'nurse' ? 'School Nurse' : `${rawUsername} (Hostel Warden)`);
+      (role === 'admin'
+        ? 'Infirmary Administrator'
+        : role === 'nurse'
+          ? 'School Nurse'
+          : 'School Storekeeper');
 
     const badgeTitle = String(row?.badge_title || row?.title || '').trim() ||
-      (role === 'admin' ? 'System Admin' : role === 'nurse' ? 'Infirmary Nurse' : 'Hostel Warden');
+      (role === 'admin'
+        ? 'System Admin'
+        : role === 'nurse'
+          ? 'Infirmary Nurse'
+          : 'School Store');
 
     normalizedRemoteUsers.push({
       username: lowerUser,
@@ -2279,6 +2739,30 @@ export function normalizeSheetSyncPayload(
     const name = String(row?.name || '').trim();
     if (!id || !name || seenRemoteMedIds.has(id)) return;
     seenRemoteMedIds.add(id);
+    const localMed = localMedById.get(id);
+    const rawPackSizeStr = row?.pack_size !== undefined && row?.pack_size !== null ? String(row.pack_size).trim() : '';
+    const rawPackSize = rawPackSizeStr !== '' ? Number(rawPackSizeStr) : undefined;
+    const validPackSize =
+      rawPackSize !== undefined && Number.isFinite(rawPackSize) && rawPackSize > 0 && rawPackSize <= 50000
+        ? Number(rawPackSize.toFixed(3))
+        : undefined;
+    const rawPackUnit = String(row?.pack_unit || '').trim().toLowerCase();
+    const validPackUnit: ContainerPackUnit | undefined =
+      rawPackUnit === 'ml' || rawPackUnit === 'uses' || rawPackUnit === 'g' || rawPackUnit === 'drops'
+        ? rawPackUnit
+        : undefined;
+    const rawOpenRemStr =
+      row?.open_remaining !== undefined && row?.open_remaining !== null
+        ? String(row.open_remaining).trim()
+        : '';
+    const rawOpenRem = rawOpenRemStr !== '' ? Number(rawOpenRemStr) : undefined;
+    const validOpenRem =
+      rawOpenRem !== undefined && Number.isFinite(rawOpenRem) && rawOpenRem >= 0 && rawOpenRem <= 50000
+        ? Number(rawOpenRem.toFixed(3))
+        : undefined;
+    const remoteHasContainerCols =
+      row?.pack_size !== undefined || row?.pack_unit !== undefined || row?.open_remaining !== undefined;
+
     const remoteMed: MedicineInventoryRecord = {
       medicine_id: id,
       name,
@@ -2289,10 +2773,20 @@ export function normalizeSheetSyncPayload(
       expiry_date: row?.expiry_date ? normalizeDateOnlyString(String(row.expiry_date), '') : '',
       current_stock: Math.max(0, Number(row?.current_stock) || 0),
       min_stock_alert: Math.max(0, Number(row?.min_stock_alert) || 0),
+      ...(remoteHasContainerCols
+        ? {
+            ...(validPackSize !== undefined ? { pack_size: validPackSize } : {}),
+            ...(validPackUnit !== undefined ? { pack_unit: validPackUnit } : {}),
+            ...(validOpenRem !== undefined ? { open_remaining: validOpenRem } : {}),
+          }
+        : {
+            ...(localMed?.pack_size !== undefined ? { pack_size: localMed.pack_size } : {}),
+            ...(localMed?.pack_unit !== undefined ? { pack_unit: localMed.pack_unit } : {}),
+            ...(localMed?.open_remaining !== undefined ? { open_remaining: localMed.open_remaining } : {}),
+          }),
       notes: String(row?.notes || '').trim() || undefined,
       updated_at: String(row?.updated_at || '').trim() || nowIso,
     };
-    const localMed = localMedById.get(id);
     if (localMed && isLocalTimestampNewer(localMed.updated_at, remoteMed.updated_at)) {
       normalizedRemoteMedicines.push(localMed);
     } else {
@@ -2349,7 +2843,7 @@ export function normalizeSheetSyncPayload(
   rawTxns.forEach((row) => {
     const id = String(row?.txn_id || '').trim();
     const targetId = String(row?.target_id || '').trim();
-    if (!id || !targetId || seenRemoteTxnIds.has(id)) return;
+    if (!id || !targetId || PURGED_TEST_STOCK_TXN_IDS.has(id) || seenRemoteTxnIds.has(id)) return;
     seenRemoteTxnIds.add(id);
     const rawReason = String(row?.reason || 'adjustment').trim().toLowerCase();
     const reason: StockTransactionReason =
@@ -2372,7 +2866,7 @@ export function normalizeSheetSyncPayload(
     });
   });
   let finalTxns: StockTransactionRecord[] = Array.isArray(currentDb.stockTransactions)
-    ? currentDb.stockTransactions
+    ? currentDb.stockTransactions.filter((t) => !PURGED_TEST_STOCK_TXN_IDS.has(t.txn_id))
     : [];
   if (normalizedRemoteTxns.length > 0) {
     const remoteIds = new Set(normalizedRemoteTxns.map((t) => t.txn_id));
@@ -2401,7 +2895,7 @@ export function normalizeSheetSyncPayload(
       ) {
         return {
           ...med,
-          current_stock: Math.max(0, Number(txn.balance_after.toFixed(2))),
+          current_stock: Math.max(0, Number(txn.balance_after.toFixed(3))),
           updated_at: txn.created_at,
         };
       }
@@ -2416,7 +2910,7 @@ export function normalizeSheetSyncPayload(
       ) {
         return {
           ...it,
-          current_stock: Math.max(0, Number(txn.balance_after.toFixed(2))),
+          current_stock: Math.max(0, Number(txn.balance_after.toFixed(3))),
           updated_at: txn.created_at,
         };
       }
@@ -2574,11 +3068,15 @@ export function normalizeSheetSyncPayload(
           : undefined;
         const safeDriveId = String(item.drive_file_id || '').trim() || undefined;
         const safeLabel = String(item.label || '').trim() || undefined;
+        const safeMime = String(item.mime_type || '').trim().toLowerCase() || undefined;
+        const safeFileName = String(item.file_name || '').trim() || undefined;
         if (safeUrl || safeDriveId) {
           parsedRemoteImages.push({
             drive_file_id: safeDriveId,
             image_url: safeUrl,
             label: safeLabel,
+            mime_type: safeMime,
+            file_name: safeFileName,
           });
         }
       }
@@ -2614,9 +3112,11 @@ export function normalizeSheetSyncPayload(
           image_url: rem.image_url || matchedLocal?.image_url,
           image_data_url: matchedLocal?.image_data_url,
           label: rem.label || matchedLocal?.label,
+          mime_type: rem.mime_type || matchedLocal?.mime_type,
+          file_name: rem.file_name || matchedLocal?.file_name,
         };
       });
-      // Preserve any extra local-only images not yet uploaded to Drive
+      // Preserve any extra local-only attachments not yet uploaded to Drive
       for (const loc of prevLocalImages) {
         if (
           loc.image_data_url &&
@@ -2870,11 +3370,15 @@ export function normalizeSheetSyncPayload(
           : undefined;
         const safeDriveId = String(item.drive_file_id || '').trim() || undefined;
         const safeLabel = String(item.label || '').trim() || undefined;
+        const safeMime = String(item.mime_type || '').trim().toLowerCase() || undefined;
+        const safeFileName = String(item.file_name || '').trim() || undefined;
         if (safeUrl || safeDriveId) {
           parsedRemoteImages.push({
             drive_file_id: safeDriveId,
             image_url: safeUrl,
             label: safeLabel,
+            mime_type: safeMime,
+            file_name: safeFileName,
           });
         }
       }
@@ -2910,6 +3414,8 @@ export function normalizeSheetSyncPayload(
           image_url: rem.image_url || matchedLocal?.image_url,
           image_data_url: matchedLocal?.image_data_url,
           label: rem.label || matchedLocal?.label,
+          mime_type: rem.mime_type || matchedLocal?.mime_type,
+          file_name: rem.file_name || matchedLocal?.file_name,
         };
       });
       for (const loc of prevLocalImages) {
@@ -3011,7 +3517,7 @@ export function generateVisitsCSV(
   ];
 
   const escapeCSV = (val: string | number | undefined | null) => {
-    let s = String(val ?? '').trim();
+    let s = stripRichFormatting(String(val ?? '')).trim();
     if (/^[=+\-@\t\r]/.test(s)) {
       s = `'${s}`;
     }
@@ -3092,7 +3598,7 @@ const ISSUE_CATEGORY_RULES: Array<{ key: string; label: string; pattern: RegExp 
 ];
 
 export function normalizeIssueCategory(rawReason: string): { key: string; label: string } {
-  const clean = String(rawReason || '').trim();
+  const clean = stripRichFormatting(String(rawReason || '')).trim();
   if (!clean || /^(?:\[encrypted\s+record\b|enc:v\d+:)/i.test(clean)) {
     return { key: 'other', label: 'General / Unspecified' };
   }
@@ -3290,8 +3796,9 @@ export function computeFrequentVisitors(params: {
     }
     const cat = normalizeIssueCategory(ev.reason);
     bucket.reasonCounts.set(cat.label, (bucket.reasonCounts.get(cat.label) || 0) + 1);
-    if (ev.reason.trim()) {
-      bucket.recentReasons.push({ date: ev.date, reason: ev.reason.trim() });
+    const cleanReason = stripRichFormatting(ev.reason).trim();
+    if (cleanReason) {
+      bucket.recentReasons.push({ date: ev.date, reason: cleanReason });
     }
   }
 
@@ -3422,7 +3929,7 @@ export function computeCommonIssues(params: {
     }
     stuEntry.count++;
     if (ev.date > stuEntry.lastDate) stuEntry.lastDate = ev.date;
-    const trimmedReason = ev.reason.trim();
+    const trimmedReason = stripRichFormatting(ev.reason).trim();
     if (trimmedReason && !stuEntry.sampleReasons.includes(trimmedReason) && stuEntry.sampleReasons.length < 3) {
       stuEntry.sampleReasons.push(trimmedReason);
     }

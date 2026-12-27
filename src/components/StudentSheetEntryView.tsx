@@ -31,6 +31,13 @@ import {
 import { getTodayLocalDateString } from '../utils/seedData';
 import { CustomSelect } from './CustomSelect';
 import { SmartAutocompleteInput } from './SmartAutocomplete';
+import { computeSimilarSpellingScore } from '../utils/smartAutocomplete';
+import {
+  addCustomDropdownOption,
+  mergeStringDropdownOptions,
+  useCustomDropdownOptions,
+} from '../utils/customDropdownStore';
+import { Plus } from 'lucide-react';
 
 export interface BulkStudentSheetRowPayload {
   student_id: string;
@@ -73,6 +80,7 @@ interface StudentSheetEntryViewProps {
     measurementDate: string
   ) => Promise<BulkStudentSheetResult>;
   onOpenStudentProfile: (studentId: string) => void;
+  onDirtyChange?: (isDirty: boolean) => void;
   onBack: () => void;
 }
 
@@ -346,10 +354,7 @@ function evaluateRowDiffAndValidation(
   }
 
   if (healthChanged) {
-    if (!cleanCondition && baseline.primaryHealthId) {
-      conditionError = true;
-      error = error || 'To close an existing note, keep the condition name and set Status to Resolved.';
-    } else if (cleanCondition.length > 400) {
+    if (cleanCondition.length > 400) {
       conditionError = true;
       error = error || 'Medical condition note must be 400 characters or fewer.';
     }
@@ -381,6 +386,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
   initialSection,
   onSaveBulkSheet,
   onOpenStudentProfile,
+  onDirtyChange,
   onBack,
 }) => {
   const sections = useMemo(
@@ -549,6 +555,16 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
       firstErrorText,
     };
   }, [drafts, baselinesById]);
+
+  useEffect(() => {
+    onDirtyChange?.(dirtySummary.dirtyCount > 0);
+  }, [dirtySummary.dirtyCount, onDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [onDirtyChange]);
 
   const classStudentCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -726,6 +742,9 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
     [baselinesById]
   );
 
+  const customSkinOptions = useCustomDropdownOptions('sheet_skin_problem');
+  const customConditionOptions = useCustomDropdownOptions('sheet_health_condition');
+
   const suggestionCurrentValue = useMemo(() => {
     if (!suggestionMenu) return '';
     const draft = drafts[suggestionMenu.studentId];
@@ -736,16 +755,48 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
 
   const visibleSuggestionOptions = useMemo(() => {
     if (!suggestionMenu) return [];
+    const historicalValues =
+      suggestionMenu.colKey === 'skin_problem'
+        ? measurements.map((m) => m.skin_problem || '').filter(Boolean)
+        : healthProfiles.map((h) => h.condition_or_note || '').filter(Boolean);
     const source =
       suggestionMenu.colKey === 'skin_problem'
-        ? COMMON_SKIN_SUGGESTIONS
-        : COMMON_CONDITION_SUGGESTIONS;
-    const trimmed = suggestionCurrentValue.trim().toLowerCase();
+        ? mergeStringDropdownOptions(
+            'sheet_skin_problem',
+            [...COMMON_SKIN_SUGGESTIONS, ...historicalValues]
+          )
+        : mergeStringDropdownOptions(
+            'sheet_health_condition',
+            [...COMMON_CONDITION_SUGGESTIONS, ...historicalValues]
+          );
+    const trimmed = suggestionCurrentValue.trim();
     if (suggestionMenu.showAll || !trimmed) return source;
-    const exactMatch = source.some((item) => item.toLowerCase() === trimmed);
+    const exactMatch = source.some((item) => item.toLowerCase() === trimmed.toLowerCase());
     if (exactMatch) return source;
-    return source.filter((item) => item.toLowerCase().includes(trimmed));
-  }, [suggestionMenu, suggestionCurrentValue]);
+    return source
+      .map((item) => ({ item, score: computeSimilarSpellingScore(trimmed, item) }))
+      .filter((entry) => entry.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .map((entry) => entry.item);
+  }, [
+    suggestionMenu,
+    suggestionCurrentValue,
+    measurements,
+    healthProfiles,
+    customSkinOptions,
+    customConditionOptions,
+  ]);
+
+  const canCreateCustomSuggestion = useMemo(() => {
+    if (!suggestionMenu) return false;
+    const trimmed = suggestionCurrentValue.trim();
+    if (!trimmed) return false;
+    const source =
+      suggestionMenu.colKey === 'skin_problem'
+        ? mergeStringDropdownOptions('sheet_skin_problem', COMMON_SKIN_SUGGESTIONS)
+        : mergeStringDropdownOptions('sheet_health_condition', COMMON_CONDITION_SUGGESTIONS);
+    return !source.some((opt) => opt.toLowerCase() === trimmed.toLowerCase());
+  }, [suggestionMenu, suggestionCurrentValue, customSkinOptions, customConditionOptions]);
 
   const updateSuggestionPosition = useCallback(() => {
     if (!suggestionMenu) return;
@@ -849,14 +900,21 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
     (value: string) => {
       if (!suggestionMenu) return;
       const { studentId, colKey, rowIdx, anchorEl } = suggestionMenu;
-      updateCell(studentId, colKey, value);
+      const cleanVal = value.trim();
+      if (cleanVal) {
+        addCustomDropdownOption(
+          colKey === 'skin_problem' ? 'sheet_skin_problem' : 'sheet_health_condition',
+          cleanVal
+        );
+      }
+      updateCell(studentId, colKey, cleanVal);
       setSuggestionMenu(null);
       setSuggestionHighlightIdx(-1);
       if (typeof rowIdx === 'number') {
         const inputEl = anchorEl.querySelector<HTMLInputElement>('input');
         if (inputEl) {
           inputEl.focus({ preventScroll: true });
-          const len = value.length;
+          const len = cleanVal.length;
           requestAnimationFrame(() => {
             if (document.activeElement === inputEl) {
               inputEl.setSelectionRange(len, len);
@@ -882,60 +940,6 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
     setShowUnsavedGuard(false);
     setFeedback({ type: 'info', text: 'Unsaved changes cleared.' });
   }, []);
-
-  const emptySkinCount = useMemo(() => {
-    let count = 0;
-    for (const stu of visibleStudents) {
-      const base = baselinesById.get(stu.student_id);
-      if (!base) continue;
-      const draft = drafts[stu.student_id];
-      const skinVal = (draft ? draft.skin_problem : base.skin_problem || '').trim();
-      if (!skinVal) count++;
-    }
-    return count;
-  }, [visibleStudents, baselinesById, drafts]);
-
-  const fillEmptySkinAsNormal = useCallback(() => {
-    if (visibleStudents.length === 0) return;
-    let filledCount = 0;
-    setDrafts((prev) => {
-      const next = { ...prev };
-      for (const stu of visibleStudents) {
-        const base = baselinesById.get(stu.student_id);
-        if (!base) continue;
-        const current: SheetRowDraft = next[stu.student_id] || {
-          gr_number: base.gr_number,
-          height_cm: base.height_cm,
-          weight_kg: base.weight_kg,
-          temperature: base.temperature,
-          hb_g_dl: base.hb_g_dl,
-          skin_problem: base.skin_problem,
-          measurement_notes: base.measurement_notes,
-          condition_or_note: base.condition_or_note,
-          condition_status: base.condition_status,
-        };
-        if (!current.skin_problem.trim()) {
-          const updated: SheetRowDraft = {
-            ...current,
-            skin_problem: 'Normal / Clear',
-          };
-          const evalRes = evaluateRowDiffAndValidation(base, updated);
-          if (evalRes.isDirty) {
-            next[stu.student_id] = updated;
-            filledCount++;
-          }
-        }
-      }
-      return next;
-    });
-    setShowUnsavedGuard(false);
-    if (filledCount > 0) {
-      setFeedback({
-        type: 'info',
-        text: `Filled empty skin cells with "Normal / Clear" for ${filledCount} student${filledCount === 1 ? '' : 's'}. Click Save when ready.`,
-      });
-    }
-  }, [visibleStudents, baselinesById]);
 
   const getCellKey = useCallback(
     (rowIdx: number, colKey: EditableColumnKey) => `${rowIdx}:${colKey}`,
@@ -1435,7 +1439,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
             measurement_date: measurementDate,
           };
         }
-        if (evalRes.healthChanged && draft.condition_or_note.trim()) {
+        if (evalRes.healthChanged && (draft.condition_or_note.trim() || base.primaryHealthId)) {
           rowPayload.healthProfile = {
             ...(base.primaryHealthId ? { health_record_id: base.primaryHealthId } : {}),
             condition_or_note: draft.condition_or_note.trim(),
@@ -1497,7 +1501,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
   // Ctrl+S / Cmd+S shortcut to save directly from the sheet
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 's') {
         e.preventDefault();
         if (dirtySummary.dirtyCount > 0 && !isSaving) {
           void handleSave(false);
@@ -1867,20 +1871,6 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                 <X className="w-3 h-3" />
               </button>
             )}
-
-            {showMeasCols && emptySkinCount > 0 && (
-              <button
-                type="button"
-                data-testid="fill-empty-skin-normal-btn"
-                onClick={fillEmptySkinAsNormal}
-                disabled={isSaving}
-                className="h-8 px-2.5 text-xs font-medium text-zinc-700 hover:text-zinc-950 bg-zinc-50 hover:bg-zinc-100 border border-zinc-200/90 rounded-lg transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 shrink-0"
-                title="Fill blank Skin cells in the current view with Normal / Clear"
-              >
-                <Check className="w-3.5 h-3.5 text-teal-700 shrink-0" />
-                <span>Fill Empty Skin → Normal ({emptySkinCount})</span>
-              </button>
-            )}
           </div>
 
           {/* Right Controls: Compact Columns Dropdown + Keyboard Shortcuts Popover */}
@@ -2210,7 +2200,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                           {stu.roll_number || '—'}
                         </td>
 
-                        {/* Student Name (Sticky Left, centered with inline Undo when dirty + Profile on hover) */}
+                        {/* Student Name (Sticky Left, clean centered text) */}
                         <td
                           className={`sticky left-[46px] z-10 w-[215px] min-w-[215px] max-w-[215px] px-2.5 h-9 text-center align-middle border-r border-zinc-200 transition-colors ${stickyCellBg}`}
                           title={
@@ -2221,42 +2211,10 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                                 : stu.full_name
                           }
                         >
-                          <div className="relative flex items-center justify-center min-w-0">
-                            <span className="font-medium text-zinc-900 truncate px-4">
+                          <div className="flex items-center justify-center min-w-0">
+                            <span className="font-medium text-zinc-900 truncate">
                               {stu.full_name}
                             </span>
-                            <div className="absolute right-0 flex items-center gap-0.5 shrink-0">
-                              {evalRes.isDirty && (
-                                <button
-                                  type="button"
-                                  tabIndex={-1}
-                                  onClick={() => undoRow(stu.student_id)}
-                                  title={
-                                    evalRes.error
-                                      ? `${evalRes.error} — click to undo`
-                                      : 'Undo row changes'
-                                  }
-                                  aria-label={`Undo changes for ${stu.full_name}`}
-                                  className={`p-1 rounded transition-colors cursor-pointer ${
-                                    evalRes.error
-                                      ? 'text-rose-600 hover:bg-rose-100'
-                                      : 'text-amber-700 hover:bg-amber-100'
-                                  }`}
-                                >
-                                  <RotateCcw className="w-3 h-3" />
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                tabIndex={-1}
-                                onClick={() => onOpenStudentProfile(stu.student_id)}
-                                title={`Open ${stu.full_name}'s profile`}
-                                aria-label={`Open ${stu.full_name} profile`}
-                                className="p-1 text-zinc-400 hover:text-zinc-800 opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
-                              >
-                                <ExternalLink className="w-3 h-3" />
-                              </button>
-                            </div>
                           </div>
                         </td>
 
@@ -2547,7 +2505,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                                       aria-label={`${stu.full_name} Medical Condition or Allergy`}
                                       value={condVal}
                                       maxLength={400}
-                                      placeholder="Condition or allergy..."
+                                      placeholder="No condition / no allergy"
                                       onFocus={cellProps.onFocus}
                                       onMouseDown={cellProps.onMouseDown}
                                       onClick={(e) => {
@@ -2578,7 +2536,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                                       onPaste={(e) => handleCellPaste(e, rowIdx, 'condition_or_note')}
                                       className={`w-full h-9 ${
                                         base.extraConditionsCount > 0 ? 'pl-3 pr-14' : 'pl-6 pr-6'
-                                      } text-[13px] text-center bg-transparent text-zinc-900 placeholder:opacity-0 focus:placeholder:opacity-100 placeholder:text-zinc-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-inset ${cellProps.focusRingClass} ${
+                                      } text-[13px] text-center bg-transparent text-zinc-900 placeholder:italic placeholder:text-zinc-400/80 focus:placeholder:text-zinc-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-inset ${cellProps.focusRingClass} ${
                                         evalRes.conditionError
                                           ? 'ring-2 ring-inset ring-rose-500 bg-rose-50/40'
                                           : ''
@@ -3158,7 +3116,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                           autoComplete="off"
                           value={condVal}
                           maxLength={400}
-                          placeholder="Select or type"
+                          placeholder="No condition / no allergy"
                           onClick={(e) => {
                             const wrapper = e.currentTarget.parentElement;
                             if (wrapper) {
@@ -3176,7 +3134,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                               });
                             }
                           }}
-                          className="w-full h-9 pl-2.5 pr-7 text-xs text-center bg-zinc-50/70 border border-zinc-200/90 rounded-lg focus:bg-white focus:outline-none focus:border-zinc-900"
+                          className="w-full h-9 pl-2.5 pr-7 text-xs text-center bg-zinc-50/70 border border-zinc-200/90 rounded-lg placeholder:italic placeholder:text-zinc-400 focus:bg-white focus:outline-none focus:border-zinc-900"
                         />
                         <button
                           type="button"
@@ -3293,7 +3251,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
       {/* SHARED PORTAL SUGGESTION DROPDOWN (SKIN & MEDICAL CONDITION CELLS) */}
       {suggestionMenu &&
         suggestionCoords &&
-        visibleSuggestionOptions.length > 0 &&
+        (visibleSuggestionOptions.length > 0 || canCreateCustomSuggestion) &&
         typeof document !== 'undefined' &&
         createPortal(
           <div
@@ -3313,7 +3271,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
               width: `${suggestionCoords.width}px`,
               maxHeight: `${suggestionCoords.maxHeight}px`,
             }}
-            className={`z-[120] overflow-y-auto overscroll-contain bg-white border border-zinc-200 rounded-xl shadow-[0_12px_32px_-8px_rgba(15,23,42,0.16)] p-1 ${
+            className={`z-[120] overflow-y-auto no-scrollbar overscroll-contain bg-white border border-zinc-200 rounded-xl shadow-[0_12px_32px_-8px_rgba(15,23,42,0.16)] p-1 ${
               suggestionCoords.top !== undefined ? 'dropdown-enter-down' : 'dropdown-enter-up'
             }`}
           >
@@ -3343,6 +3301,21 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                 </button>
               );
             })}
+            {canCreateCustomSuggestion && (
+              <button
+                type="button"
+                role="option"
+                aria-selected={false}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => selectSuggestionOption(suggestionCurrentValue.trim())}
+                className="w-full mt-0.5 px-2.5 py-2 rounded-lg text-left text-xs font-medium text-teal-800 bg-teal-50/70 hover:bg-teal-100/80 flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                <span className="truncate">
+                  Add &amp; use &ldquo;{suggestionCurrentValue.trim()}&rdquo;
+                </span>
+              </button>
+            )}
           </div>,
           document.body
         )}

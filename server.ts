@@ -45,6 +45,23 @@ import {
   type ClinicalExcelTab,
 } from './serverExcel.ts';
 import { generateEncryptedMenstrualPdf } from './serverPdf.ts';
+import {
+  MAX_EXCEL_IMPORT_BYTES,
+  parseExcelImportBuffer,
+  generateImportTemplateWorkbook,
+  applyParsedExcelImportToDb,
+  type ExcelImportKind,
+} from './serverExcelImport.ts';
+import {
+  loadStoreDatabase,
+  saveStoreDatabase,
+  applyStoreMutation,
+} from './serverStore.ts';
+import {
+  buildStoreInventoryCsv,
+  buildStoreLedgerCsv,
+  type StoreDatabase,
+} from './src/utils/storeLogic.ts';
 import type { AuthRole, AuthUser } from './src/utils/auth.ts';
 import {
   normalizeSectionName,
@@ -73,6 +90,7 @@ import {
   getCurrentAcademicYear,
   DEFAULT_INFIRMARY_SETTINGS,
   PURGED_TEST_VISIT_IDS,
+  PURGED_TEST_STOCK_TXN_IDS,
   PURGED_TEST_MEASUREMENT_IDS,
   PURGED_TEST_HEALTH_PROFILE_IDS,
   type NurseDatabase,
@@ -88,6 +106,10 @@ import {
   type DoctorVisitSession,
   type DoctorVisitCase,
   getOpdImages,
+  getAttachmentMimeType,
+  getAttachmentExtension,
+  isValidClinicalAttachmentDataUrl,
+  CLINICAL_ATTACHMENT_DATA_URL_REGEX,
   type OpdRecord,
   type OpdImageAttachment,
   type OpdStatus,
@@ -101,7 +123,24 @@ import {
   type MedicalReportCategory,
   type InfirmarySettings,
   normalizeVisitPresets,
+  normalizeCustomDropdownOptions,
+  mergeCustomDropdownOptions,
+  combineMedicineLinesForStorage,
+  formatSingleMedicineLine,
+  extractDatePart,
+  type ContainerPackUnit,
+  type MedicineDeductMode,
+  type VisitMedicineLine,
 } from './src/utils/nurseLogic.ts';
+import {
+  applyOpenContainerDispense,
+  classifyMedicineStockKind,
+  formatPackUnitLabel,
+  getContainerWord,
+  isValidPackUnit,
+  resolveContainerConfig,
+  roundStockQty,
+} from './src/utils/medicineStockMath.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -268,7 +307,13 @@ function normalizeDbSections(db: NurseDatabase): NurseDatabase {
   const classes = getAllClassSections(students, db.classes);
   const medicines = Array.isArray(db.medicines) ? db.medicines : [];
   const items = Array.isArray(db.items) ? db.items : [];
-  const stockTransactions = Array.isArray(db.stockTransactions) ? db.stockTransactions : [];
+  const stockTransactions = Array.isArray(db.stockTransactions)
+    ? db.stockTransactions.filter(
+        (t) =>
+          !PURGED_TEST_STOCK_TXN_IDS.has(String(t?.txn_id || '').trim()) &&
+          !PURGED_TEST_VISIT_IDS.has(String(t?.reference_id || '').trim())
+      )
+    : [];
   const bills = Array.isArray(db.bills) ? db.bills : [];
   const doctorVisits = Array.isArray(db.doctorVisits) ? db.doctorVisits : [];
   const doctorVisitCases = Array.isArray(db.doctorVisitCases)
@@ -318,8 +363,10 @@ function normalizeDbSections(db: NurseDatabase): NurseDatabase {
       DEFAULT_INFIRMARY_SETTINGS.school_hours_end
     ),
     custom_visit_presets: normalizeVisitPresets(db.settings?.custom_visit_presets),
+    custom_dropdown_options: normalizeCustomDropdownOptions(db.settings?.custom_dropdown_options),
     updated_at: db.settings?.updated_at,
     presets_updated_at: db.settings?.presets_updated_at,
+    dropdown_options_updated_at: db.settings?.dropdown_options_updated_at,
   };
 
   return {
@@ -347,6 +394,7 @@ function normalizeDbSections(db: NurseDatabase): NurseDatabase {
 }
 
 type DeletableEntityType =
+  | 'healthProfiles'
   | 'medicines'
   | 'items'
   | 'bills'
@@ -462,12 +510,19 @@ function applyAdminOverridesToDb(
           DEFAULT_INFIRMARY_SETTINGS.school_hours_end
         ),
         custom_visit_presets: normalizeVisitPresets(baseDb.settings?.custom_visit_presets),
+        custom_dropdown_options: normalizeCustomDropdownOptions(
+          baseDb.settings?.custom_dropdown_options
+        ),
         updated_at: state.adminSettingsOverride.updated_at,
         presets_updated_at: baseDb.settings?.presets_updated_at,
+        dropdown_options_updated_at: baseDb.settings?.dropdown_options_updated_at,
       }
     : {
         ...(baseDb.settings || DEFAULT_INFIRMARY_SETTINGS),
         custom_visit_presets: normalizeVisitPresets(baseDb.settings?.custom_visit_presets),
+        custom_dropdown_options: normalizeCustomDropdownOptions(
+          baseDb.settings?.custom_dropdown_options
+        ),
       };
 
   const mergedVisits = baseDb.visits.map((v) => {
@@ -560,6 +615,11 @@ function applyAdminOverridesToDb(
     students: mergedStudents,
     visits: mergedVisits,
     dispatches: mergedDispatches,
+    healthProfiles: filterTombstones(
+      baseDb.healthProfiles,
+      'healthProfiles',
+      (h) => h.health_record_id
+    ),
     medicines: filterTombstones(baseDb.medicines, 'medicines', (m) => m.medicine_id),
     items: filterTombstones(baseDb.items, 'items', (it) => it.item_id),
     bills: filterTombstones(baseDb.bills, 'bills', (b) => b.bill_id),
@@ -632,8 +692,12 @@ function healPoisonedPlaceholderUsers(users: AppUserRecord[]): AppUserRecord[] {
   const cleaned: AppUserRecord[] = [];
   for (const u of users || []) {
     if (isPoisonedPlaceholderPassword(String(u.password || ''))) {
-      // Drop synthetic placeholder rows (e.g. 'warden' seeded with CHANGE_WARDEN_PASSWORD).
-      // Never re-inject deleted default/seed accounts (such as 'agnel' or 'nurse').
+      // Drop synthetic placeholder rows (e.g. seeded placeholder passwords).
+      // Never re-inject deleted default/seed accounts.
+      continue;
+    }
+    if (String(u.role || '').trim().toLowerCase() === 'warden') {
+      // Warden role has been removed from the application.
       continue;
     }
     cleaned.push(u);
@@ -714,6 +778,22 @@ function loadServerState(): ServerState {
         loaded.db = normalizeDbSections(normalizeSheetSyncPayload({}, loaded.db));
         // Automatically heal any accounts poisoned by Google Sheet placeholder passwords & hash with salted scrypt
         loaded.db.users = healPoisonedPlaceholderUsers(loaded.db.users || []);
+        // Seed the default 'store' account on existing installs only if no store-role user exists and 'store' was not deleted
+        const hasStoreUser = loaded.db.users.some((u) => u.role === 'store');
+        const storeWasDeleted = (loaded.deletedUsernames || []).some(
+          (u) => String(u).trim().toLowerCase() === 'store'
+        );
+        if (!hasStoreUser && !storeWasDeleted) {
+          const defaultStore = SERVER_DEFAULT_USERS.find((u) => u.role === 'store');
+          if (
+            defaultStore &&
+            !loaded.db.users.some(
+              (u) => u.username.toLowerCase() === defaultStore.username.toLowerCase()
+            )
+          ) {
+            loaded.db.users = ensureUsersHashed([...loaded.db.users, { ...defaultStore }]).users;
+          }
+        }
         if (loaded.adminUserOverrides) {
           for (const [uname, override] of Object.entries(loaded.adminUserOverrides)) {
             if (override.password && !isPasswordHash(override.password)) {
@@ -818,7 +898,11 @@ function saveServerState(state: ServerState, force: boolean = false): boolean {
 let serverState: ServerState = loadServerState();
 lastSavedDbSignature = computeDbSignature(serverState.db);
 
+// Completely isolated School Store database (stored separately in school-store-state.json)
+let storeDb: StoreDatabase = loadStoreDatabase();
+
 // Track authenticated SSE clients with their role so non-admins NEVER receive staff passwords or Apps Script URL
+// and Store users NEVER receive Infirmary/student clinical events
 interface SseClientEntry {
   res: express.Response;
   role: AuthRole;
@@ -845,8 +929,28 @@ function broadcastStateUpdate(sourceDeviceId: string = '') {
   };
 
   for (const client of sseClients) {
+    // Store terminals are strictly isolated from Infirmary/clinical updates
+    if (client.role === 'store') continue;
     try {
       client.res.write(`data: ${getPayloadForRole(client.role)}\n\n`);
+    } catch {
+      sseClients.delete(client);
+    }
+  }
+}
+
+function broadcastStoreUpdate(sourceDeviceId: string = '') {
+  const serialized = JSON.stringify({
+    type: 'store-state-update',
+    sourceDeviceId,
+    storeDb,
+    updatedAt: storeDb.updatedAt,
+  });
+  for (const client of sseClients) {
+    // Only School Store staff and Administrators receive store inventory updates
+    if (client.role !== 'store' && client.role !== 'admin') continue;
+    try {
+      client.res.write(`data: ${serialized}\n\n`);
     } catch {
       sseClients.delete(client);
     }
@@ -1382,10 +1486,267 @@ function isTimestampNewer(localTs?: string, remoteTs?: string): boolean {
   return Boolean(localTs && !remoteTs);
 }
 
+function getAttachmentExtFromMime(mimeType: string): 'pdf' | 'doc' | 'docx' | 'png' | 'webp' | 'jpg' {
+  const lower = mimeType.toLowerCase();
+  if (lower === 'application/pdf' || lower.includes('pdf')) return 'pdf';
+  if (
+    lower === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+    lower.includes('wordprocessingml')
+  ) {
+    return 'docx';
+  }
+  if (lower === 'application/msword' || lower.includes('msword')) return 'doc';
+  if (lower.includes('png')) return 'png';
+  if (lower.includes('webp')) return 'webp';
+  return 'jpg';
+}
+
+const ALLOWED_CLINICAL_UPLOAD_MIMES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'application/pdf',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+]);
+
+async function uploadImageDataUrlToDrive(params: {
+  action: 'uploadBillImage' | 'uploadOpdImage' | 'uploadMedicalReportImage';
+  idField: 'bill_id' | 'opd_id' | 'report_id';
+  recordId: string;
+  filenameBase: string;
+  imageDataUrl: string;
+  originalFileName?: string;
+}): Promise<{ drive_file_id?: string; image_url?: string } | null> {
+  if (!serverState.appsScriptUrl.trim()) return null;
+  const commaIdx = params.imageDataUrl.indexOf(',');
+  if (commaIdx === -1) return null;
+  const header = params.imageDataUrl.slice(0, commaIdx);
+  const mimeMatch = header.match(/data:([^;]+);base64/i);
+  const rawMime = mimeMatch ? mimeMatch[1].trim().toLowerCase() : 'image/jpeg';
+  if (!ALLOWED_CLINICAL_UPLOAD_MIMES.has(rawMime)) return null;
+  const mimeType = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+  const base64Data = params.imageDataUrl.slice(commaIdx + 1).trim();
+  if (!base64Data) return null;
+  const ext = getAttachmentExtFromMime(mimeType);
+  const stemSlug = params.originalFileName
+    ? params.originalFileName
+        .replace(/\.[^.]+$/, '')
+        .replace(/[^a-zA-Z0-9._-]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 32)
+    : '';
+  const filename = stemSlug
+    ? `${params.filenameBase}_${stemSlug}.${ext}`
+    : `${params.filenameBase}.${ext}`;
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const driveUpload = await forwardToAppsScriptWithData(
+      {
+        action: params.action,
+        [params.idField]: params.recordId,
+        filename,
+        mimeType,
+        base64Data,
+      },
+      30000
+    );
+    if (driveUpload.ok && driveUpload.data) {
+      const rawFileId =
+        typeof driveUpload.data.drive_file_id === 'string'
+          ? driveUpload.data.drive_file_id.trim()
+          : '';
+      const drive_file_id = /^[a-zA-Z0-9_-]{10,120}$/.test(rawFileId)
+        ? rawFileId.slice(0, 128)
+        : undefined;
+      const rawUrl =
+        typeof driveUpload.data.image_url === 'string'
+          ? driveUpload.data.image_url.trim()
+          : '';
+      const image_url =
+        rawUrl && /^https:\/\/[^\s]+$/i.test(rawUrl)
+          ? rawUrl.slice(0, 400)
+          : drive_file_id
+            ? `https://drive.google.com/uc?export=view&id=${encodeURIComponent(drive_file_id)}`
+            : undefined;
+      if (drive_file_id || image_url) {
+        return { drive_file_id, image_url };
+      }
+    }
+    if (driveUpload.errorKind === 'permission' || driveUpload.errorKind === 'unsupported') {
+      break;
+    }
+    if (attempt === 0) {
+      await new Promise((resolve) => setTimeout(resolve, 800));
+    }
+  }
+  return null;
+}
+
+let pendingDriveUploadInFlight = false;
+
+/**
+ * Retries archiving any local OPD, Student Medical Report, or Bill files (images, PDFs, Word docs)
+ * that were saved locally (image_data_url) while Google Drive was temporarily unreachable.
+ */
+async function retryPendingAttachmentDriveUploads(maxUploads: number = 6): Promise<number> {
+  if (pendingDriveUploadInFlight) return 0;
+  if (!serverState.appsScriptUrl.trim() || isSheetsWriteBlocked()) return 0;
+  pendingDriveUploadInFlight = true;
+  let uploadedCount = 0;
+  let stateChanged = false;
+  try {
+    // 1. Pending OPD slip / report attachments
+    const nextOpd = [...(serverState.db.opdRecords || [])];
+    for (let idx = 0; idx < nextOpd.length && uploadedCount < maxUploads; idx++) {
+      const record = nextOpd[idx];
+      const imgs = getOpdImages(record);
+      const needsUpload = imgs.some((img) => img.image_data_url && !img.drive_file_id && !img.image_url);
+      if (!needsUpload) continue;
+      const safeStuSlug = (record.student_name || 'Student').replace(/[^a-zA-Z0-9]+/g, '_').slice(0, 24) || 'Student';
+      let recordUpdated = false;
+      const updatedImgs: OpdImageAttachment[] = [];
+      for (let i = 0; i < imgs.length; i++) {
+        const img = imgs[i];
+        if (img.image_data_url && !img.drive_file_id && !img.image_url && uploadedCount < maxUploads) {
+          const suffix = imgs.length > 1 ? `_${i + 1}` : '';
+          const uploaded = await uploadImageDataUrlToDrive({
+            action: 'uploadOpdImage',
+            idField: 'opd_id',
+            recordId: record.opd_id,
+            filenameBase: `${record.opd_id}_${safeStuSlug}${suffix}`,
+            imageDataUrl: img.image_data_url,
+            originalFileName: img.file_name || img.label,
+          });
+          if (uploaded) {
+            uploadedCount++;
+            recordUpdated = true;
+            updatedImgs.push({
+              ...img,
+              drive_file_id: uploaded.drive_file_id,
+              image_url: uploaded.image_url,
+            });
+            continue;
+          }
+        }
+        updatedImgs.push(img);
+      }
+      if (recordUpdated) {
+        const primary = updatedImgs[0];
+        nextOpd[idx] = {
+          ...record,
+          drive_file_id: primary?.drive_file_id,
+          image_url: primary?.image_url,
+          image_data_url: primary?.image_data_url,
+          images: updatedImgs,
+        };
+        stateChanged = true;
+      }
+    }
+    if (stateChanged) {
+      serverState.db.opdRecords = nextOpd;
+    }
+
+    // 2. Pending Student Medical Report attachments
+    let reportsChanged = false;
+    const nextReports = [...(serverState.db.medicalReports || [])];
+    for (let idx = 0; idx < nextReports.length && uploadedCount < maxUploads; idx++) {
+      const record = nextReports[idx];
+      const imgs = getMedicalReportImages(record);
+      const needsUpload = imgs.some((img) => img.image_data_url && !img.drive_file_id && !img.image_url);
+      if (!needsUpload) continue;
+      const safeStuSlug = (record.student_name || 'Student').replace(/[^a-zA-Z0-9]+/g, '_').slice(0, 24) || 'Student';
+      let recordUpdated = false;
+      const updatedImgs: OpdImageAttachment[] = [];
+      for (let i = 0; i < imgs.length; i++) {
+        const img = imgs[i];
+        if (img.image_data_url && !img.drive_file_id && !img.image_url && uploadedCount < maxUploads) {
+          const suffix = imgs.length > 1 ? `_p${i + 1}` : '';
+          const uploaded = await uploadImageDataUrlToDrive({
+            action: 'uploadMedicalReportImage',
+            idField: 'report_id',
+            recordId: record.report_id,
+            filenameBase: `${record.report_id}_${safeStuSlug}${suffix}`,
+            imageDataUrl: img.image_data_url,
+            originalFileName: img.file_name || img.label,
+          });
+          if (uploaded) {
+            uploadedCount++;
+            recordUpdated = true;
+            updatedImgs.push({
+              ...img,
+              drive_file_id: uploaded.drive_file_id,
+              image_url: uploaded.image_url,
+            });
+            continue;
+          }
+        }
+        updatedImgs.push(img);
+      }
+      if (recordUpdated) {
+        const primary = updatedImgs[0];
+        nextReports[idx] = {
+          ...record,
+          drive_file_id: primary?.drive_file_id,
+          image_url: primary?.image_url,
+          image_data_url: primary?.image_data_url,
+          images: updatedImgs,
+        };
+        reportsChanged = true;
+        stateChanged = true;
+      }
+    }
+    if (reportsChanged) {
+      serverState.db.medicalReports = nextReports;
+    }
+
+    // 3. Pending Bill receipt images
+    let billsChanged = false;
+    const nextBills = [...(serverState.db.bills || [])];
+    for (let idx = 0; idx < nextBills.length && uploadedCount < maxUploads; idx++) {
+      const bill = nextBills[idx];
+      if (!bill.image_data_url || bill.drive_file_id || bill.image_url) continue;
+      const safeVendorSlug = (bill.vendor_name || 'Bill').replace(/[^a-zA-Z0-9]+/g, '_').slice(0, 28) || 'Bill';
+      const uploaded = await uploadImageDataUrlToDrive({
+        action: 'uploadBillImage',
+        idField: 'bill_id',
+        recordId: bill.bill_id,
+        filenameBase: `${bill.bill_id}_${safeVendorSlug}`,
+        imageDataUrl: bill.image_data_url,
+      });
+      if (uploaded) {
+        uploadedCount++;
+        nextBills[idx] = {
+          ...bill,
+          drive_file_id: uploaded.drive_file_id,
+          image_url: uploaded.image_url,
+        };
+        billsChanged = true;
+        stateChanged = true;
+      }
+    }
+    if (billsChanged) {
+      serverState.db.bills = nextBills;
+    }
+
+    if (stateChanged) {
+      saveServerState(serverState, true);
+      broadcastStateUpdate('drive-backfill');
+    }
+  } finally {
+    pendingDriveUploadInFlight = false;
+  }
+  return uploadedCount;
+}
+
 async function pushMissingToAppsScript(remoteData: RemoteBackfillPayload): Promise<number> {
   const url = serverState.appsScriptUrl.trim();
   if (!url) return 0;
   if (isSheetsWriteBlocked()) return 0;
+
+  // First retry any OPD, Medical Report, or Bill photos that still only exist locally
+  await retryPendingAttachmentDriveUploads(6);
 
   const remoteVisitIds = new Set(
     (Array.isArray(remoteData.visits) ? remoteData.visits : [])
@@ -1481,13 +1842,20 @@ async function pushMissingToAppsScript(remoteData: RemoteBackfillPayload): Promi
     (c) => c.case_id && !remoteDocCaseIds.has(c.case_id)
   );
 
-  const remoteOpdIds = new Set(
-    (Array.isArray(remoteData.opdRecords) ? remoteData.opdRecords : [])
-      .map((o) => String(o?.opd_id || '').trim())
-      .filter(Boolean)
-  );
+  const remoteOpdById = new Map<string, Partial<OpdRecord>>();
+  for (const o of Array.isArray(remoteData.opdRecords) ? remoteData.opdRecords : []) {
+    const id = String(o?.opd_id || '').trim();
+    if (id) remoteOpdById.set(id, o);
+  }
   const missingOpdRecords = (serverState.db.opdRecords || [])
-    .filter((o) => o.opd_id && !remoteOpdIds.has(o.opd_id))
+    .filter((o) => {
+      if (!o.opd_id) return false;
+      const remote = remoteOpdById.get(o.opd_id);
+      if (!remote) return true;
+      const localDriveIds = getOpdImages(o).map((i) => i.drive_file_id).filter(Boolean).join('\n');
+      const remoteDriveIds = String(remote.drive_file_id || '').trim();
+      return Boolean(localDriveIds && localDriveIds !== remoteDriveIds);
+    })
     .map((o) => {
       const imgs = getOpdImages(o);
       const { image_data_url: _omit, images: _omitImages, ...rest } = o;
@@ -1534,13 +1902,20 @@ async function pushMissingToAppsScript(remoteData: RemoteBackfillPayload): Promi
     (m) => m.menstrual_id && !remoteMenstrualIds.has(m.menstrual_id)
   );
 
-  const remoteMedicalReportIds = new Set(
-    (Array.isArray(remoteData.medicalReports) ? remoteData.medicalReports : [])
-      .map((r) => String(r?.report_id || '').trim())
-      .filter(Boolean)
-  );
+  const remoteMedicalReportsById = new Map<string, Partial<MedicalReportRecord>>();
+  for (const r of Array.isArray(remoteData.medicalReports) ? remoteData.medicalReports : []) {
+    const id = String(r?.report_id || '').trim();
+    if (id) remoteMedicalReportsById.set(id, r);
+  }
   const missingMedicalReports = (serverState.db.medicalReports || [])
-    .filter((r) => r.report_id && !remoteMedicalReportIds.has(r.report_id))
+    .filter((r) => {
+      if (!r.report_id) return false;
+      const remote = remoteMedicalReportsById.get(r.report_id);
+      if (!remote) return true;
+      const localDriveIds = getMedicalReportImages(r).map((i) => i.drive_file_id).filter(Boolean).join('\n');
+      const remoteDriveIds = String(remote.drive_file_id || '').trim();
+      return Boolean(localDriveIds && localDriveIds !== remoteDriveIds);
+    })
     .map((r) => {
       const imgs = getMedicalReportImages(r);
       const { image_data_url: _omit, images: _omitImages, ...rest } = r;
@@ -1875,6 +2250,7 @@ async function pullFromAppsScript(
       // Prune deletion tombstones once Google Sheets no longer contains those IDs
       if (serverState.deletedRecords && Object.keys(serverState.deletedRecords).length > 0) {
         const remoteIdSets: Record<DeletableEntityType, Set<string>> = {
+          healthProfiles: new Set((remotePayload.healthProfiles || []).map((r) => String(r?.health_record_id || '').trim()).filter(Boolean)),
           medicines: new Set((remotePayload.medicines || []).map((r) => String(r?.medicine_id || '').trim()).filter(Boolean)),
           items: new Set((remotePayload.items || []).map((r) => String(r?.item_id || '').trim()).filter(Boolean)),
           bills: new Set((remotePayload.bills || []).map((r) => String(r?.bill_id || '').trim()).filter(Boolean)),
@@ -1972,7 +2348,7 @@ async function startServer() {
       : "script-src 'self' 'unsafe-inline' blob:";
     res.setHeader(
       'Content-Security-Policy',
-      `default-src 'self'; ${scriptSrc}; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; connect-src 'self' https://fonts.googleapis.com https://fonts.gstatic.com ws: wss: blob: data:; worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'`
+      `default-src 'self'; ${scriptSrc}; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; connect-src 'self' https://fonts.googleapis.com https://fonts.gstatic.com ws: wss: blob: data:; frame-src 'self' blob:; worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'`
     );
     if (req.secure || req.headers['x-forwarded-proto'] === 'https') {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
@@ -1984,7 +2360,7 @@ async function startServer() {
     next();
   });
 
-  app.use(express.json({ limit: '25mb' }));
+  app.use(express.json({ limit: '60mb' }));
 
   // Global API defense layer: rate limiting, CSRF Origin check, prototype pollution & control-char guard
   app.use('/api', (req, res, next) => {
@@ -2091,6 +2467,27 @@ async function startServer() {
       return res.status(403).json({
         status: 'error',
         message: 'Administrator privileges are required for this action.',
+      });
+    }
+    next();
+  };
+
+  const requireStoreOrAdmin = (
+    req: AuthedRequest,
+    res: express.Response,
+    next: express.NextFunction
+  ) => {
+    if (!req.authUser || (req.authUser.role !== 'store' && req.authUser.role !== 'admin')) {
+      const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+      recordSecurityEvent(
+        'rbac_blocked',
+        req.authUser?.username || 'anonymous',
+        `Role "${req.authUser?.role || 'anonymous'}" blocked from School Store endpoint ${req.method} ${req.path}`,
+        clientIp
+      );
+      return res.status(403).json({
+        status: 'error',
+        message: 'School Store or Administrator access is required.',
       });
     }
     next();
@@ -2210,6 +2607,11 @@ async function startServer() {
     res.json({ status: 'ok', ticket });
   });
 
+  // Extends active session lifetime when staff click "Stay Signed In" on the idle timeout warning
+  app.post('/api/auth/keepalive', requireAuth, (_req: AuthedRequest, res) => {
+    res.json({ status: 'ok', serverTime: new Date().toISOString() });
+  });
+
   // Admin-only live cryptographic & security posture overview
   app.get('/api/security/status', requireAuth, requireAdmin, (_req: AuthedRequest, res) => {
     const users = serverState.db.users || [];
@@ -2221,7 +2623,7 @@ async function startServer() {
       hashedUsersCount,
       totalUsersCount: users.length,
       appsScriptEncryption: false,
-      recentEvents: getRecentSecurityEvents().slice(0, 20),
+      recentEvents: getRecentSecurityEvents().slice(0, 50),
     });
   });
 
@@ -2333,19 +2735,69 @@ async function startServer() {
           rawVisit.medicine_status === 'not_recorded'
             ? rawVisit.medicine_status
             : 'none';
-        const rawMedName = String(rawVisit.medicine_name || '').trim().slice(0, 160);
+        const rawMedName = String(rawVisit.medicine_name || '').trim().slice(0, 400);
         if (medStatus === 'given' && !rawMedName) {
           return res.status(400).json({
             status: 'error',
             message: 'Please specify the medicine name when Medicine Given is selected.',
           });
         }
+
+        const sanitizedExtraMeds: VisitMedicineLine[] =
+          medStatus === 'given' && Array.isArray(rawVisit.extra_medicines)
+            ? rawVisit.extra_medicines
+                .map((em): VisitMedicineLine | null => {
+                  if (!em || typeof em !== 'object') return null;
+                  const name = String(em.medicine_name || '').trim().slice(0, 160);
+                  if (!name) return null;
+                  const dose = normalizeDosageString(String(em.dosage || '').trim().slice(0, 60));
+                  const unit = String(em.dosage_unit || '').trim().slice(0, 40);
+                  const rt = String(em.route || '').trim().slice(0, 60);
+                  const mId = em.medicine_id ? String(em.medicine_id).trim().slice(0, 64) : undefined;
+                  const mQtyRaw = mId ? parseFractionalQuantity(em.medicine_qty) ?? 0 : 0;
+                  const mQty = Math.min(10000, Math.max(0, mQtyRaw));
+                  return {
+                    medicine_name: name,
+                    dosage: dose,
+                    dosage_unit: unit,
+                    route: rt,
+                    ...(mId ? { medicine_id: mId } : {}),
+                    ...(mId && mQty > 0 ? { medicine_qty: mQty } : {}),
+                  };
+                })
+                .filter((x): x is VisitMedicineLine => x !== null)
+            : [];
+
+        const rawPrimaryDose =
+          medStatus === 'given'
+            ? normalizeDosageString(String(rawVisit.dosage || '').trim().slice(0, 160))
+            : '';
+        const rawPrimaryUnit =
+          medStatus === 'given' ? String(rawVisit.dosage_unit || '').trim().slice(0, 40) : '';
+        const rawPrimaryRoute =
+          medStatus === 'given' ? String(rawVisit.route || '').trim().slice(0, 120) : '';
+
+        const combinedVisitMed =
+          medStatus === 'given' && sanitizedExtraMeds.length > 0 && !rawMedName.includes(' + ')
+            ? combineMedicineLinesForStorage(
+                {
+                  medicine_name: rawMedName,
+                  dosage: rawPrimaryDose,
+                  dosage_unit: rawPrimaryUnit,
+                  route: rawPrimaryRoute,
+                },
+                sanitizedExtraMeds
+              )
+            : null;
+
         const medName =
           medStatus === 'none'
             ? 'None (No medicine given)'
             : medStatus === 'not_recorded'
               ? 'Not recorded'
-              : rawMedName;
+              : combinedVisitMed
+                ? combinedVisitMed.medicine_name.slice(0, 400)
+                : rawMedName;
 
         const matched = serverState.db.students.find((s) => s.student_id === studentId);
         const rawStuName = String(rawVisit.student_name || matched?.full_name || '').trim();
@@ -2359,6 +2811,32 @@ async function startServer() {
           shiftOverridden && (rawVisit.shift_period === 'school_hours' || rawVisit.shift_period === 'night')
             ? rawVisit.shift_period
             : classifyVisitShift(normalizedDt, serverState.db.settings);
+
+        const rawVisitAny = rawVisit as VisitRecord & {
+          mark_container_finished?: boolean;
+          save_pack_size?: { pack_size?: unknown; pack_unit?: unknown };
+        };
+        const rawDeductMode = String(rawVisit.medicine_deduct_mode || '').trim();
+        const medDeductMode: MedicineDeductMode | undefined =
+          rawDeductMode === 'open_container' ||
+          rawDeductMode === 'whole_container' ||
+          rawDeductMode === 'direct'
+            ? rawDeductMode
+            : undefined;
+        const markContainerFinished = Boolean(rawVisitAny.mark_container_finished);
+        const rawSavePack =
+          rawVisitAny.save_pack_size && typeof rawVisitAny.save_pack_size === 'object'
+            ? rawVisitAny.save_pack_size
+            : null;
+        const validatedSavePack: { pack_size: number; pack_unit: ContainerPackUnit } | null = (() => {
+          if (!rawSavePack) return null;
+          const ps = Number(rawSavePack.pack_size);
+          const pu = String(rawSavePack.pack_unit || '').trim().toLowerCase();
+          if (Number.isFinite(ps) && ps > 0 && ps <= 50000 && isValidPackUnit(pu)) {
+            return { pack_size: roundStockQty(ps), pack_unit: pu };
+          }
+          return null;
+        })();
 
         const rawMedQty =
           medStatus === 'given' && rawVisit.medicine_id
@@ -2393,12 +2871,30 @@ async function startServer() {
           medicine_name: medName,
           medicine_id: medStatus === 'given' && rawVisit.medicine_id ? String(rawVisit.medicine_id).trim() : undefined,
           medicine_qty: medStatus === 'given' && medQty > 0 ? medQty : undefined,
+          medicine_deduct_mode: medStatus === 'given' && rawVisit.medicine_id ? medDeductMode : undefined,
+          extra_medicines:
+            medStatus === 'given' && sanitizedExtraMeds.length > 0 ? sanitizedExtraMeds : undefined,
           item_id: rawVisit.item_id ? String(rawVisit.item_id).trim() : undefined,
           item_name: rawVisit.item_name ? String(rawVisit.item_name).trim().slice(0, 120) : undefined,
           item_qty: itemQty > 0 ? itemQty : undefined,
-          dosage: medStatus === 'given' ? normalizeDosageString(String(rawVisit.dosage || '').trim().slice(0, 60)) : '',
-          dosage_unit: medStatus === 'given' ? String(rawVisit.dosage_unit || '').trim().slice(0, 40) : '',
-          route: medStatus === 'given' ? String(rawVisit.route || '').trim().slice(0, 60) : '',
+          dosage:
+            medStatus === 'given'
+              ? combinedVisitMed
+                ? combinedVisitMed.dosage.slice(0, 160)
+                : rawPrimaryDose
+              : '',
+          dosage_unit:
+            medStatus === 'given'
+              ? combinedVisitMed
+                ? combinedVisitMed.dosage_unit
+                : rawPrimaryUnit
+              : '',
+          route:
+            medStatus === 'given'
+              ? combinedVisitMed
+                ? combinedVisitMed.route.slice(0, 120)
+                : rawPrimaryRoute
+              : '',
           administration_time:
             medStatus === 'given'
               ? normalizeTimeOnlyString(String(rawVisit.administration_time || '').trim().slice(0, 20))
@@ -2407,9 +2903,14 @@ async function startServer() {
           recorded_by: String(rawVisit.recorded_by || '').trim().slice(0, 100) || req.authUser!.displayName,
           created_at: rawVisit.created_at || new Date().toISOString(),
         };
+        // Strip transient request-only helper properties before persisting VisitRecord
+        delete (visit as unknown as Record<string, unknown>).mark_container_finished;
+        delete (visit as unknown as Record<string, unknown>).save_pack_size;
+
         const exists = serverState.db.visits.some((v) => v.visit_id === visit.visit_id);
         const generatedTxns: StockTransactionRecord[] = [];
         let updatedMedForSheet: MedicineInventoryRecord | null = null;
+        const updatedExtraMedsForSheet: MedicineInventoryRecord[] = [];
         let updatedItemForSheet: ItemInventoryRecord | null = null;
 
         if (!exists) {
@@ -2417,19 +2918,137 @@ async function startServer() {
           serverState.db.visits = [visit, ...serverState.db.visits];
 
           // Atomic stock deduction for dispensed medicine from Medicines Inventory
-          if (visit.medicine_id && medQty > 0) {
+          if (visit.medicine_id && (medQty > 0 || markContainerFinished || validatedSavePack)) {
             const meds = serverState.db.medicines || [];
             const medIdx = meds.findIndex((m) => m.medicine_id === visit.medicine_id);
             if (medIdx !== -1) {
               const prevMed = meds[medIdx];
-              const nextStock = Math.max(0, Number((prevMed.current_stock - medQty).toFixed(2)));
+              const medWithPack: MedicineInventoryRecord = validatedSavePack
+                ? {
+                    ...prevMed,
+                    pack_size: validatedSavePack.pack_size,
+                    pack_unit: validatedSavePack.pack_unit,
+                  }
+                : prevMed;
+
+              if (medDeductMode === 'open_container') {
+                const containerCfg = resolveContainerConfig(medWithPack);
+                if (
+                  containerCfg.configured &&
+                  containerCfg.packSize &&
+                  containerCfg.packSize > 0 &&
+                  (medQty > 0 || markContainerFinished)
+                ) {
+                  const dispenseRes = applyOpenContainerDispense({
+                    currentStock: medWithPack.current_stock,
+                    openRemaining: medWithPack.open_remaining ?? 0,
+                    packSize: containerCfg.packSize,
+                    dispenseAmount: medQty,
+                    markFinished: markContainerFinished,
+                  });
+                  const updatedMed: MedicineInventoryRecord = {
+                    ...medWithPack,
+                    pack_size: containerCfg.packSize,
+                    pack_unit: containerCfg.packUnit,
+                    current_stock: dispenseRes.nextStock,
+                    open_remaining: dispenseRes.nextOpenRemaining,
+                    updated_at: nowIso,
+                  };
+                  serverState.db.medicines = meds.map((m, idx) => (idx === medIdx ? updatedMed : m));
+                  updatedMedForSheet = updatedMed;
+
+                  if (dispenseRes.containersDeducted > 0) {
+                    const cWord = getContainerWord(prevMed.unit, dispenseRes.containersDeducted > 1);
+                    const pUnitLabel = formatPackUnitLabel(containerCfg.packUnit, medQty);
+                    const txnId = generatePermanentId('TXN', [
+                      ...(serverState.db.stockTransactions || []).map((t) => t.txn_id),
+                      ...generatedTxns.map((t) => t.txn_id),
+                    ]);
+                    generatedTxns.push({
+                      txn_id: txnId,
+                      target_type: 'medicine',
+                      target_id: prevMed.medicine_id,
+                      target_name: prevMed.name,
+                      change_qty: -dispenseRes.containersDeducted,
+                      balance_after: dispenseRes.nextStock,
+                      reason: 'visit',
+                      reference_id: visit.visit_id,
+                      notes: markContainerFinished
+                        ? `Marked ${cWord} finished during visit for ${stuName || visit.student_id}${medQty > 0 ? ` (${medQty} ${pUnitLabel})` : ''}`
+                        : `Open ${cWord} finished (${medQty} ${pUnitLabel} dispensed to ${stuName || visit.student_id})`,
+                      recorded_by: visit.recorded_by || req.authUser!.displayName,
+                      created_at: nowIso,
+                    });
+                  }
+                } else if (validatedSavePack) {
+                  const updatedMed: MedicineInventoryRecord = {
+                    ...medWithPack,
+                    updated_at: nowIso,
+                  };
+                  serverState.db.medicines = meds.map((m, idx) => (idx === medIdx ? updatedMed : m));
+                  updatedMedForSheet = updatedMed;
+                }
+              } else if (medQty > 0) {
+                const nextStock = Math.max(0, Number((medWithPack.current_stock - medQty).toFixed(3)));
+                const updatedMed: MedicineInventoryRecord = {
+                  ...medWithPack,
+                  current_stock: nextStock,
+                  ...(nextStock <= 0 && medWithPack.open_remaining ? { open_remaining: 0 } : {}),
+                  updated_at: nowIso,
+                };
+                serverState.db.medicines = meds.map((m, idx) => (idx === medIdx ? updatedMed : m));
+                updatedMedForSheet = updatedMed;
+                const txnId = generatePermanentId('TXN', [
+                  ...(serverState.db.stockTransactions || []).map((t) => t.txn_id),
+                  ...generatedTxns.map((t) => t.txn_id),
+                ]);
+                generatedTxns.push({
+                  txn_id: txnId,
+                  target_type: 'medicine',
+                  target_id: prevMed.medicine_id,
+                  target_name: prevMed.name,
+                  change_qty: -medQty,
+                  balance_after: nextStock,
+                  reason: 'visit',
+                  reference_id: visit.visit_id,
+                  notes:
+                    medDeductMode === 'whole_container'
+                      ? `Whole ${getContainerWord(prevMed.unit, medQty > 1)} issued to ${stuName || visit.student_id}`
+                      : `Dispensed to ${stuName || visit.student_id}`,
+                  recorded_by: visit.recorded_by || req.authUser!.displayName,
+                  created_at: nowIso,
+                });
+              } else if (validatedSavePack) {
+                const updatedMed: MedicineInventoryRecord = {
+                  ...medWithPack,
+                  updated_at: nowIso,
+                };
+                serverState.db.medicines = meds.map((m, idx) => (idx === medIdx ? updatedMed : m));
+                updatedMedForSheet = updatedMed;
+              }
+            }
+          }
+
+          // Atomic stock deduction for any additional medicines (extra_medicines) in this visit
+          if (sanitizedExtraMeds.length > 0) {
+            for (const extraMed of sanitizedExtraMeds) {
+              if (!extraMed.medicine_id || !extraMed.medicine_qty || extraMed.medicine_qty <= 0) {
+                continue;
+              }
+              const meds = serverState.db.medicines || [];
+              const medIdx = meds.findIndex((m) => m.medicine_id === extraMed.medicine_id);
+              if (medIdx === -1) continue;
+              const prevMed = meds[medIdx];
+              const deductQty = Math.min(10000, Math.max(0, extraMed.medicine_qty));
+              const nextStock = Math.max(0, Number((prevMed.current_stock - deductQty).toFixed(3)));
               const updatedMed: MedicineInventoryRecord = {
                 ...prevMed,
                 current_stock: nextStock,
+                ...(nextStock <= 0 && prevMed.open_remaining ? { open_remaining: 0 } : {}),
                 updated_at: nowIso,
               };
               serverState.db.medicines = meds.map((m, idx) => (idx === medIdx ? updatedMed : m));
-              updatedMedForSheet = updatedMed;
+              updatedExtraMedsForSheet.push(updatedMed);
               const txnId = generatePermanentId('TXN', [
                 ...(serverState.db.stockTransactions || []).map((t) => t.txn_id),
                 ...generatedTxns.map((t) => t.txn_id),
@@ -2439,7 +3058,7 @@ async function startServer() {
                 target_type: 'medicine',
                 target_id: prevMed.medicine_id,
                 target_name: prevMed.name,
-                change_qty: -medQty,
+                change_qty: -deductQty,
                 balance_after: nextStock,
                 reason: 'visit',
                 reference_id: visit.visit_id,
@@ -2456,7 +3075,7 @@ async function startServer() {
             const itemIdx = items.findIndex((it) => it.item_id === visit.item_id);
             if (itemIdx !== -1) {
               const prevItem = items[itemIdx];
-              const nextStock = Math.max(0, Number((prevItem.current_stock - itemQty).toFixed(2)));
+              const nextStock = Math.max(0, Number((prevItem.current_stock - itemQty).toFixed(3)));
               const updatedItem: ItemInventoryRecord = {
                 ...prevItem,
                 current_stock: nextStock,
@@ -2526,6 +3145,12 @@ async function startServer() {
           enqueueSheetWrite(
             { action: 'upsertMedicine', medicine: updatedMedForSheet },
             `medicine:${updatedMedForSheet.medicine_id}`
+          );
+        }
+        for (const extraUpdatedMed of updatedExtraMedsForSheet) {
+          enqueueSheetWrite(
+            { action: 'upsertMedicine', medicine: extraUpdatedMed },
+            `medicine:${extraUpdatedMed.medicine_id}`
           );
         }
         if (updatedItemForSheet) {
@@ -2781,16 +3406,21 @@ async function startServer() {
         const rawMedStatus = String(tpl.medicine_status ?? 'none').trim();
         const medicineStatus: 'given' | 'none' | 'not_recorded' =
           rawMedStatus === 'given' || rawMedStatus === 'not_recorded' ? rawMedStatus : 'none';
-        const medicineNameInput = String(tpl.medicine_name ?? '').trim().slice(0, 160);
+        const medicineNameInput = String(tpl.medicine_name ?? '').trim().slice(0, 400);
         const medicineId =
           medicineStatus === 'given' && tpl.medicine_id
             ? String(tpl.medicine_id).trim().slice(0, 64)
             : undefined;
         const itemId = tpl.item_id ? String(tpl.item_id).trim().slice(0, 64) : undefined;
         const itemNameInput = tpl.item_name ? String(tpl.item_name).trim().slice(0, 160) : undefined;
-        const dosage = medicineStatus === 'given' ? normalizeDosageString(String(tpl.dosage ?? '').trim().slice(0, 60)) : '';
-        const dosageUnit = medicineStatus === 'given' ? String(tpl.dosage_unit ?? '').trim().slice(0, 40) : '';
-        const route = medicineStatus === 'given' ? String(tpl.route ?? '').trim().slice(0, 60) : '';
+        const dosageInput =
+          medicineStatus === 'given'
+            ? normalizeDosageString(String(tpl.dosage ?? '').trim().slice(0, 160))
+            : '';
+        const dosageUnitInput =
+          medicineStatus === 'given' ? String(tpl.dosage_unit ?? '').trim().slice(0, 40) : '';
+        const routeInput =
+          medicineStatus === 'given' ? String(tpl.route ?? '').trim().slice(0, 120) : '';
         const adminTime =
           medicineStatus === 'given'
             ? normalizeTimeOnlyString(String(tpl.administration_time ?? '').trim().slice(0, 20))
@@ -2800,6 +3430,78 @@ async function startServer() {
           String(tpl.recorded_by ?? '').trim().slice(0, 100) ||
           req.authUser?.displayName ||
           'School Nurse';
+
+        const sanitizedBulkExtraMeds: VisitMedicineLine[] =
+          medicineStatus === 'given' && Array.isArray(tpl.extra_medicines)
+            ? tpl.extra_medicines
+                .map((em: unknown): VisitMedicineLine | null => {
+                  if (!em || typeof em !== 'object') return null;
+                  const rec = em as Record<string, unknown>;
+                  const name = String(rec.medicine_name || '').trim().slice(0, 160);
+                  if (!name) return null;
+                  const dose = normalizeDosageString(String(rec.dosage || '').trim().slice(0, 60));
+                  const unit = String(rec.dosage_unit || '').trim().slice(0, 40);
+                  const rt = String(rec.route || '').trim().slice(0, 60);
+                  const mId = rec.medicine_id
+                    ? String(rec.medicine_id).trim().slice(0, 64)
+                    : undefined;
+                  const mQtyRaw = mId
+                    ? parseFractionalQuantity(rec.medicine_qty as string | number | undefined) ?? 0
+                    : 0;
+                  const mQty = Math.min(1000, Math.max(0, mQtyRaw));
+                  return {
+                    medicine_name: name,
+                    dosage: dose,
+                    dosage_unit: unit,
+                    route: rt,
+                    ...(mId ? { medicine_id: mId } : {}),
+                    ...(mId && mQty > 0 ? { medicine_qty: mQty, medicine_deduct_mode: 'direct' } : {}),
+                  };
+                })
+                .filter((x): x is VisitMedicineLine => x !== null)
+            : [];
+
+        const combinedBulkMed =
+          medicineStatus === 'given' &&
+          sanitizedBulkExtraMeds.length > 0 &&
+          !medicineNameInput.includes(' + ')
+            ? combineMedicineLinesForStorage(
+                {
+                  medicine_name: medicineNameInput,
+                  dosage: dosageInput,
+                  dosage_unit: dosageUnitInput,
+                  route: routeInput,
+                },
+                sanitizedBulkExtraMeds
+              )
+            : null;
+
+        const storedMedicineName =
+          medicineStatus === 'none'
+            ? 'None (No medicine given)'
+            : medicineStatus === 'not_recorded'
+              ? 'Not recorded'
+              : combinedBulkMed
+                ? combinedBulkMed.medicine_name.slice(0, 400)
+                : medicineNameInput;
+        const dosage =
+          medicineStatus === 'given'
+            ? combinedBulkMed
+              ? combinedBulkMed.dosage.slice(0, 160)
+              : dosageInput
+            : '';
+        const dosageUnit =
+          medicineStatus === 'given'
+            ? combinedBulkMed
+              ? combinedBulkMed.dosage_unit
+              : dosageUnitInput
+            : '';
+        const route =
+          medicineStatus === 'given'
+            ? combinedBulkMed
+              ? combinedBulkMed.route.slice(0, 120)
+              : routeInput
+            : '';
 
         if (!reason) {
           return res.status(400).json({
@@ -2820,6 +3522,12 @@ async function startServer() {
           });
         }
 
+        // Optional Bulk Doctor Visit config
+        const rawDocVisit =
+          body.doctor_visit && typeof body.doctor_visit === 'object'
+            ? (body.doctor_visit as Record<string, unknown>)
+            : null;
+
         const studentMap = new Map(serverState.db.students.map((s) => [s.student_id, s]));
         const matchedStudents = uniqueStudentIds
           .map((id) => studentMap.get(id))
@@ -2838,6 +3546,28 @@ async function startServer() {
           shiftOverridden && (tpl.shift_period === 'school_hours' || tpl.shift_period === 'night')
             ? tpl.shift_period
             : classifyVisitShift(normalizedDt, serverState.db.settings);
+
+        const rawBulkDeductMode = String(tpl.medicine_deduct_mode ?? '').trim();
+        const bulkDeductMode: MedicineDeductMode | undefined =
+          rawBulkDeductMode === 'open_container' ||
+          rawBulkDeductMode === 'whole_container' ||
+          rawBulkDeductMode === 'direct'
+            ? rawBulkDeductMode
+            : undefined;
+        const bulkMarkFinished = Boolean(tpl.mark_container_finished);
+        const rawBulkSavePack =
+          tpl.save_pack_size && typeof tpl.save_pack_size === 'object'
+            ? (tpl.save_pack_size as { pack_size?: unknown; pack_unit?: unknown })
+            : null;
+        const validatedBulkSavePack: { pack_size: number; pack_unit: ContainerPackUnit } | null = (() => {
+          if (!rawBulkSavePack) return null;
+          const ps = Number(rawBulkSavePack.pack_size);
+          const pu = String(rawBulkSavePack.pack_unit || '').trim().toLowerCase();
+          if (Number.isFinite(ps) && ps > 0 && ps <= 50000 && isValidPackUnit(pu)) {
+            return { pack_size: roundStockQty(ps), pack_unit: pu };
+          }
+          return null;
+        })();
 
         const rawMedQty =
           medicineStatus === 'given' && medicineId
@@ -2859,79 +3589,318 @@ async function startServer() {
           itemNameInput ||
           (itemId ? (serverState.db.items || []).find((it) => it.item_id === itemId)?.name : undefined);
 
-        const createdVisits: VisitRecord[] = [];
-        for (const student of matchedStudents) {
-          const visitId = generatePermanentId('VIS', existingVisitIds);
-          existingVisitIds.push(visitId);
+        // Handle Bulk Doctor Visit Session & Cases creation if requested
+        let createdOrMatchedDoctorSession: DoctorVisitSession | null = null;
+        let isNewDoctorSession = false;
+        const createdDoctorCases: DoctorVisitCase[] = [];
 
-          const stuSec = normalizeSectionName(student.section || '');
-          const rawR = String(student.roll_number || '').trim();
-          const stuR = /^\d+$/.test(rawR) ? rawR.padStart(2, '0') : rawR;
+        if (rawDocVisit) {
+          const existingDocList = serverState.db.doctorVisits || [];
+          const reqDocId = String(rawDocVisit.doctor_visit_id || '').trim();
+          const matchedDocSession = reqDocId
+            ? existingDocList.find((d) => d.doctor_visit_id === reqDocId) || null
+            : null;
 
-          createdVisits.push({
-            visit_id: visitId,
-            student_id: student.student_id,
-            student_name: student.full_name,
-            section: stuSec,
-            class: stuSec,
-            roll_number: stuR,
-            roll_no: stuR,
-            visit_datetime: normalizedDt,
-            shift_period: shiftPeriod,
-            shift_overridden: shiftOverridden,
-            reason,
-            observations,
-            action_taken: actionTaken,
-            medicine_status: medicineStatus,
-            medicine_name:
-              medicineStatus === 'none'
-                ? 'None (No medicine given)'
-                : medicineStatus === 'not_recorded'
-                  ? 'Not recorded'
-                  : medicineNameInput,
-            medicine_id: medicineId,
-            medicine_qty: medQtyPerStudent > 0 ? medQtyPerStudent : undefined,
-            item_id: itemId,
-            item_name: resolvedItemName,
-            item_qty: itemQtyPerStudent > 0 ? itemQtyPerStudent : undefined,
-            dosage,
-            dosage_unit: dosageUnit,
-            route,
-            administration_time: adminTime,
-            notes,
-            recorded_by: recordedBy,
-            created_at: nowIso,
-          });
+          if (matchedDocSession) {
+            createdOrMatchedDoctorSession = matchedDocSession;
+          } else {
+            const docName = String(rawDocVisit.doctor_name || '').trim().slice(0, 120);
+            if (!docName) {
+              return res.status(400).json({
+                status: 'error',
+                message: 'Doctor name is required for bulk doctor visits.',
+              });
+            }
+            const docId = generatePermanentId(
+              'DOC',
+              existingDocList.map((d) => d.doctor_visit_id)
+            );
+            const rawDocDate = String(rawDocVisit.visit_date || '').trim();
+            const docVisitDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDocDate)
+              ? rawDocDate
+              : extractDatePart(normalizedDt) || nowIso.slice(0, 10);
+            const newDocSession: DoctorVisitSession = {
+              doctor_visit_id: docId,
+              visit_date: docVisitDate,
+              session_time: String(rawDocVisit.session_time || '').trim().slice(0, 60) || undefined,
+              doctor_name: docName,
+              specialization:
+                String(rawDocVisit.specialization || '').trim().slice(0, 100) || undefined,
+              campus_notes: notes || undefined,
+              recorded_by: recordedBy,
+              created_at: nowIso,
+            };
+            serverState.db.doctorVisits = [newDocSession, ...existingDocList];
+            createdOrMatchedDoctorSession = newDocSession;
+            isNewDoctorSession = true;
+          }
+
+          const existingCaseList = serverState.db.doctorVisitCases || [];
+          const existingCaseIds = existingCaseList.map((c) => c.case_id);
+          const followUpNeeded = Boolean(rawDocVisit.follow_up_needed);
+          const medAdviceSuffix =
+            medicineStatus === 'given'
+              ? ` · Medicine: ${
+                  combinedBulkMed
+                    ? combinedBulkMed.medicine_name
+                    : formatSingleMedicineLine({
+                        medicine_name: medicineNameInput,
+                        dosage: dosageInput,
+                        dosage_unit: dosageUnitInput,
+                        route: routeInput,
+                      })
+                }`
+              : '';
+          const adviceText = `${actionTaken}${medAdviceSuffix}`.slice(0, 500);
+
+          for (const student of matchedStudents) {
+            const caseId = generatePermanentId('DC', existingCaseIds);
+            existingCaseIds.push(caseId);
+            const stuSec = normalizeSectionName(student.section || '');
+            const rawR = String(student.roll_number || '').trim();
+            const stuR = /^\d+$/.test(rawR) ? rawR.padStart(2, '0') : rawR;
+            createdDoctorCases.push({
+              case_id: caseId,
+              doctor_visit_id: createdOrMatchedDoctorSession.doctor_visit_id,
+              student_id: student.student_id,
+              student_name: student.full_name,
+              section: stuSec,
+              roll_number: stuR,
+              complaint: reason,
+              findings: observations || undefined,
+              prescription_or_advice: adviceText,
+              follow_up_needed: followUpNeeded,
+              notes: notes || undefined,
+              recorded_by: recordedBy,
+              created_at: nowIso,
+            });
+          }
+
+          serverState.db.doctorVisitCases = [...createdDoctorCases, ...existingCaseList];
         }
 
-        // Prepend created visits (preserving student order cleanly)
-        serverState.db.visits = [...createdVisits, ...serverState.db.visits];
+        const shouldCreateInfirmaryVisits =
+          !rawDocVisit ||
+          rawDocVisit.also_log_infirmary_visit !== false ||
+          medicineStatus === 'given' ||
+          Boolean(itemId);
 
+        const createdVisits: VisitRecord[] = [];
+        if (shouldCreateInfirmaryVisits) {
+          for (const student of matchedStudents) {
+            const visitId = generatePermanentId('VIS', existingVisitIds);
+            existingVisitIds.push(visitId);
+
+            const stuSec = normalizeSectionName(student.section || '');
+            const rawR = String(student.roll_number || '').trim();
+            const stuR = /^\d+$/.test(rawR) ? rawR.padStart(2, '0') : rawR;
+
+            createdVisits.push({
+              visit_id: visitId,
+              student_id: student.student_id,
+              student_name: student.full_name,
+              section: stuSec,
+              class: stuSec,
+              roll_number: stuR,
+              roll_no: stuR,
+              visit_datetime: normalizedDt,
+              shift_period: shiftPeriod,
+              shift_overridden: shiftOverridden,
+              reason:
+                createdOrMatchedDoctorSession && !reason.toLowerCase().includes('doctor')
+                  ? `${reason} (Doctor Visit: ${createdOrMatchedDoctorSession.doctor_name})`
+                  : reason,
+              observations,
+              action_taken: actionTaken,
+              medicine_status: medicineStatus,
+              medicine_name: storedMedicineName,
+              medicine_id: medicineId,
+              medicine_qty: medQtyPerStudent > 0 ? medQtyPerStudent : undefined,
+              medicine_deduct_mode: medicineId ? bulkDeductMode : undefined,
+              extra_medicines:
+                medicineStatus === 'given' && sanitizedBulkExtraMeds.length > 0
+                  ? sanitizedBulkExtraMeds
+                  : undefined,
+              item_id: itemId,
+              item_name: resolvedItemName,
+              item_qty: itemQtyPerStudent > 0 ? itemQtyPerStudent : undefined,
+              dosage,
+              dosage_unit: dosageUnit,
+              route,
+              administration_time: adminTime,
+              notes,
+              recorded_by: recordedBy,
+              created_at: nowIso,
+            });
+          }
+
+          // Prepend created visits (preserving student order cleanly)
+          serverState.db.visits = [...createdVisits, ...serverState.db.visits];
+        }
+
+        const batchCount = matchedStudents.length;
         const generatedTxns: StockTransactionRecord[] = [];
         let updatedMedForSheet: MedicineInventoryRecord | null = null;
+        const updatedExtraMedsForSheet: MedicineInventoryRecord[] = [];
         let updatedItemForSheet: ItemInventoryRecord | null = null;
         let totalMedDeducted = 0;
         let totalItemDeducted = 0;
-        const firstVisitId = createdVisits[0]?.visit_id || '';
-        const lastVisitId = createdVisits[createdVisits.length - 1]?.visit_id || '';
+        let openContainerSummary:
+          | {
+              dispensedAmount: number;
+              packSize: number;
+              packUnit: ContainerPackUnit;
+              openRemaining: number;
+              containersDeducted: number;
+            }
+          | undefined;
+        const firstVisitId =
+          createdVisits[0]?.visit_id || createdDoctorCases[0]?.case_id || '';
+        const lastVisitId =
+          createdVisits[createdVisits.length - 1]?.visit_id ||
+          createdDoctorCases[createdDoctorCases.length - 1]?.case_id ||
+          '';
         const bulkRef =
-          createdVisits.length === 1 ? firstVisitId : `${firstVisitId}..${lastVisitId}`;
+          batchCount === 1 ? firstVisitId : `${firstVisitId}..${lastVisitId}`;
 
-        // Single atomic medicine stock deduction for the entire batch
-        if (medicineId && medQtyPerStudent > 0) {
+        // Single atomic medicine stock deduction for the entire batch (primary medicine)
+        if (medicineId && (medQtyPerStudent > 0 || bulkMarkFinished || validatedBulkSavePack)) {
           const meds = serverState.db.medicines || [];
           const medIdx = meds.findIndex((m) => m.medicine_id === medicineId);
           if (medIdx !== -1) {
             const prevMed = meds[medIdx];
-            totalMedDeducted = Number((medQtyPerStudent * createdVisits.length).toFixed(2));
-            const nextStock = Math.max(0, Number((prevMed.current_stock - totalMedDeducted).toFixed(2)));
+            const medWithPack: MedicineInventoryRecord = validatedBulkSavePack
+              ? {
+                  ...prevMed,
+                  pack_size: validatedBulkSavePack.pack_size,
+                  pack_unit: validatedBulkSavePack.pack_unit,
+                }
+              : prevMed;
+
+            if (bulkDeductMode === 'open_container') {
+              const containerCfg = resolveContainerConfig(medWithPack);
+              if (
+                containerCfg.configured &&
+                containerCfg.packSize &&
+                containerCfg.packSize > 0 &&
+                (medQtyPerStudent > 0 || bulkMarkFinished)
+              ) {
+                const totalDispense = roundStockQty(medQtyPerStudent * batchCount);
+                const dispenseRes = applyOpenContainerDispense({
+                  currentStock: medWithPack.current_stock,
+                  openRemaining: medWithPack.open_remaining ?? 0,
+                  packSize: containerCfg.packSize,
+                  dispenseAmount: totalDispense,
+                  markFinished: bulkMarkFinished,
+                });
+                totalMedDeducted = dispenseRes.containersDeducted;
+                openContainerSummary = {
+                  dispensedAmount: totalDispense,
+                  packSize: containerCfg.packSize,
+                  packUnit: containerCfg.packUnit,
+                  openRemaining: dispenseRes.nextOpenRemaining,
+                  containersDeducted: dispenseRes.containersDeducted,
+                };
+                const updatedMed: MedicineInventoryRecord = {
+                  ...medWithPack,
+                  pack_size: containerCfg.packSize,
+                  pack_unit: containerCfg.packUnit,
+                  current_stock: dispenseRes.nextStock,
+                  open_remaining: dispenseRes.nextOpenRemaining,
+                  updated_at: nowIso,
+                };
+                serverState.db.medicines = meds.map((m, idx) => (idx === medIdx ? updatedMed : m));
+                updatedMedForSheet = updatedMed;
+
+                if (dispenseRes.containersDeducted > 0) {
+                  const cWord = getContainerWord(prevMed.unit, dispenseRes.containersDeducted > 1);
+                  const pUnitLabel = formatPackUnitLabel(containerCfg.packUnit, totalDispense);
+                  const txnId = generatePermanentId('TXN', [
+                    ...(serverState.db.stockTransactions || []).map((t) => t.txn_id),
+                    ...generatedTxns.map((t) => t.txn_id),
+                  ]);
+                  generatedTxns.push({
+                    txn_id: txnId,
+                    target_type: 'medicine',
+                    target_id: prevMed.medicine_id,
+                    target_name: prevMed.name,
+                    change_qty: -dispenseRes.containersDeducted,
+                    balance_after: dispenseRes.nextStock,
+                    reason: 'visit',
+                    reference_id: bulkRef,
+                    notes: `Bulk visit (${batchCount} ${batchCount === 1 ? 'student' : 'students'} · ${totalDispense} ${pUnitLabel} total, ${cWord} finished): ${reason}`,
+                    recorded_by: recordedBy,
+                    created_at: nowIso,
+                  });
+                }
+              } else if (validatedBulkSavePack) {
+                const updatedMed: MedicineInventoryRecord = {
+                  ...medWithPack,
+                  updated_at: nowIso,
+                };
+                serverState.db.medicines = meds.map((m, idx) => (idx === medIdx ? updatedMed : m));
+                updatedMedForSheet = updatedMed;
+              }
+            } else if (medQtyPerStudent > 0) {
+              totalMedDeducted = Number((medQtyPerStudent * batchCount).toFixed(3));
+              const nextStock = Math.max(0, Number((medWithPack.current_stock - totalMedDeducted).toFixed(3)));
+              const updatedMed: MedicineInventoryRecord = {
+                ...medWithPack,
+                current_stock: nextStock,
+                ...(nextStock <= 0 && medWithPack.open_remaining ? { open_remaining: 0 } : {}),
+                updated_at: nowIso,
+              };
+              serverState.db.medicines = meds.map((m, idx) => (idx === medIdx ? updatedMed : m));
+              updatedMedForSheet = updatedMed;
+              const txnId = generatePermanentId('TXN', [
+                ...(serverState.db.stockTransactions || []).map((t) => t.txn_id),
+                ...generatedTxns.map((t) => t.txn_id),
+              ]);
+              generatedTxns.push({
+                txn_id: txnId,
+                target_type: 'medicine',
+                target_id: prevMed.medicine_id,
+                target_name: prevMed.name,
+                change_qty: -totalMedDeducted,
+                balance_after: nextStock,
+                reason: 'visit',
+                reference_id: bulkRef,
+                notes: `Bulk visit (${batchCount} ${batchCount === 1 ? 'student' : 'students'} · ${medQtyPerStudent}/student): ${reason}`,
+                recorded_by: recordedBy,
+                created_at: nowIso,
+              });
+            } else if (validatedBulkSavePack) {
+              const updatedMed: MedicineInventoryRecord = {
+                ...medWithPack,
+                updated_at: nowIso,
+              };
+              serverState.db.medicines = meds.map((m, idx) => (idx === medIdx ? updatedMed : m));
+              updatedMedForSheet = updatedMed;
+            }
+          }
+        }
+
+        // Atomic stock deduction for any extra medicines in bulk visit
+        if (sanitizedBulkExtraMeds.length > 0) {
+          for (const extraMed of sanitizedBulkExtraMeds) {
+            if (!extraMed.medicine_id || !extraMed.medicine_qty || extraMed.medicine_qty <= 0) {
+              continue;
+            }
+            const meds = serverState.db.medicines || [];
+            const medIdx = meds.findIndex((m) => m.medicine_id === extraMed.medicine_id);
+            if (medIdx === -1) continue;
+            const prevMed = meds[medIdx];
+            const extraDeductTotal = Number((extraMed.medicine_qty * batchCount).toFixed(3));
+            const nextStock = Math.max(0, Number((prevMed.current_stock - extraDeductTotal).toFixed(3)));
             const updatedMed: MedicineInventoryRecord = {
               ...prevMed,
               current_stock: nextStock,
+              ...(nextStock <= 0 && prevMed.open_remaining ? { open_remaining: 0 } : {}),
               updated_at: nowIso,
             };
             serverState.db.medicines = meds.map((m, idx) => (idx === medIdx ? updatedMed : m));
-            updatedMedForSheet = updatedMed;
+            updatedExtraMedsForSheet.push(updatedMed);
+            totalMedDeducted = Number((totalMedDeducted + extraDeductTotal).toFixed(3));
             const txnId = generatePermanentId('TXN', [
               ...(serverState.db.stockTransactions || []).map((t) => t.txn_id),
               ...generatedTxns.map((t) => t.txn_id),
@@ -2941,11 +3910,11 @@ async function startServer() {
               target_type: 'medicine',
               target_id: prevMed.medicine_id,
               target_name: prevMed.name,
-              change_qty: -totalMedDeducted,
+              change_qty: -extraDeductTotal,
               balance_after: nextStock,
               reason: 'visit',
               reference_id: bulkRef,
-              notes: `Bulk visit (${createdVisits.length} ${createdVisits.length === 1 ? 'student' : 'students'} · ${medQtyPerStudent}/student): ${reason}`,
+              notes: `Bulk visit (${batchCount} ${batchCount === 1 ? 'student' : 'students'} · ${extraMed.medicine_qty}/student): ${reason}`,
               recorded_by: recordedBy,
               created_at: nowIso,
             });
@@ -2958,8 +3927,8 @@ async function startServer() {
           const itemIdx = items.findIndex((it) => it.item_id === itemId);
           if (itemIdx !== -1) {
             const prevItem = items[itemIdx];
-            totalItemDeducted = Number((itemQtyPerStudent * createdVisits.length).toFixed(2));
-            const nextStock = Math.max(0, Number((prevItem.current_stock - totalItemDeducted).toFixed(2)));
+            totalItemDeducted = Number((itemQtyPerStudent * batchCount).toFixed(3));
+            const nextStock = Math.max(0, Number((prevItem.current_stock - totalItemDeducted).toFixed(3)));
             const updatedItem: ItemInventoryRecord = {
               ...prevItem,
               current_stock: nextStock,
@@ -2980,7 +3949,7 @@ async function startServer() {
               balance_after: nextStock,
               reason: 'visit',
               reference_id: bulkRef,
-              notes: `Bulk visit (${createdVisits.length} ${createdVisits.length === 1 ? 'student' : 'students'} · ${itemQtyPerStudent}/student): ${reason}`,
+              notes: `Bulk visit (${batchCount} ${batchCount === 1 ? 'student' : 'students'} · ${itemQtyPerStudent}/student): ${reason}`,
               recorded_by: recordedBy,
               created_at: nowIso,
             });
@@ -3007,6 +3976,25 @@ async function startServer() {
         };
 
         const sheetBatch: Array<{ payload: Record<string, unknown>; entityKey?: string }> = [];
+        if (isNewDoctorSession && createdOrMatchedDoctorSession) {
+          sheetBatch.push({
+            payload: {
+              action: 'upsertDoctorVisit',
+              doctorVisit: createdOrMatchedDoctorSession,
+            },
+            entityKey: `doctorVisit:${createdOrMatchedDoctorSession.doctor_visit_id}`,
+          });
+        }
+        for (const docCase of createdDoctorCases) {
+          sheetBatch.push({
+            payload: {
+              action: 'upsertDoctorVisitCase',
+              doctorVisitCase: docCase,
+            },
+            entityKey: `doctorVisitCase:${docCase.case_id}`,
+          });
+        }
+
         const formattedBulkVisits = createdVisits.map((visit) => ({
           ...visit,
           dosage: protectSheetText(visit.dosage),
@@ -3042,6 +4030,12 @@ async function startServer() {
             entityKey: `medicine:${updatedMedForSheet.medicine_id}`,
           });
         }
+        for (const extraUpdatedMed of updatedExtraMedsForSheet) {
+          sheetBatch.push({
+            payload: { action: 'upsertMedicine', medicine: extraUpdatedMed },
+            entityKey: `medicine:${extraUpdatedMed.medicine_id}`,
+          });
+        }
         if (updatedItemForSheet) {
           sheetBatch.push({
             payload: { action: 'upsertItem', item: updatedItemForSheet },
@@ -3058,10 +4052,18 @@ async function startServer() {
 
         return res.json({
           status: 'ok',
-          count: createdVisits.length,
+          count: batchCount,
           visits: createdVisits,
+          ...(createdOrMatchedDoctorSession
+            ? {
+                doctorVisit: createdOrMatchedDoctorSession,
+                doctorName: createdOrMatchedDoctorSession.doctor_name,
+                doctorCasesRecorded: createdDoctorCases.length,
+              }
+            : {}),
           totalMedDeducted,
           totalItemDeducted,
+          ...(openContainerSummary ? { openContainerSummary } : {}),
           sheetSynced: !isSheetsWriteBlocked(),
           ...(role === 'admin' || role === 'nurse'
             ? { sheetsSyncHealth: getSheetsSyncHealth() }
@@ -3658,10 +4660,10 @@ async function startServer() {
             const h = item.healthProfile as Record<string, unknown>;
             const conditionText =
               typeof h.condition_or_note === 'string' ? h.condition_or_note.trim() : '';
-            if (!conditionText || conditionText.length > 400) {
+            if (conditionText.length > 400) {
               return res.status(400).json({
                 status: 'error',
-                message: `Medical condition note for ${student.full_name} must be 1 to 400 characters.`,
+                message: `Medical condition note for ${student.full_name} must be 400 characters or fewer.`,
               });
             }
             const statusVal = h.status;
@@ -3683,11 +4685,13 @@ async function startServer() {
               }
               existingHealthId = candidateId;
             }
-            validated.healthProfile = {
-              health_record_id: existingHealthId,
-              condition_or_note: conditionText,
-              status: statusVal,
-            };
+            if (conditionText || existingHealthId) {
+              validated.healthProfile = {
+                health_record_id: existingHealthId,
+                condition_or_note: conditionText,
+                status: statusVal,
+              };
+            }
           }
 
           validatedRows.push(validated);
@@ -3783,19 +4787,52 @@ async function startServer() {
 
           if (row.healthProfile) {
             const { health_record_id, condition_or_note, status } = row.healthProfile;
-            let savedHealth: HealthProfileRecord;
-            if (health_record_id) {
-              const existingIdx = nextHealthProfiles.findIndex(
-                (h) => h.health_record_id === health_record_id && h.student_id === sid
-              );
-              if (existingIdx !== -1) {
-                savedHealth = {
-                  ...nextHealthProfiles[existingIdx],
-                  condition_or_note,
-                  status,
-                  last_reviewed: batchDate,
-                };
-                nextHealthProfiles[existingIdx] = savedHealth;
+            if (!condition_or_note) {
+              if (health_record_id) {
+                const existingIdx = nextHealthProfiles.findIndex(
+                  (h) => h.health_record_id === health_record_id && h.student_id === sid
+                );
+                if (existingIdx !== -1) {
+                  nextHealthProfiles.splice(existingIdx, 1);
+                  recordDeletedEntityIds('healthProfiles', [health_record_id]);
+                  savedHealthProfilesCount += 1;
+                  touchedStudentIds.add(sid);
+                  sheetBatch.push({
+                    payload: {
+                      action: 'deleteHealthProfile',
+                      health_record_id,
+                    },
+                    entityKey: `healthProfile:${health_record_id}`,
+                  });
+                }
+              }
+            } else {
+              let savedHealth: HealthProfileRecord;
+              if (health_record_id) {
+                const existingIdx = nextHealthProfiles.findIndex(
+                  (h) => h.health_record_id === health_record_id && h.student_id === sid
+                );
+                if (existingIdx !== -1) {
+                  savedHealth = {
+                    ...nextHealthProfiles[existingIdx],
+                    condition_or_note,
+                    status,
+                    last_reviewed: batchDate,
+                  };
+                  nextHealthProfiles[existingIdx] = savedHealth;
+                } else {
+                  const newId = generatePermanentId('HPR', allHealthIds);
+                  allHealthIds.push(newId);
+                  savedHealth = {
+                    health_record_id: newId,
+                    student_id: sid,
+                    condition_or_note,
+                    status,
+                    date_recorded: batchDate,
+                    last_reviewed: batchDate,
+                  };
+                  nextHealthProfiles.unshift(savedHealth);
+                }
               } else {
                 const newId = generatePermanentId('HPR', allHealthIds);
                 allHealthIds.push(newId);
@@ -3809,25 +4846,13 @@ async function startServer() {
                 };
                 nextHealthProfiles.unshift(savedHealth);
               }
-            } else {
-              const newId = generatePermanentId('HPR', allHealthIds);
-              allHealthIds.push(newId);
-              savedHealth = {
-                health_record_id: newId,
-                student_id: sid,
-                condition_or_note,
-                status,
-                date_recorded: batchDate,
-                last_reviewed: batchDate,
-              };
-              nextHealthProfiles.unshift(savedHealth);
+              savedHealthProfilesCount += 1;
+              touchedStudentIds.add(sid);
+              sheetBatch.push({
+                payload: { action: 'addHealthProfile', healthProfile: savedHealth },
+                entityKey: `healthProfile:${savedHealth.health_record_id}`,
+              });
             }
-            savedHealthProfilesCount += 1;
-            touchedStudentIds.add(sid);
-            sheetBatch.push({
-              payload: { action: 'addHealthProfile', healthProfile: savedHealth },
-              entityKey: `healthProfile:${savedHealth.health_record_id}`,
-            });
           }
         }
 
@@ -3892,7 +4917,7 @@ async function startServer() {
           status: 'in_transit' as const,
           dispatched_at: String(rawDispatch.dispatched_at || new Date().toISOString()),
           // Server-enforced attribution so staff identity cannot be forged
-          dispatched_by: req.authUser!.displayName || String(rawDispatch.dispatched_by || '').trim() || 'Hostel Warden',
+          dispatched_by: req.authUser!.displayName || String(rawDispatch.dispatched_by || '').trim() || 'Infirmary Staff',
         };
         const current = serverState.db.dispatches || [];
         const exists = current.some((d) => d.dispatch_id === dispatch.dispatch_id);
@@ -4111,8 +5136,14 @@ async function startServer() {
           });
         }
 
-        const targetRole: 'admin' | 'nurse' | 'warden' =
-          raw.role === 'admin' ? 'admin' : raw.role === 'nurse' ? 'nurse' : 'warden';
+        const rawRole = String(raw.role || '').trim().toLowerCase();
+        if (rawRole !== 'admin' && rawRole !== 'nurse' && rawRole !== 'store') {
+          return res.status(400).json({
+            status: 'error',
+            message: 'Role must be admin, nurse, or store.',
+          });
+        }
+        const targetRole: 'admin' | 'nurse' | 'store' = rawRole;
         const userRecord: AppUserRecord = {
           username,
           password: storedPasswordHash,
@@ -4123,14 +5154,14 @@ async function startServer() {
               ? 'Infirmary Administrator'
               : targetRole === 'nurse'
                 ? 'School Nurse'
-                : `${username} (Hostel Warden)`),
+                : 'School Storekeeper'),
           badge_title:
             String(raw.badge_title || '').trim().slice(0, 60) ||
             (targetRole === 'admin'
               ? 'System Admin'
               : targetRole === 'nurse'
                 ? 'Infirmary Nurse'
-                : 'Hostel Warden'),
+                : 'School Store'),
           active_status: raw.active_status === 'Inactive' ? 'Inactive' : 'Active',
           updated_at: new Date().toISOString(),
         };
@@ -4344,6 +5375,60 @@ async function startServer() {
         });
       }
 
+      if (action === 'saveCustomDropdownOptions') {
+        const nowIso = new Date().toISOString();
+        const currentSettings = serverState.db.settings || DEFAULT_INFIRMARY_SETTINGS;
+        const mergedDropdownOptions = mergeCustomDropdownOptions(
+          currentSettings.custom_dropdown_options,
+          body.custom_dropdown_options
+        );
+        const nextSettings: InfirmarySettings = {
+          ...currentSettings,
+          school_hours_start: normalizeHHMM(
+            currentSettings.school_hours_start,
+            DEFAULT_INFIRMARY_SETTINGS.school_hours_start
+          ),
+          school_hours_end: normalizeHHMM(
+            currentSettings.school_hours_end,
+            DEFAULT_INFIRMARY_SETTINGS.school_hours_end
+          ),
+          custom_visit_presets: normalizeVisitPresets(currentSettings.custom_visit_presets),
+          custom_dropdown_options: mergedDropdownOptions,
+          dropdown_options_updated_at: nowIso,
+        };
+        serverState.db.settings = nextSettings;
+        if (serverState.adminSettingsOverride) {
+          serverState.adminSettingsOverride = {
+            ...serverState.adminSettingsOverride,
+            custom_dropdown_options: mergedDropdownOptions,
+            dropdown_options_updated_at: nowIso,
+          };
+        }
+        saveServerState(serverState, true);
+        broadcastStateUpdate(deviceId);
+        enqueueSheetWrite(
+          {
+            action: 'updateSettings',
+            settings: {
+              custom_dropdown_options: JSON.stringify(mergedDropdownOptions),
+              dropdown_options_updated_at: nowIso,
+            },
+          },
+          'settings:dropdown_options'
+        );
+        return res.json({
+          status: 'ok',
+          sheetSynced: !isSheetsWriteBlocked(),
+          ...(role === 'admin' || role === 'nurse'
+            ? { sheetsSyncHealth: getSheetsSyncHealth() }
+            : {}),
+          sheetQueued: true,
+          settings: nextSettings,
+          db: safeDb(),
+          updatedAt: serverState.updatedAt,
+        });
+      }
+
       if (action === 'upsertMedicine' && body.medicine) {
         const raw = body.medicine as Partial<MedicineInventoryRecord>;
         const name = String(raw.name || '').trim().slice(0, 120);
@@ -4356,16 +5441,74 @@ async function startServer() {
           String(raw.medicine_id || '').trim() ||
           generatePermanentId('MED', existingList.map((m) => m.medicine_id));
         const existingMed = existingList.find((m) => m.medicine_id === medId);
+        const unitStr = String(raw.unit || 'tablets').trim().slice(0, 30) || 'tablets';
+        const formStrengthStr = String(raw.form_strength || '').trim().slice(0, 80);
+        const categoryStr = String(raw.category || 'General').trim().slice(0, 60) || 'General';
+        const currentStockVal = Math.max(0, Number(raw.current_stock) || 0);
+        const isContainerUnit =
+          classifyMedicineStockKind({
+            name,
+            form_strength: formStrengthStr,
+            unit: unitStr,
+            category: categoryStr,
+          }) === 'container';
+
+        let resolvedPackSize: number | undefined;
+        let resolvedPackUnit: ContainerPackUnit | undefined;
+        let resolvedOpenRemaining: number | undefined;
+
+        if (isContainerUnit) {
+          if (raw.pack_size !== undefined) {
+            const ps = Number(raw.pack_size);
+            if (Number.isFinite(ps) && ps > 0 && ps <= 50000) {
+              resolvedPackSize = roundStockQty(ps);
+            }
+          } else if (existingMed?.pack_size && existingMed.pack_size > 0) {
+            resolvedPackSize = existingMed.pack_size;
+          }
+
+          if (raw.pack_unit !== undefined) {
+            const pu = String(raw.pack_unit).trim().toLowerCase();
+            if (isValidPackUnit(pu)) {
+              resolvedPackUnit = pu;
+            }
+          } else if (existingMed?.pack_unit && isValidPackUnit(existingMed.pack_unit)) {
+            resolvedPackUnit = existingMed.pack_unit;
+          }
+
+          if (raw.open_remaining !== undefined) {
+            const rem = Number(raw.open_remaining);
+            if (Number.isFinite(rem) && rem >= 0 && rem <= 50000) {
+              resolvedOpenRemaining = roundStockQty(rem);
+            }
+          } else if (existingMed?.open_remaining !== undefined && existingMed.open_remaining > 0) {
+            resolvedOpenRemaining = existingMed.open_remaining;
+          }
+
+          if (currentStockVal <= 0) {
+            resolvedOpenRemaining = 0;
+          } else if (
+            resolvedPackSize !== undefined &&
+            resolvedOpenRemaining !== undefined &&
+            resolvedOpenRemaining > resolvedPackSize
+          ) {
+            resolvedOpenRemaining = resolvedPackSize;
+          }
+        }
+
         const record: MedicineInventoryRecord = {
           medicine_id: medId,
           name,
-          category: String(raw.category || 'General').trim().slice(0, 60) || 'General',
-          form_strength: String(raw.form_strength || '').trim().slice(0, 80),
-          unit: String(raw.unit || 'tablets').trim().slice(0, 30) || 'tablets',
+          category: categoryStr,
+          form_strength: formStrengthStr,
+          unit: unitStr,
           batch_number: String(raw.batch_number || '').trim().slice(0, 50),
           expiry_date: raw.expiry_date ? normalizeDateOnlyString(String(raw.expiry_date), '') : '',
-          current_stock: Math.max(0, Number(raw.current_stock) || 0),
+          current_stock: currentStockVal,
           min_stock_alert: Math.max(0, Number(raw.min_stock_alert) || 0),
+          ...(resolvedPackSize !== undefined ? { pack_size: resolvedPackSize } : {}),
+          ...(resolvedPackUnit !== undefined ? { pack_unit: resolvedPackUnit } : {}),
+          ...(resolvedOpenRemaining !== undefined ? { open_remaining: resolvedOpenRemaining } : {}),
           notes: String(raw.notes || '').trim().slice(0, 240) || undefined,
           updated_at: nowIso,
         };
@@ -4556,6 +5699,8 @@ async function startServer() {
         let updatedMed: MedicineInventoryRecord | null = null;
         let updatedItem: ItemInventoryRecord | null = null;
 
+        const resetOpenContainer = Boolean(body.reset_open_container);
+
         if (targetType === 'medicine') {
           const list = serverState.db.medicines || [];
           const found = list.find((m) => m.medicine_id === targetId);
@@ -4563,8 +5708,13 @@ async function startServer() {
             return res.status(404).json({ status: 'error', message: 'Medicine not found.' });
           }
           targetName = found.name;
-          nextBalance = Math.max(0, Number((found.current_stock + delta).toFixed(2)));
-          updatedMed = { ...found, current_stock: nextBalance, updated_at: nowIso };
+          nextBalance = Math.max(0, Number((found.current_stock + delta).toFixed(3)));
+          updatedMed = {
+            ...found,
+            current_stock: nextBalance,
+            ...(resetOpenContainer || nextBalance <= 0 ? { open_remaining: 0 } : {}),
+            updated_at: nowIso,
+          };
           serverState.db.medicines = list.map((m) => (m.medicine_id === targetId ? updatedMed! : m));
         } else {
           const list = serverState.db.items || [];
@@ -4573,7 +5723,7 @@ async function startServer() {
             return res.status(404).json({ status: 'error', message: 'Item not found.' });
           }
           targetName = found.name;
-          nextBalance = Math.max(0, Number((found.current_stock + delta).toFixed(2)));
+          nextBalance = Math.max(0, Number((found.current_stock + delta).toFixed(3)));
           updatedItem = { ...found, current_stock: nextBalance, updated_at: nowIso };
           serverState.db.items = list.map((it) => (it.item_id === targetId ? updatedItem! : it));
         }
@@ -4672,34 +5822,18 @@ async function startServer() {
             : undefined;
 
         // Upload compressed bill photo to Google Drive via Apps Script (if provided)
-        if (imageDataUrl && !imageUrl) {
-          const commaIdx = imageDataUrl.indexOf(',');
-          const header = imageDataUrl.slice(0, commaIdx);
-          const mimeMatch = header.match(/data:(image\/[a-z+]+);base64/i);
-          const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
-          const base64Data = imageDataUrl.slice(commaIdx + 1);
+        if (imageDataUrl && !driveFileId && !imageUrl) {
           const safeVendorSlug = vendorName.replace(/[^a-zA-Z0-9]+/g, '_').slice(0, 28) || 'Bill';
-          const filename = `${billId}_${safeVendorSlug}.${mimeType.includes('png') ? 'png' : 'jpg'}`;
-          const driveUpload = await forwardToAppsScriptWithData(
-            {
-              action: 'uploadBillImage',
-              bill_id: billId,
-              filename,
-              mimeType,
-              base64Data,
-            },
-            20000
-          );
-          if (driveUpload.ok && driveUpload.data) {
-            if (typeof driveUpload.data.drive_file_id === 'string' && driveUpload.data.drive_file_id.trim()) {
-              driveFileId = driveUpload.data.drive_file_id.trim().slice(0, 128);
-            }
-            if (
-              typeof driveUpload.data.image_url === 'string' &&
-              /^https:\/\/[^\s]+$/i.test(driveUpload.data.image_url.trim())
-            ) {
-              imageUrl = driveUpload.data.image_url.trim().slice(0, 400);
-            }
+          const uploaded = await uploadImageDataUrlToDrive({
+            action: 'uploadBillImage',
+            idField: 'bill_id',
+            recordId: billId,
+            filenameBase: `${billId}_${safeVendorSlug}`,
+            imageDataUrl,
+          });
+          if (uploaded) {
+            driveFileId = uploaded.drive_file_id || driveFileId;
+            imageUrl = uploaded.image_url || imageUrl;
           }
         }
 
@@ -4858,33 +5992,17 @@ async function startServer() {
 
         if (incomingImageDataUrl && incomingImageDataUrl !== existing.image_data_url) {
           imageDataUrl = incomingImageDataUrl;
-          const commaIdx = incomingImageDataUrl.indexOf(',');
-          const header = incomingImageDataUrl.slice(0, commaIdx);
-          const mimeMatch = header.match(/data:(image\/[a-z+]+);base64/i);
-          const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
-          const base64Data = incomingImageDataUrl.slice(commaIdx + 1);
           const safeVendorSlug = vendorName.replace(/[^a-zA-Z0-9]+/g, '_').slice(0, 28) || 'Bill';
-          const filename = `${billId}_${safeVendorSlug}.${mimeType.includes('png') ? 'png' : 'jpg'}`;
-          const driveUpload = await forwardToAppsScriptWithData(
-            {
-              action: 'uploadBillImage',
-              bill_id: billId,
-              filename,
-              mimeType,
-              base64Data,
-            },
-            20000
-          );
-          if (driveUpload.ok && driveUpload.data) {
-            if (typeof driveUpload.data.drive_file_id === 'string' && driveUpload.data.drive_file_id.trim()) {
-              driveFileId = driveUpload.data.drive_file_id.trim().slice(0, 128);
-            }
-            if (
-              typeof driveUpload.data.image_url === 'string' &&
-              /^https:\/\/[^\s]+$/i.test(driveUpload.data.image_url.trim())
-            ) {
-              imageUrl = driveUpload.data.image_url.trim().slice(0, 400);
-            }
+          const uploaded = await uploadImageDataUrlToDrive({
+            action: 'uploadBillImage',
+            idField: 'bill_id',
+            recordId: billId,
+            filenameBase: `${billId}_${safeVendorSlug}`,
+            imageDataUrl: incomingImageDataUrl,
+          });
+          if (uploaded) {
+            driveFileId = uploaded.drive_file_id || driveFileId;
+            imageUrl = uploaded.image_url || imageUrl;
           }
         }
 
@@ -5137,9 +6255,17 @@ async function startServer() {
 
       const MAX_OPD_IMAGES = 15;
       const isValidOpdDataUrl = (val: unknown): val is string =>
-        typeof val === 'string' &&
-        /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(val) &&
-        val.length <= 2_500_000;
+        isValidClinicalAttachmentDataUrl(val, 11_000_000);
+      const sanitizeOpdMimeType = (val: unknown): string | undefined => {
+        if (typeof val !== 'string') return undefined;
+        const lower = val.trim().toLowerCase();
+        return ALLOWED_CLINICAL_UPLOAD_MIMES.has(lower) ? lower : undefined;
+      };
+      const sanitizeOpdFileName = (val: unknown): string | undefined => {
+        if (typeof val !== 'string') return undefined;
+        const clean = val.trim().replace(/[<>:"/\\|?*\x00-\x1F]/g, '_').slice(0, 110);
+        return clean || undefined;
+      };
       const sanitizeOpdHttpsUrl = (val: unknown): string | undefined =>
         typeof val === 'string' && /^https:\/\/[^\s]+$/i.test(val.trim())
           ? val.trim().slice(0, 400)
@@ -5174,8 +6300,12 @@ async function startServer() {
               const image_url = sanitizeOpdHttpsUrl(rec.image_url);
               const image_data_url = isValidOpdDataUrl(rec.image_data_url) ? rec.image_data_url : undefined;
               const label = String(rec.label || '').trim().slice(0, 80) || undefined;
+              const mime_type =
+                sanitizeOpdMimeType(rec.mime_type) ||
+                getAttachmentMimeType({ image_data_url, file_name: rec.file_name, label });
+              const file_name = sanitizeOpdFileName(rec.file_name);
               if (!drive_file_id && !image_url && !image_data_url) return null;
-              return { drive_file_id, image_url, image_data_url, label };
+              return { drive_file_id, image_url, image_data_url, label, mime_type, file_name };
             })
             .filter((x): x is OpdImageAttachment => x !== null);
         } else if (
@@ -5186,9 +6316,10 @@ async function startServer() {
           const drive_file_id = String(raw.drive_file_id || '').trim().slice(0, 128) || undefined;
           const image_url = sanitizeOpdHttpsUrl(raw.image_url);
           const image_data_url = isValidOpdDataUrl(raw.image_data_url) ? raw.image_data_url : undefined;
+          const mime_type = getAttachmentMimeType({ image_data_url });
           candidateList =
             drive_file_id || image_url || image_data_url
-              ? [{ drive_file_id, image_url, image_data_url }]
+              ? [{ drive_file_id, image_url, image_data_url, mime_type }]
               : [];
         } else {
           candidateList = existingImages;
@@ -5209,32 +6340,25 @@ async function startServer() {
           let drive_file_id = item.drive_file_id || matchedExisting?.drive_file_id;
           let image_url = item.image_url || matchedExisting?.image_url;
           const image_data_url = item.image_data_url || matchedExisting?.image_data_url;
+          const mime_type =
+            item.mime_type ||
+            matchedExisting?.mime_type ||
+            getAttachmentMimeType({ image_data_url, file_name: item.file_name, label: item.label });
+          const file_name = item.file_name || matchedExisting?.file_name;
 
           if (image_data_url && !drive_file_id && !image_url) {
-            const commaIdx = image_data_url.indexOf(',');
-            const header = image_data_url.slice(0, commaIdx);
-            const mimeMatch = header.match(/data:(image\/[a-z+]+);base64/i);
-            const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
-            const base64Data = image_data_url.slice(commaIdx + 1);
             const suffix = candidateList.length > 1 ? `_${i + 1}` : '';
-            const filename = `${opdId}_${safeStuSlug}${suffix}.${mimeType.includes('png') ? 'png' : 'jpg'}`;
-            const driveUpload = await forwardToAppsScriptWithData(
-              {
-                action: 'uploadOpdImage',
-                opd_id: opdId,
-                filename,
-                mimeType,
-                base64Data,
-              },
-              20000
-            );
-            if (driveUpload.ok && driveUpload.data) {
-              if (typeof driveUpload.data.drive_file_id === 'string' && driveUpload.data.drive_file_id) {
-                drive_file_id = driveUpload.data.drive_file_id;
-              }
-              if (typeof driveUpload.data.image_url === 'string' && driveUpload.data.image_url) {
-                image_url = driveUpload.data.image_url;
-              }
+            const uploaded = await uploadImageDataUrlToDrive({
+              action: 'uploadOpdImage',
+              idField: 'opd_id',
+              recordId: opdId,
+              filenameBase: `${opdId}_${safeStuSlug}${suffix}`,
+              imageDataUrl: image_data_url,
+              originalFileName: file_name || item.label,
+            });
+            if (uploaded) {
+              drive_file_id = uploaded.drive_file_id || drive_file_id;
+              image_url = uploaded.image_url || image_url;
             }
           }
 
@@ -5243,11 +6367,13 @@ async function startServer() {
             image_url,
             image_data_url,
             label: item.label,
+            mime_type,
+            file_name,
           };
         };
 
-        // Upload new photos in parallel batches of 4 so up to 15 photos finish quickly without timing out
-        const CONCURRENCY = 4;
+        // Upload new photos in parallel batches of 2 so multi-page OPD slips archive reliably without rate-limit errors
+        const CONCURRENCY = 2;
         for (let start = 0; start < candidateList.length; start += CONCURRENCY) {
           const batchIndices: number[] = [];
           for (let j = start; j < Math.min(start + CONCURRENCY, candidateList.length); j++) {
@@ -5423,6 +6549,7 @@ async function startServer() {
             ? { sheetsSyncHealth: getSheetsSyncHealth() }
             : {}),
           sheetQueued: true,
+          driveUploaded: resolvedImages.some((img) => Boolean(img.drive_file_id || img.image_url)),
           opd: updated,
           db: safeDb(),
           updatedAt: serverState.updatedAt,
@@ -5958,9 +7085,17 @@ async function startServer() {
         'Other',
       ]);
       const isValidReportDataUrl = (val: unknown): val is string =>
-        typeof val === 'string' &&
-        /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(val) &&
-        val.length <= 2_500_000;
+        isValidClinicalAttachmentDataUrl(val, 11_000_000);
+      const sanitizeReportMimeType = (val: unknown): string | undefined => {
+        if (typeof val !== 'string') return undefined;
+        const lower = val.trim().toLowerCase();
+        return ALLOWED_CLINICAL_UPLOAD_MIMES.has(lower) ? lower : undefined;
+      };
+      const sanitizeReportFileName = (val: unknown): string | undefined => {
+        if (typeof val !== 'string') return undefined;
+        const clean = val.trim().replace(/[<>:"/\\|?*\x00-\x1F]/g, '_').slice(0, 110);
+        return clean || undefined;
+      };
       const sanitizeReportHttpsUrl = (val: unknown): string | undefined =>
         typeof val === 'string' && /^https:\/\/[^\s]+$/i.test(val.trim())
           ? val.trim().slice(0, 400)
@@ -5995,8 +7130,12 @@ async function startServer() {
               const image_url = sanitizeReportHttpsUrl(rec.image_url);
               const image_data_url = isValidReportDataUrl(rec.image_data_url) ? rec.image_data_url : undefined;
               const label = String(rec.label || '').trim().slice(0, 80) || undefined;
+              const mime_type =
+                sanitizeReportMimeType(rec.mime_type) ||
+                getAttachmentMimeType({ image_data_url, file_name: rec.file_name, label });
+              const file_name = sanitizeReportFileName(rec.file_name);
               if (!drive_file_id && !image_url && !image_data_url) return null;
-              return { drive_file_id, image_url, image_data_url, label };
+              return { drive_file_id, image_url, image_data_url, label, mime_type, file_name };
             })
             .filter((x): x is OpdImageAttachment => x !== null);
         } else if (
@@ -6007,9 +7146,10 @@ async function startServer() {
           const drive_file_id = String(raw.drive_file_id || '').trim().slice(0, 128) || undefined;
           const image_url = sanitizeReportHttpsUrl(raw.image_url);
           const image_data_url = isValidReportDataUrl(raw.image_data_url) ? raw.image_data_url : undefined;
+          const mime_type = getAttachmentMimeType({ image_data_url });
           candidateList =
             drive_file_id || image_url || image_data_url
-              ? [{ drive_file_id, image_url, image_data_url }]
+              ? [{ drive_file_id, image_url, image_data_url, mime_type }]
               : [];
         } else {
           candidateList = existingImages;
@@ -6030,32 +7170,25 @@ async function startServer() {
           let drive_file_id = item.drive_file_id || matchedExisting?.drive_file_id;
           let image_url = item.image_url || matchedExisting?.image_url;
           const image_data_url = item.image_data_url || matchedExisting?.image_data_url;
+          const mime_type =
+            item.mime_type ||
+            matchedExisting?.mime_type ||
+            getAttachmentMimeType({ image_data_url, file_name: item.file_name, label: item.label });
+          const file_name = item.file_name || matchedExisting?.file_name;
 
           if (image_data_url && !drive_file_id && !image_url) {
-            const commaIdx = image_data_url.indexOf(',');
-            const header = image_data_url.slice(0, commaIdx);
-            const mimeMatch = header.match(/data:(image\/[a-z+]+);base64/i);
-            const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
-            const base64Data = image_data_url.slice(commaIdx + 1);
             const suffix = candidateList.length > 1 ? `_p${i + 1}` : '';
-            const filename = `${reportId}_${safeStuSlug}${suffix}.${mimeType.includes('png') ? 'png' : 'jpg'}`;
-            const driveUpload = await forwardToAppsScriptWithData(
-              {
-                action: 'uploadMedicalReportImage',
-                report_id: reportId,
-                filename,
-                mimeType,
-                base64Data,
-              },
-              20000
-            );
-            if (driveUpload.ok && driveUpload.data) {
-              if (typeof driveUpload.data.drive_file_id === 'string' && driveUpload.data.drive_file_id) {
-                drive_file_id = driveUpload.data.drive_file_id;
-              }
-              if (typeof driveUpload.data.image_url === 'string' && driveUpload.data.image_url) {
-                image_url = driveUpload.data.image_url;
-              }
+            const uploaded = await uploadImageDataUrlToDrive({
+              action: 'uploadMedicalReportImage',
+              idField: 'report_id',
+              recordId: reportId,
+              filenameBase: `${reportId}_${safeStuSlug}${suffix}`,
+              imageDataUrl: image_data_url,
+              originalFileName: file_name || item.label,
+            });
+            if (uploaded) {
+              drive_file_id = uploaded.drive_file_id || drive_file_id;
+              image_url = uploaded.image_url || image_url;
             }
           }
 
@@ -6064,10 +7197,13 @@ async function startServer() {
             image_url,
             image_data_url,
             label: item.label,
+            mime_type,
+            file_name,
           };
         };
 
-        const CONCURRENCY = 4;
+        // Upload report pages in parallel batches of 2 for reliable multi-page archiving
+        const CONCURRENCY = 2;
         for (let start = 0; start < candidateList.length; start += CONCURRENCY) {
           const batchIndices: number[] = [];
           for (let j = start; j < Math.min(start + CONCURRENCY, candidateList.length); j++) {
@@ -6107,7 +7243,7 @@ async function startServer() {
         if (resolvedImages.length === 0) {
           return res.status(400).json({
             status: 'error',
-            message: 'Please attach at least one medical report image.',
+            message: 'Please attach at least one medical report photo, PDF, or Word document.',
           });
         }
         const primaryImg = resolvedImages[0];
@@ -6184,7 +7320,7 @@ async function startServer() {
         if (resolvedImages.length === 0) {
           return res.status(400).json({
             status: 'error',
-            message: 'At least one medical report image is required.',
+            message: 'At least one medical report photo, PDF, or Word document is required.',
           });
         }
         const primaryImg = resolvedImages[0];
@@ -6336,6 +7472,7 @@ async function startServer() {
     if (serverState.appsScriptUrl && body.triggerSync) {
       await flushSheetWriteQueue(15000);
       if (body.pushBackup) {
+        await retryPendingAttachmentDriveUploads(12);
         const billsForSheet = (serverState.db.bills || []).map(({ image_data_url: _omit, ...rest }) => rest);
         const opdForSheet = (serverState.db.opdRecords || []).map((o) => {
           const imgs = getOpdImages(o);
@@ -6364,6 +7501,11 @@ async function startServer() {
                 normalizeVisitPresets(serverState.db.settings.custom_visit_presets)
               ),
               presets_updated_at: serverState.db.settings.presets_updated_at || '',
+              custom_dropdown_options: JSON.stringify(
+                normalizeCustomDropdownOptions(serverState.db.settings.custom_dropdown_options)
+              ),
+              dropdown_options_updated_at:
+                serverState.db.settings.dropdown_options_updated_at || '',
             }
           : undefined;
         await forwardToAppsScript({
@@ -6416,6 +7558,7 @@ async function startServer() {
   app.post('/api/sheets-push', requireAuth, requireAdmin, async (_req: AuthedRequest, res) => {
     resetSheetsWriteCircuitBreaker();
     await flushSheetWriteQueue(15000);
+    await retryPendingAttachmentDriveUploads(12);
     const billsForSheet = (serverState.db.bills || []).map(({ image_data_url: _omit, ...rest }) => rest);
     const opdForSheet = (serverState.db.opdRecords || []).map((o) => {
       const imgs = getOpdImages(o);
@@ -6444,12 +7587,19 @@ async function startServer() {
             normalizeVisitPresets(serverState.db.settings.custom_visit_presets)
           ),
           presets_updated_at: serverState.db.settings.presets_updated_at || '',
+          custom_dropdown_options: JSON.stringify(
+            normalizeCustomDropdownOptions(serverState.db.settings.custom_dropdown_options)
+          ),
+          dropdown_options_updated_at:
+            serverState.db.settings.dropdown_options_updated_at || '',
         }
       : undefined;
     const pushStartedAt = new Date().toISOString();
     const pushRes = await forwardToAppsScriptWithData(
       {
         action: 'syncFullDatabase',
+        purgedVisitIds: Array.from(PURGED_TEST_VISIT_IDS),
+        purgedStockTxnIds: Array.from(PURGED_TEST_STOCK_TXN_IDS),
         db: {
           ...serverState.db,
           bills: billsForSheet,
@@ -6477,6 +7627,7 @@ async function startServer() {
     if (Array.isArray(serverState.pendingSheetQueue) && serverState.pendingSheetQueue.length > 0) {
       const coveredByFullSync = new Set([
         'createVisit',
+        'batchCreateVisits',
         'updateVisit',
         'addMeasurement',
         'addHealthProfile',
@@ -6635,6 +7786,323 @@ async function startServer() {
     }
   });
 
+  // 8b. Download Excel Import Templates & Preview/Commit Excel Uploads (Admin & Nurse ONLY)
+  app.post('/api/import/excel/template', requireAuth, async (req: AuthedRequest, res) => {
+    const role = req.authUser!.role;
+    if (role !== 'admin' && role !== 'nurse') {
+      recordSecurityEvent(
+        'rbac_blocked',
+        req.authUser!.username,
+        `Role "${role}" blocked from downloading Excel import template`,
+        req.ip
+      );
+      return res.status(403).json({
+        status: 'error',
+        message: 'Only School Nurse and Administrator accounts can download import templates.',
+      });
+    }
+
+    const kind = String(req.body?.kind || '').trim() as ExcelImportKind;
+    if (kind !== 'students' && kind !== 'visits') {
+      return res.status(400).json({
+        status: 'error',
+        message: 'Invalid import kind. Expected "students" or "visits".',
+      });
+    }
+
+    try {
+      const { buffer, filename } = await generateImportTemplateWorkbook(kind);
+      res.setHeader(
+        'Content-Type',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      );
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      return res.send(buffer);
+    } catch (err) {
+      console.error('Excel template error:', err);
+      return res.status(500).json({
+        status: 'error',
+        message: 'Unable to generate import template right now.',
+      });
+    }
+  });
+
+  app.post('/api/import/excel/preview', requireAuth, async (req: AuthedRequest, res) => {
+    const role = req.authUser!.role;
+    if (role !== 'admin' && role !== 'nurse') {
+      recordSecurityEvent(
+        'rbac_blocked',
+        req.authUser!.username,
+        `Role "${role}" blocked from previewing Excel import`,
+        req.ip
+      );
+      return res.status(403).json({
+        status: 'error',
+        message: 'Only School Nurse and Administrator accounts can upload Excel sheets.',
+      });
+    }
+
+    const kind = String(req.body?.kind || '').trim() as ExcelImportKind;
+    if (kind !== 'students' && kind !== 'visits') {
+      return res.status(400).json({
+        status: 'error',
+        message: 'Invalid import type. Expected "students" or "visits".',
+      });
+    }
+
+    const fileName = String(req.body?.fileName || 'upload.xlsx').trim().slice(0, 200);
+    const rawBase64 = typeof req.body?.fileBase64 === 'string' ? req.body.fileBase64.trim() : '';
+    if (!rawBase64) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'Please select an Excel (.xlsx) or CSV (.csv) file to upload.',
+      });
+    }
+
+    const strippedBase64 = rawBase64.replace(/^data:[^;]+;base64,/i, '');
+    if (strippedBase64.length > Math.ceil((MAX_EXCEL_IMPORT_BYTES * 4) / 3) + 1024) {
+      return res.status(413).json({
+        status: 'error',
+        message: 'File exceeds the 8 MB upload limit.',
+      });
+    }
+
+    let fileBuffer: Buffer;
+    try {
+      fileBuffer = Buffer.from(strippedBase64, 'base64');
+    } catch {
+      return res.status(400).json({
+        status: 'error',
+        message: 'Invalid file encoding.',
+      });
+    }
+
+    if (fileBuffer.byteLength === 0 || fileBuffer.byteLength > MAX_EXCEL_IMPORT_BYTES) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'File is empty or exceeds the 8 MB upload limit.',
+      });
+    }
+
+    try {
+      const actorName = req.authUser!.displayName || req.authUser!.username || 'School Nurse';
+      const parsed = await parseExcelImportBuffer(
+        fileBuffer,
+        fileName,
+        kind,
+        serverState.db,
+        { defaultRecordedBy: actorName }
+      );
+      const { parsedStudents: _ps, parsedVisits: _pv, ...publicPreview } = parsed;
+      return res.json({
+        status: 'ok',
+        preview: publicPreview,
+      });
+    } catch (err) {
+      const safeMessage =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Unable to read this file. Please upload a valid .xlsx or .csv file.';
+      return res.status(400).json({
+        status: 'error',
+        message: safeMessage,
+      });
+    }
+  });
+
+  app.post('/api/import/excel/commit', requireAuth, async (req: AuthedRequest, res) => {
+    const role = req.authUser!.role;
+    if (role !== 'admin' && role !== 'nurse') {
+      recordSecurityEvent(
+        'rbac_blocked',
+        req.authUser!.username,
+        `Role "${role}" blocked from committing Excel import`,
+        req.ip
+      );
+      return res.status(403).json({
+        status: 'error',
+        message: 'Only School Nurse and Administrator accounts can import Excel sheets.',
+      });
+    }
+
+    const kind = String(req.body?.kind || '').trim() as ExcelImportKind;
+    if (kind !== 'students' && kind !== 'visits') {
+      return res.status(400).json({
+        status: 'error',
+        message: 'Invalid import type. Expected "students" or "visits".',
+      });
+    }
+
+    const fileName = String(req.body?.fileName || 'upload.xlsx').trim().slice(0, 200);
+    const rawBase64 = typeof req.body?.fileBase64 === 'string' ? req.body.fileBase64.trim() : '';
+    if (!rawBase64) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'Missing Excel file payload.',
+      });
+    }
+
+    const strippedBase64 = rawBase64.replace(/^data:[^;]+;base64,/i, '');
+    if (strippedBase64.length > Math.ceil((MAX_EXCEL_IMPORT_BYTES * 4) / 3) + 1024) {
+      return res.status(413).json({
+        status: 'error',
+        message: 'File exceeds the 8 MB upload limit.',
+      });
+    }
+
+    let fileBuffer: Buffer;
+    try {
+      fileBuffer = Buffer.from(strippedBase64, 'base64');
+    } catch {
+      return res.status(400).json({
+        status: 'error',
+        message: 'Invalid file encoding.',
+      });
+    }
+
+    if (fileBuffer.byteLength === 0 || fileBuffer.byteLength > MAX_EXCEL_IMPORT_BYTES) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'File is empty or exceeds the 8 MB upload limit.',
+      });
+    }
+
+    try {
+      const actorName = req.authUser!.displayName || req.authUser!.username || 'School Nurse';
+      const parsed = await parseExcelImportBuffer(
+        fileBuffer,
+        fileName,
+        kind,
+        serverState.db,
+        { defaultRecordedBy: actorName }
+      );
+
+      if (parsed.createCount === 0 && parsed.updateCount === 0) {
+        return res.status(400).json({
+          status: 'error',
+          message:
+            parsed.duplicateOrUnchangedCount > 0
+              ? 'All rows in this file are already saved in the register (nothing new to import).'
+              : 'No valid rows found to import.',
+        });
+      }
+
+      const nowIso = new Date().toISOString();
+      const {
+        nextDb,
+        createdStudents,
+        updatedStudents,
+        createdVisits,
+        createdClasses,
+      } = applyParsedExcelImportToDb(serverState.db, parsed, nowIso);
+
+      serverState.db = normalizeDbSections(nextDb);
+      serverState.updatedAt = nowIso;
+
+      if (createdStudents.length > 0 || updatedStudents.length > 0) {
+        const nextOverrides = { ...(serverState.adminStudentOverrides || {}) };
+        for (const s of [...createdStudents, ...updatedStudents]) {
+          nextOverrides[s.student_id] = s;
+        }
+        serverState.adminStudentOverrides = nextOverrides;
+      }
+
+      const batchWrites: Array<{ payload: Record<string, unknown>; entityKey?: string }> = [];
+      for (const cls of createdClasses) {
+        batchWrites.push({
+          payload: { action: 'createClass', className: cls },
+          entityKey: `class:${cls.toLowerCase()}`,
+        });
+      }
+      for (const s of createdStudents) {
+        batchWrites.push({
+          payload: { action: 'createStudent', student: s },
+          entityKey: `student:${s.student_id}`,
+        });
+      }
+      for (const s of updatedStudents) {
+        batchWrites.push({
+          payload: { action: 'updateStudent', student: s },
+          entityKey: `student:${s.student_id}`,
+        });
+      }
+      if (createdVisits.length > 1) {
+        batchWrites.push({
+          payload: { action: 'batchCreateVisits', visits: createdVisits },
+          entityKey: `visits:excel:${Date.now()}`,
+        });
+      } else {
+        for (const v of createdVisits) {
+          batchWrites.push({
+            payload: { action: 'createVisit', visit: v },
+            entityKey: `visit:${v.visit_id}`,
+          });
+        }
+      }
+
+      if (batchWrites.length > 0) {
+        enqueueSheetWritesBatch(batchWrites);
+      } else {
+        markLocalMutation();
+      }
+
+      saveServerState(serverState, true);
+      broadcastStateUpdate();
+
+      const summaryParts: string[] = [];
+      if (kind === 'students') {
+        if (createdStudents.length > 0) {
+          summaryParts.push(
+            `${createdStudents.length} new student${createdStudents.length === 1 ? '' : 's'} added`
+          );
+        }
+        if (updatedStudents.length > 0) {
+          summaryParts.push(
+            `${updatedStudents.length} student${updatedStudents.length === 1 ? '' : 's'} updated`
+          );
+        }
+      } else {
+        summaryParts.push(
+          `${createdVisits.length} visit${createdVisits.length === 1 ? '' : 's'} imported`
+        );
+      }
+      if (parsed.duplicateOrUnchangedCount > 0) {
+        summaryParts.push(
+          `${parsed.duplicateOrUnchangedCount} duplicate/unchanged skipped`
+        );
+      }
+      const summaryMessage = `${summaryParts.join(', ')} from ${fileName}.`;
+
+      recordSecurityEvent(
+        'excel_imported',
+        req.authUser!.username,
+        `Imported ${kind} Excel (${summaryMessage})`,
+        req.ip
+      );
+
+      return res.json({
+        status: 'ok',
+        message: summaryMessage,
+        createdCount: kind === 'students' ? createdStudents.length : createdVisits.length,
+        updatedCount: kind === 'students' ? updatedStudents.length : 0,
+        skippedCount: parsed.duplicateOrUnchangedCount,
+        errorCount: parsed.errorCount,
+        db: sanitizeDbForRole(serverState.db, role),
+        updatedAt: serverState.updatedAt,
+      });
+    } catch (err) {
+      const safeMessage =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Unable to import this Excel file.';
+      return res.status(400).json({
+        status: 'error',
+        message: safeMessage,
+      });
+    }
+  });
+
   // 9. Authenticated SSRF-safe proxy for archived Drive clinical images (Bills, OPD Slips & Medical Reports)
   app.get('/api/drive-image/:fileId', requireAuth, async (req: AuthedRequest, res) => {
     const role = req.authUser!.role;
@@ -6659,33 +8127,64 @@ async function startServer() {
       return null;
     };
 
-    // Verify fileId belongs to a known Bill, OPD record, or Medical Report in this infirmary database
-    const isKnownAttachment =
-      (serverState.db.medicalReports || []).some(
-        (r) =>
-          r.drive_file_id === fileId ||
-          extractDriveIdFromUrl(r.image_url) === fileId ||
-          getMedicalReportImages(r).some(
-            (img) => img.drive_file_id === fileId || extractDriveIdFromUrl(img.image_url) === fileId
-          )
-      ) ||
-      (serverState.db.opdRecords || []).some(
-        (o) =>
-          o.drive_file_id === fileId ||
-          extractDriveIdFromUrl(o.image_url) === fileId ||
-          getOpdImages(o).some(
-            (img) => img.drive_file_id === fileId || extractDriveIdFromUrl(img.image_url) === fileId
-          )
-      ) ||
-      (serverState.db.bills || []).some(
+    // Verify fileId belongs to a known Bill, OPD record, or Medical Report and capture any cached metadata
+    let matchedAttachment: OpdImageAttachment | null = null;
+    for (const r of serverState.db.medicalReports || []) {
+      const imgs = getMedicalReportImages(r);
+      const imgMatch = imgs.find(
+        (img) => img.drive_file_id === fileId || extractDriveIdFromUrl(img.image_url) === fileId
+      );
+      if (imgMatch) {
+        matchedAttachment = imgMatch;
+        break;
+      }
+      if (r.drive_file_id === fileId || extractDriveIdFromUrl(r.image_url) === fileId) {
+        matchedAttachment = {
+          drive_file_id: r.drive_file_id,
+          image_url: r.image_url,
+          image_data_url: r.image_data_url,
+        };
+        break;
+      }
+    }
+    if (!matchedAttachment) {
+      for (const o of serverState.db.opdRecords || []) {
+        const imgs = getOpdImages(o);
+        const imgMatch = imgs.find(
+          (img) => img.drive_file_id === fileId || extractDriveIdFromUrl(img.image_url) === fileId
+        );
+        if (imgMatch) {
+          matchedAttachment = imgMatch;
+          break;
+        }
+        if (o.drive_file_id === fileId || extractDriveIdFromUrl(o.image_url) === fileId) {
+          matchedAttachment = {
+            drive_file_id: o.drive_file_id,
+            image_url: o.image_url,
+            image_data_url: o.image_data_url,
+          };
+          break;
+        }
+      }
+    }
+    if (!matchedAttachment) {
+      const billMatch = (serverState.db.bills || []).find(
         (b) => b.drive_file_id === fileId || extractDriveIdFromUrl(b.image_url) === fileId
       );
+      if (billMatch) {
+        matchedAttachment = {
+          drive_file_id: billMatch.drive_file_id,
+          image_url: billMatch.image_url,
+          image_data_url: billMatch.image_data_url,
+        };
+      }
+    }
 
-    if (!isKnownAttachment) {
+    if (!matchedAttachment) {
       return res.status(404).json({ status: 'error', message: 'Attachment not found.' });
     }
 
-    const ALLOWED_IMAGE_MIME_TYPES = new Set([
+    const ALLOWED_ATTACHMENT_MIME_TYPES = new Set([
       'image/jpeg',
       'image/jpg',
       'image/png',
@@ -6693,7 +8192,43 @@ async function startServer() {
       'image/gif',
       'image/bmp',
       'image/avif',
+      'application/pdf',
+      'application/msword',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     ]);
+
+    const sendAttachmentBytes = (
+      buf: Buffer,
+      mimeType: string,
+      remoteFileName?: string
+    ) => {
+      const lowerMime = mimeType.toLowerCase();
+      const ext = getAttachmentExtension({
+        mime_type: lowerMime,
+        file_name: remoteFileName || matchedAttachment?.file_name,
+        label: matchedAttachment?.label,
+      });
+      const rawName =
+        remoteFileName ||
+        matchedAttachment?.file_name ||
+        matchedAttachment?.label ||
+        `clinical_attachment.${ext}`;
+      const asciiSafe = rawName.replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 96) || `attachment.${ext}`;
+      const finalName = asciiSafe.toLowerCase().endsWith(`.${ext}`)
+        ? asciiSafe
+        : `${asciiSafe}.${ext}`;
+      const isWord =
+        lowerMime === 'application/msword' ||
+        lowerMime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+      const dispType = isWord ? 'attachment' : 'inline';
+
+      res.setHeader('Content-Type', lowerMime);
+      res.setHeader('Content-Disposition', `${dispType}; filename="${finalName}"`);
+      res.setHeader('Cache-Control', 'private, max-age=86400');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+      return res.send(buf);
+    };
 
     const isAllowedDriveHost = (rawUrl: string): boolean => {
       try {
@@ -6736,7 +8271,7 @@ async function startServer() {
             .split(';')[0]
             .trim()
             .toLowerCase();
-          if (!ALLOWED_IMAGE_MIME_TYPES.has(mimeType)) return null;
+          if (!ALLOWED_ATTACHMENT_MIME_TYPES.has(mimeType)) return null;
           const ab = await resp.arrayBuffer();
           if (ab.byteLength === 0 || ab.byteLength > 8 * 1024 * 1024) return null;
           return {
@@ -6751,24 +8286,151 @@ async function startServer() {
     };
 
     try {
-      const candidateUrls = [
-        `https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=w1600`,
-        `https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}`,
-      ];
+      const wantsRaw = req.query.raw === '1' || req.query.raw === 'true';
+      const knownMime = getAttachmentMimeType(matchedAttachment);
+      const isDocumentMime = Boolean(
+        knownMime &&
+          (knownMime === 'application/pdf' ||
+            knownMime === 'application/msword' ||
+            knownMime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')
+      );
+
+      // When viewing/downloading raw files or PDF/Word docs, skip Google Drive's image thumbnail endpoint
+      // so the actual PDF or Word file bytes are returned rather than a PNG preview thumbnail.
+      const candidateUrls =
+        wantsRaw || isDocumentMime
+          ? [`https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}`]
+          : [
+              `https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=w1600`,
+              `https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}`,
+            ];
       for (const candidate of candidateUrls) {
         const result = await fetchDriveImage(candidate);
         if (result) {
-          res.setHeader('Content-Type', result.contentType);
-          res.setHeader('Cache-Control', 'private, max-age=86400');
-          res.setHeader('X-Content-Type-Options', 'nosniff');
-          res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
-          return res.send(result.buf);
+          return sendAttachmentBytes(result.buf, result.contentType);
         }
       }
-      return res.status(502).json({ status: 'error', message: 'Unable to load image from Google Drive.' });
+
+      // Workspace-safe fallback: read archived Drive image/PDF/Word file via authenticated Apps Script getDriveImage (Code.gs v3.7.0+)
+      if (serverState.appsScriptUrl.trim()) {
+        const scriptImg = await forwardToAppsScriptWithData(
+          { action: 'getDriveImage', file_id: fileId },
+          20000
+        );
+        if (
+          scriptImg.ok &&
+          scriptImg.data &&
+          typeof scriptImg.data.base64Data === 'string' &&
+          scriptImg.data.base64Data.length > 0
+        ) {
+          const mimeType = String(scriptImg.data.mimeType || 'image/jpeg')
+            .split(';')[0]
+            .trim()
+            .toLowerCase();
+          const remoteFileName =
+            typeof scriptImg.data.file_name === 'string' ? scriptImg.data.file_name.trim() : undefined;
+          if (ALLOWED_ATTACHMENT_MIME_TYPES.has(mimeType)) {
+            const buf = Buffer.from(scriptImg.data.base64Data, 'base64');
+            if (buf.byteLength > 0 && buf.byteLength <= 8 * 1024 * 1024) {
+              return sendAttachmentBytes(buf, mimeType, remoteFileName);
+            }
+          }
+        }
+      }
+
+      // Final resilient fallback: serve locally cached compressed image or PDF/Word data URL
+      const cachedDataUrl = matchedAttachment.image_data_url;
+      if (cachedDataUrl) {
+        const match = cachedDataUrl.match(CLINICAL_ATTACHMENT_DATA_URL_REGEX);
+        if (match) {
+          const mimeType = match[1].toLowerCase();
+          const buf = Buffer.from(match[2], 'base64');
+          if (ALLOWED_ATTACHMENT_MIME_TYPES.has(mimeType) && buf.byteLength > 0 && buf.byteLength <= 8 * 1024 * 1024) {
+            return sendAttachmentBytes(buf, mimeType);
+          }
+        }
+      }
+
+      return res.status(502).json({ status: 'error', message: 'Unable to load attachment from Google Drive.' });
     } catch {
-      return res.status(502).json({ status: 'error', message: 'Unable to load image right now.' });
+      return res.status(502).json({ status: 'error', message: 'Unable to load attachment right now.' });
     }
+  });
+
+  // =========================================================================
+  // 10. ISOLATED SCHOOL STORE API (Store & Admin ONLY · Separate DB File)
+  // =========================================================================
+  app.get('/api/store/state', requireAuth, requireStoreOrAdmin, (_req: AuthedRequest, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      status: 'ok',
+      storeDb,
+      updatedAt: storeDb.updatedAt,
+    });
+  });
+
+  app.post('/api/store/mutate', requireAuth, requireStoreOrAdmin, (req: AuthedRequest, res) => {
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      if (hasForbiddenPrototypeKeys(body) || hasDangerousControlChars(body)) {
+        return res.status(400).json({ status: 'error', message: 'Invalid characters in request.' });
+      }
+      const action = String(body.action || '').trim();
+      const deviceId = String(body.deviceId || '').trim();
+      if (!action) {
+        return res.status(400).json({ status: 'error', message: 'Store action is required.' });
+      }
+
+      const result = applyStoreMutation(storeDb, action, body, req.authUser!.username);
+      if (!result.ok || !result.db) {
+        return res.status(result.statusCode || 400).json({
+          status: 'error',
+          message: result.message,
+        });
+      }
+
+      // Persist atomically to isolated school-store-state.json before updating in-memory state
+      saveStoreDatabase(result.db);
+      storeDb = result.db;
+      broadcastStoreUpdate(deviceId);
+
+      return res.json({
+        status: 'ok',
+        message: result.message,
+        storeDb,
+        slipId: result.slipId,
+        item: result.item,
+        bill: result.bill,
+        transactions: result.transactions,
+        updatedAt: storeDb.updatedAt,
+      });
+    } catch (err) {
+      console.error('School Store mutation error:', err);
+      return res.status(500).json({
+        status: 'error',
+        message: 'Failed to save School Store entry. Please try again.',
+      });
+    }
+  });
+
+  app.get('/api/store/export/inventory', requireAuth, requireStoreOrAdmin, (_req: AuthedRequest, res) => {
+    const csv = buildStoreInventoryCsv(storeDb.items);
+    const stamp = new Date().toISOString().slice(0, 10);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="school-store-inventory-${stamp}.csv"`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    return res.send(`\uFEFF${csv}`);
+  });
+
+  app.get('/api/store/export/ledger', requireAuth, requireStoreOrAdmin, (_req: AuthedRequest, res) => {
+    const csv = buildStoreLedgerCsv(storeDb.transactions);
+    const stamp = new Date().toISOString().slice(0, 10);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="school-store-ledger-${stamp}.csv"`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    return res.send(`\uFEFF${csv}`);
   });
 
   // Explicit JSON 404 for unknown API routes before Vite / static SPA fallback

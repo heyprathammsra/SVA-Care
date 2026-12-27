@@ -25,11 +25,14 @@ import {
   TrendingUp,
   RefreshCw,
   Table2,
+  WifiOff,
+  AlertTriangle,
 } from 'lucide-react';
 import {
   generatePermanentId,
   searchStudents,
   formatMedicineDisplay,
+  combineMedicineLinesForStorage,
   formatStudentName,
   formatTimeFromDatetime,
   extractDatePart,
@@ -47,6 +50,7 @@ import {
   getExpiryStatus,
   computeCommonIssues,
   normalizeVisitPresets,
+  normalizeCustomDropdownOptions,
   DEFAULT_INFIRMARY_SETTINGS,
   PURGED_TEST_VISIT_IDS,
   PURGED_TEST_MEASUREMENT_IDS,
@@ -81,6 +85,10 @@ import {
   SCHOOL_LOGO_FALLBACK_URL,
   DEFAULT_STAFF_NAME,
 } from './utils/seedData';
+import {
+  hydrateCustomDropdownStoreFromServer,
+  registerCustomDropdownServerSync,
+} from './utils/customDropdownStore';
 import { VisitEntryForm } from './components/VisitEntryForm';
 import {
   BulkVisitPanel,
@@ -93,8 +101,16 @@ import {
   SheetsSetupView,
   type SheetsActionResult,
   type DownloadableExcelTab,
+  type ExcelImportKind,
+  type ExcelImportPreviewActionResult,
+  type ExcelImportPreviewSummary,
 } from './components/SheetsSetupView';
-import { AdminPanelView, type AdminActionResult } from './components/AdminPanelView';
+import {
+  AdminPanelView,
+  type AdminActionResult,
+  type AdminTab,
+  type SecurityAuditPayload,
+} from './components/AdminPanelView';
 import {
   OperationsWorkspaceView,
   type OperationsActionResult,
@@ -107,16 +123,36 @@ import {
 } from './components/ProgramsWorkspaceView';
 import { PrintableReport, type PrintReportConfig } from './components/PrintableReport';
 import { AuthScreen, type LoginSuccessPayload } from './components/AuthScreen';
-import { WardenPortalView } from './components/WardenPortalView';
+import { AlertsCenterModal } from './components/AlertsCenterModal';
+import {
+  buildInfirmaryAlerts,
+  loadAcknowledgedAlertIds,
+  saveAcknowledgedAlertIds,
+} from './utils/alertsLogic';
+import { StorePortalView } from './components/StorePortalView';
 import { CustomSelect } from './components/CustomSelect';
 import { ModalDialog } from './components/ModalDialog';
 import { SmartAutocompleteProvider } from './components/SmartAutocomplete';
+import { ToastProvider, useToast } from './components/ToastCenter';
+import { CommandPaletteModal } from './components/CommandPaletteModal';
+import { KeyboardShortcutsModal } from './components/KeyboardShortcutsModal';
+import { StaffAccountMenu, type DisplayDensity } from './components/StaffAccountMenu';
+import { StudentQuickDrawer } from './components/StudentQuickDrawer';
+import { HighlightedText } from './components/HighlightedText';
+import { FormattedClinicalText } from './components/FormattedClinicalText';
+import { stripRichFormatting } from './utils/richText';
 import {
   StudentSheetEntryView,
   type BulkStudentSheetRowPayload,
   type BulkStudentSheetResult,
 } from './components/StudentSheetEntryView';
 import { type AuthUser } from './utils/auth';
+import {
+  formatCountdown,
+  type CommandPaletteItem,
+  type SecurityAuditEventItem,
+} from './utils/enterpriseHelpers';
+import { stepRosterHighlightIndex } from './utils/uiHelpers';
 import { preloadSchoolLogoForPdf } from './utils/pdfExport';
 
 type ActiveScreen =
@@ -302,8 +338,12 @@ function normalizeDatabaseSections(inputDb: NurseDatabase): NurseDatabase {
         school_hours_end:
           inputDb.settings.school_hours_end || DEFAULT_INFIRMARY_SETTINGS.school_hours_end,
         custom_visit_presets: normalizeVisitPresets(inputDb.settings.custom_visit_presets),
+        custom_dropdown_options: normalizeCustomDropdownOptions(
+          inputDb.settings.custom_dropdown_options
+        ),
         updated_at: inputDb.settings.updated_at,
         presets_updated_at: inputDb.settings.presets_updated_at,
+        dropdown_options_updated_at: inputDb.settings.dropdown_options_updated_at,
       }
     : DEFAULT_INFIRMARY_SETTINGS;
   const classes = getAllClassSections(students, inputDb.classes);
@@ -332,7 +372,12 @@ function normalizeDatabaseSections(inputDb: NurseDatabase): NurseDatabase {
   };
 }
 
-export default function App() {
+const IDLE_WARNING_MS = 55 * 60 * 1000;
+const IDLE_LOGOUT_MS = 60 * 60 * 1000;
+const UI_DENSITY_STORAGE_KEY = 'sva_ui_density';
+
+function AppContent() {
+  const { pushToast } = useToast();
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [authToken, setAuthToken] = useState<string | null>(null);
   const authTokenRef = useRef<string | null>(null);
@@ -353,11 +398,20 @@ export default function App() {
   const [activeScreen, setActiveScreen] = useState<ActiveScreen>('home');
   const [programsTargetTab, setProgramsTargetTab] = useState<ProgramsTab>('hub');
   const [programsTargetNonce, setProgramsTargetNonce] = useState<number>(0);
+  const [adminTargetTab, setAdminTargetTab] = useState<AdminTab>('users');
+  const [adminTargetNonce, setAdminTargetNonce] = useState<number>(0);
+  const [showStorePortal, setShowStorePortal] = useState<boolean>(false);
 
   const openProgramsTab = useCallback((tab: ProgramsTab = 'hub') => {
     setProgramsTargetTab(tab);
     setProgramsTargetNonce((n) => n + 1);
     setActiveScreen('programs');
+  }, []);
+
+  const openAdminTab = useCallback((tab: AdminTab = 'users') => {
+    setAdminTargetTab(tab);
+    setAdminTargetNonce((n) => n + 1);
+    setActiveScreen('admin-panel');
   }, []);
 
   const [syncStatusMessage, setSyncStatusMessage] = useState<string | null>(null);
@@ -372,7 +426,86 @@ export default function App() {
   const [printReportConfig, setPrintReportConfig] = useState<PrintReportConfig | null>(null);
   const [showIncomingDispatches, setShowIncomingDispatches] = useState(false);
   const [showQuickJumpModal, setShowQuickJumpModal] = useState(false);
-  const [quickJumpQuery, setQuickJumpQuery] = useState('');
+  const [showShortcutsModal, setShowShortcutsModal] = useState(false);
+
+  // Enterprise UX state (zero PHI persisted in browser storage)
+  const [density, setDensity] = useState<DisplayDensity>(() => {
+    try {
+      return window.localStorage.getItem(UI_DENSITY_STORAGE_KEY) === 'compact'
+        ? 'compact'
+        : 'comfortable';
+    } catch {
+      return 'comfortable';
+    }
+  });
+  const handleChangeDensity = useCallback((next: DisplayDensity) => {
+    setDensity(next);
+    try {
+      window.localStorage.setItem(UI_DENSITY_STORAGE_KEY, next);
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  const [recentStudentIds, setRecentStudentIds] = useState<string[]>([]);
+  const recordRecentStudent = useCallback((studentId: string) => {
+    if (!studentId) return;
+    setRecentStudentIds((prev) => [studentId, ...prev.filter((id) => id !== studentId)].slice(0, 3));
+  }, []);
+
+  // Clinical Slide-Over Quick-View Drawer & Keyboard Roster Cursor
+  const [quickDrawerStudentId, setQuickDrawerStudentId] = useState<string | null>(null);
+  const [homeHighlightIndex, setHomeHighlightIndex] = useState<number>(-1);
+  const openStudentQuickDrawer = useCallback(
+    (studentId: string) => {
+      if (!studentId) return;
+      recordRecentStudent(studentId);
+      setQuickDrawerStudentId(studentId);
+    },
+    [recordRecentStudent]
+  );
+
+  // Unsaved Changes Navigation Guard
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const [pendingNavAction, setPendingNavAction] = useState<(() => void) | null>(null);
+
+  const requestGuardedNavigation = useCallback(
+    (action: () => void) => {
+      if (hasUnsavedChanges) {
+        setPendingNavAction(() => action);
+        return;
+      }
+      action();
+    },
+    [hasUnsavedChanges]
+  );
+
+  const confirmDiscardAndNavigate = useCallback(() => {
+    const nextAction = pendingNavAction;
+    setPendingNavAction(null);
+    setHasUnsavedChanges(false);
+    nextAction?.();
+  }, [pendingNavAction]);
+
+  useEffect(() => {
+    if (!hasUnsavedChanges) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [hasUnsavedChanges]);
+
+  // Offline & Network Resilience state
+  const [isOffline, setIsOffline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? !navigator.onLine : false
+  );
+
+  // Idle Session Timeout Warning state
+  const lastActivityAtRef = useRef<number>(Date.now());
+  const [sessionWarningRemainingMs, setSessionWarningRemainingMs] = useState<number | null>(null);
+  const [isExtendingSession, setIsExtendingSession] = useState(false);
 
   // Sync hash changes with activeScreen for browser navigation
   useEffect(() => {
@@ -401,11 +534,23 @@ export default function App() {
   const [homeSectionFilter, setHomeSectionFilter] = useState<string>('ALL');
   const [rosterFilter, setRosterFilter] = useState<RosterFilterMode>('all');
   const [mobileHomeTab, setMobileHomeTab] = useState<'roster' | 'visits' | 'bulk'>('roster');
+  const [bulkInitialMode, setBulkInitialMode] = useState<'infirmary' | 'doctor'>('infirmary');
+  const [bulkInitialDoctorVisitId, setBulkInitialDoctorVisitId] = useState<string>('');
+  const [bulkInitialNonce, setBulkInitialNonce] = useState<number>(0);
   const [homeVisibleCount, setHomeVisibleCount] = useState<number>(40);
 
-  // Reset visible roster slice whenever search or filter changes for instant typing
+  const openBulkDoctorVisit = useCallback((doctorVisitId?: string) => {
+    setBulkInitialMode('doctor');
+    setBulkInitialDoctorVisitId(doctorVisitId || '');
+    setBulkInitialNonce((n) => n + 1);
+    setMobileHomeTab('bulk');
+    setActiveScreen('home');
+  }, []);
+
+  // Reset visible roster slice and keyboard highlight whenever search or filter changes
   useEffect(() => {
     setHomeVisibleCount(40);
+    setHomeHighlightIndex(-1);
   }, [deferredHomeSearchQuery, homeSectionFilter, rosterFilter]);
 
   // Scrub legacy caches, reset any stale URL hash to Home on initial load, and warm the crest logo for PDFs
@@ -442,8 +587,16 @@ export default function App() {
     setSheetsSyncHealth(null);
     setSaveErrorBanner(null);
     setShowIncomingDispatches(false);
+    setShowQuickJumpModal(false);
+    setShowShortcutsModal(false);
+    setQuickDrawerStudentId(null);
+    setRecentStudentIds([]);
+    setHasUnsavedChanges(false);
+    setPendingNavAction(null);
+    setSessionWarningRemainingMs(null);
     setPrintReportConfig(null);
     setSelectedProfileStudentId(null);
+    setShowStorePortal(false);
     setActiveScreen('home');
     scrubLegacyLocalStorage();
     if (token) {
@@ -802,14 +955,25 @@ export default function App() {
       document.body.removeChild(link);
       URL.revokeObjectURL(url);
 
+      const successMsg =
+        tab === 'Menstrual Log'
+          ? `Downloaded password-protected workbook: ${filename}`
+          : `Downloaded Excel workbook: ${filename}`;
+      pushToast({
+        variant: 'success',
+        title: 'Excel export ready',
+        description: filename,
+      });
       return {
         ok: true,
-        message:
-          tab === 'Menstrual Log'
-            ? `Downloaded password-protected workbook: ${filename}`
-            : `Downloaded Excel workbook: ${filename}`,
+        message: successMsg,
       };
     } catch {
+      pushToast({
+        variant: 'error',
+        title: 'Export failed',
+        description: 'Network error while downloading the Excel workbook.',
+      });
       return {
         ok: false,
         message: 'Network error while downloading the Excel file. Please try again.',
@@ -859,11 +1023,21 @@ export default function App() {
       document.body.removeChild(link);
       URL.revokeObjectURL(url);
 
+      pushToast({
+        variant: 'success',
+        title: 'Protected PDF ready',
+        description: filename,
+      });
       return {
         ok: true,
         message: `Downloaded password-protected PDF: ${filename}`,
       };
     } catch {
+      pushToast({
+        variant: 'error',
+        title: 'PDF export failed',
+        description: 'Network error while downloading the Menstrual Log PDF.',
+      });
       return {
         ok: false,
         message: 'Network error while downloading the Menstrual Log PDF. Please try again.',
@@ -871,12 +1045,252 @@ export default function App() {
     }
   };
 
-  // Automated 10-second background sync when visible (skips full list re-renders when server data is unchanged)
+  const handleDownloadImportTemplate = async (
+    kind: ExcelImportKind
+  ): Promise<SheetsActionResult> => {
+    try {
+      const res = await authFetch('/api/import/excel/template', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind }),
+      });
+
+      if (!res.ok) {
+        return {
+          ok: false,
+          message: 'Unable to download import template right now.',
+        };
+      }
+
+      const blob = await res.blob();
+      const disposition = res.headers.get('content-disposition') || '';
+      const match = disposition.match(/filename="([^"]+)"/i);
+      const filename =
+        match?.[1] ||
+        (kind === 'students'
+          ? 'SVA_Students_Import_Template.xlsx'
+          : 'SVA_Visits_Import_Template.xlsx');
+
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+
+      return {
+        ok: true,
+        message: `Downloaded ${filename}`,
+      };
+    } catch {
+      return {
+        ok: false,
+        message: 'Network error while downloading template.',
+      };
+    }
+  };
+
+  const handlePreviewExcelImport = async (payload: {
+    kind: ExcelImportKind;
+    fileName: string;
+    fileBase64: string;
+  }): Promise<ExcelImportPreviewActionResult> => {
+    try {
+      const res = await authFetch('/api/import/excel/preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json()) as {
+        status?: string;
+        message?: string;
+        preview?: ExcelImportPreviewSummary;
+      };
+      if (!res.ok || data.status !== 'ok' || !data.preview) {
+        return {
+          ok: false,
+          message: data.message || 'Unable to parse the selected Excel sheet.',
+        };
+      }
+      return {
+        ok: true,
+        preview: data.preview,
+      };
+    } catch {
+      return {
+        ok: false,
+        message: 'Network error while verifying Excel sheet.',
+      };
+    }
+  };
+
+  const handleCommitExcelImport = async (payload: {
+    kind: ExcelImportKind;
+    fileName: string;
+    fileBase64: string;
+  }): Promise<SheetsActionResult> => {
+    try {
+      const res = await authFetch('/api/import/excel/commit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json()) as {
+        status?: string;
+        message?: string;
+        db?: NurseDatabase;
+      };
+      if (!res.ok || data.status !== 'ok') {
+        return {
+          ok: false,
+          message: data.message || 'Unable to import records from this Excel sheet.',
+        };
+      }
+      if (data.db) {
+        setDb(data.db);
+      }
+      const msg = data.message || 'Excel records imported.';
+      pushToast({
+        variant: 'success',
+        title: 'Excel import complete',
+        description: msg,
+      });
+      return {
+        ok: true,
+        message: msg,
+      };
+    } catch {
+      return {
+        ok: false,
+        message: 'Network error while saving imported records.',
+      };
+    }
+  };
+
+  // Offline / Online network resilience detection
   useEffect(() => {
-    if (!currentUser || !authToken || !autoSyncEnabled) return;
+    const handleOffline = () => {
+      setIsOffline(true);
+    };
+    const handleOnline = () => {
+      setIsOffline(false);
+      pushToast({
+        variant: 'info',
+        title: 'Back online',
+        description: 'Connection restored. Live sync has resumed.',
+      });
+      if (authTokenRef.current) {
+        void safeFetchJson('/api/state').then((d) => {
+          if (d && d.status === 'ok') {
+            applyServerStateIfChanged(d, false);
+          }
+        });
+      }
+    };
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [pushToast, safeFetchJson, applyServerStateIfChanged]);
+
+  // Idle Session Timeout Warning (warns at 55 min idle, auto-locks at 60 min)
+  const handleKeepSessionAlive = useCallback(async () => {
+    setIsExtendingSession(true);
+    try {
+      const res = await authFetch('/api/auth/keepalive', { method: 'POST' });
+      if (res.ok) {
+        lastActivityAtRef.current = Date.now();
+        setSessionWarningRemainingMs(null);
+        pushToast({
+          variant: 'success',
+          title: 'Session extended',
+          description: 'Your infirmary terminal session will stay active.',
+        });
+      }
+    } finally {
+      setIsExtendingSession(false);
+    }
+  }, [authFetch, pushToast]);
+
+  useEffect(() => {
+    if (!currentUser || !authToken) return;
+    lastActivityAtRef.current = Date.now();
+
+    const bumpActivity = () => {
+      if (sessionWarningRemainingMs === null) {
+        lastActivityAtRef.current = Date.now();
+      }
+    };
+
+    window.addEventListener('pointerdown', bumpActivity, { passive: true });
+    window.addEventListener('keydown', bumpActivity);
+    window.addEventListener('touchstart', bumpActivity, { passive: true });
+
+    const tickMs = sessionWarningRemainingMs !== null ? 1000 : 15000;
+    const timer = window.setInterval(() => {
+      const idleMs = Date.now() - lastActivityAtRef.current;
+      if (idleMs >= IDLE_LOGOUT_MS) {
+        setSessionWarningRemainingMs(null);
+        handleLogout();
+      } else if (idleMs >= IDLE_WARNING_MS) {
+        setSessionWarningRemainingMs(IDLE_LOGOUT_MS - idleMs);
+      } else if (sessionWarningRemainingMs !== null) {
+        setSessionWarningRemainingMs(null);
+      }
+    }, tickMs);
+
+    return () => {
+      window.removeEventListener('pointerdown', bumpActivity);
+      window.removeEventListener('keydown', bumpActivity);
+      window.removeEventListener('touchstart', bumpActivity);
+      window.clearInterval(timer);
+    };
+  }, [currentUser, authToken, sessionWarningRemainingMs, handleLogout]);
+
+  // Admin-only Security & Activity Audit Log fetch
+  const handleFetchSecurityAudit = useCallback(async (): Promise<SecurityAuditPayload> => {
+    try {
+      const res = await authFetch('/api/security/status');
+      const ct = res.headers.get('content-type') || '';
+      const data = ct.includes('application/json')
+        ? ((await res.json()) as Record<string, unknown>)
+        : null;
+      if (!res.ok || !data || data.status !== 'ok') {
+        return {
+          ok: false,
+          message:
+            (data && typeof data.message === 'string' && data.message) ||
+            'Unable to load security activity log.',
+        };
+      }
+      return {
+        ok: true,
+        activeSessions: Number(data.activeSessions) || 0,
+        hashedUsersCount: Number(data.hashedUsersCount) || 0,
+        totalUsersCount: Number(data.totalUsersCount) || 0,
+        recentEvents: Array.isArray(data.recentEvents)
+          ? (data.recentEvents as SecurityAuditEventItem[])
+          : [],
+      };
+    } catch {
+      return {
+        ok: false,
+        message: 'Network error while fetching security activity log.',
+      };
+    }
+  }, [authFetch]);
+
+  // Automated 10-second background sync when visible & online (skips full list re-renders when server data is unchanged)
+  useEffect(() => {
+    if (!currentUser || !authToken || !autoSyncEnabled || isOffline) return;
 
     const refreshIfChanged = () => {
       if (document.visibilityState !== 'visible') return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
       void safeFetchJson('/api/state').then((d) => {
         if (d && d.status === 'ok') {
           applyServerStateIfChanged(d, false);
@@ -890,7 +1304,7 @@ export default function App() {
       document.removeEventListener('visibilitychange', refreshIfChanged);
       window.clearInterval(intervalId);
     };
-  }, [autoSyncEnabled, currentUser, authToken, safeFetchJson, applyServerStateIfChanged]);
+  }, [autoSyncEnabled, currentUser, authToken, isOffline, safeFetchJson, applyServerStateIfChanged]);
 
   const handleSaveVisit = async (input: VisitFormInput): Promise<VisitRecord> => {
     const visitId = generatePermanentId('VIS', [
@@ -902,6 +1316,22 @@ export default function App() {
     const stuName = student?.full_name || '';
     const stuSec = student?.section || '';
     const stuRoll = student?.roll_number || '';
+
+    const combinedMed =
+      input.medicine_status === 'given'
+        ? combineMedicineLinesForStorage(
+            {
+              medicine_name: input.medicine_name,
+              dosage: input.dosage,
+              dosage_unit: input.dosage_unit,
+              route: input.route,
+              medicine_id: input.medicine_id,
+              medicine_qty: input.medicine_qty,
+              medicine_deduct_mode: input.medicine_deduct_mode,
+            },
+            input.extra_medicines
+          )
+        : null;
 
     const newVisit: VisitRecord = {
       visit_id: visitId,
@@ -923,15 +1353,32 @@ export default function App() {
           ? 'None (No medicine given)'
           : input.medicine_status === 'not_recorded'
             ? 'Not recorded'
-            : input.medicine_name.trim(),
+            : combinedMed?.medicine_name || input.medicine_name.trim(),
       medicine_id: input.medicine_status === 'given' ? input.medicine_id : undefined,
       medicine_qty: input.medicine_status === 'given' ? input.medicine_qty : undefined,
+      extra_medicines:
+        input.medicine_status === 'given' ? combinedMed?.extra_medicines : undefined,
       item_id: input.item_id,
       item_name: input.item_name,
       item_qty: input.item_qty,
-      dosage: input.medicine_status === 'given' ? input.dosage.trim() : '',
-      dosage_unit: input.medicine_status === 'given' ? input.dosage_unit.trim() : '',
-      route: input.medicine_status === 'given' ? input.route.trim() : '',
+      dosage:
+        input.medicine_status === 'given'
+          ? combinedMed
+            ? combinedMed.dosage
+            : input.dosage.trim()
+          : '',
+      dosage_unit:
+        input.medicine_status === 'given'
+          ? combinedMed
+            ? combinedMed.dosage_unit
+            : input.dosage_unit.trim()
+          : '',
+      route:
+        input.medicine_status === 'given'
+          ? combinedMed
+            ? combinedMed.route
+            : input.route.trim()
+          : '',
       administration_time:
         input.medicine_status === 'given'
           ? normalizeTimeOnlyString(input.administration_time.trim())
@@ -980,7 +1427,25 @@ export default function App() {
         }
         setDb(normalizeDatabaseSections(data.db as NurseDatabase));
       }
-      return (data?.visit as VisitRecord) || newVisit;
+      const savedRecord = (data?.visit as VisitRecord) || newVisit;
+      const formattedStuName = formatStudentName(stuName) || stuName;
+      pushToast({
+        variant: 'success',
+        title: 'Visit recorded',
+        description: formattedStuName
+          ? `${formattedStuName} · ${savedRecord.reason}`
+          : savedRecord.reason,
+        actionLabel: student ? 'Print Slip' : undefined,
+        onAction: student
+          ? () =>
+              setPrintReportConfig({
+                type: 'single-visit',
+                student,
+                visit: savedRecord,
+              })
+          : undefined,
+      });
+      return savedRecord;
     } catch (err) {
       setDb((prev) => ({
         ...prev,
@@ -1008,6 +1473,7 @@ export default function App() {
           action: 'recordBulkVisits',
           studentIds: payload.studentIds,
           template: payload.template,
+          ...(payload.doctor_visit ? { doctor_visit: payload.doctor_visit } : {}),
           deviceId,
         }),
       });
@@ -1034,10 +1500,30 @@ export default function App() {
         }
         setDb(normalizeDatabaseSections(data.db as NurseDatabase));
       }
+      const savedCount = Number(data?.count) || payload.studentIds.length;
+      const doctorCasesRecorded = Number(data?.doctorCasesRecorded) || undefined;
+      const doctorName =
+        typeof data?.doctorName === 'string'
+          ? data.doctorName
+          : payload.doctor_visit?.doctor_name;
+      pushToast({
+        variant: 'success',
+        title: payload.doctor_visit ? 'Doctor consultations recorded' : 'Group visits recorded',
+        description: payload.doctor_visit
+          ? `${doctorCasesRecorded || savedCount} ${
+              (doctorCasesRecorded || savedCount) === 1 ? 'student consultation' : 'student consultations'
+            } saved${doctorName ? ` under ${doctorName}` : ''}.`
+          : `${savedCount} ${savedCount === 1 ? 'student visit' : 'student visits'} saved.`,
+      });
       return {
-        count: Number(data?.count) || payload.studentIds.length,
+        count: savedCount,
         totalMedDeducted: Number(data?.totalMedDeducted) || 0,
         totalItemDeducted: Number(data?.totalItemDeducted) || 0,
+        doctorCasesRecorded,
+        doctorName,
+        openContainerSummary: data?.openContainerSummary
+          ? (data.openContainerSummary as BulkVisitResult['openContainerSummary'])
+          : undefined,
       };
     } catch (err) {
       if (err instanceof Error && err.message) {
@@ -1086,11 +1572,64 @@ export default function App() {
     }
   };
 
+  const handleSaveCustomDropdownOptions = useCallback(
+    async (customDropdownOptions: Record<string, string[]>) => {
+      if (!authToken) return;
+      try {
+        const res = await authFetch('/api/action', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'saveCustomDropdownOptions',
+            custom_dropdown_options: customDropdownOptions,
+            deviceId,
+          }),
+        });
+        if (!res.ok) return;
+        const ct = res.headers.get('content-type') || '';
+        const data = ct.includes('application/json')
+          ? ((await res.json()) as Record<string, unknown>)
+          : null;
+        if (data?.db) {
+          if (typeof data.updatedAt === 'string') {
+            lastServerUpdatedAtRef.current = data.updatedAt;
+          }
+          setDb(normalizeDatabaseSections(data.db as NurseDatabase));
+        }
+      } catch {
+        // Non-fatal: remains cached locally and will merge on next update
+      }
+    },
+    [authToken, authFetch, deviceId]
+  );
+
+  // Sync shared custom dropdown options between local store and server database / Google Sheets
+  useEffect(() => {
+    const { merged, hasLocalAdditions } = hydrateCustomDropdownStoreFromServer(
+      db.settings?.custom_dropdown_options
+    );
+    if (
+      hasLocalAdditions &&
+      currentUser &&
+      authToken &&
+      lastServerUpdatedAtRef.current
+    ) {
+      void handleSaveCustomDropdownOptions(merged);
+    }
+  }, [db.settings?.custom_dropdown_options, currentUser, authToken, handleSaveCustomDropdownOptions]);
+
+  useEffect(() => {
+    if (!currentUser || !authToken) return;
+    return registerCustomDropdownServerSync((nextMap) => {
+      void handleSaveCustomDropdownOptions(nextMap);
+    });
+  }, [currentUser, authToken, handleSaveCustomDropdownOptions]);
+
   // Rescue any legacy browser-only custom presets into server database once after login
   const legacyPresetsMigratedRef = useRef(false);
   useEffect(() => {
     if (legacyPresetsMigratedRef.current) return;
-    if (!currentUser || !authToken || currentUser.role === 'warden') return;
+    if (!currentUser || !authToken || currentUser.role === 'store') return;
     if (!lastServerUpdatedAtRef.current) return;
     legacyPresetsMigratedRef.current = true;
     try {
@@ -1291,7 +1830,7 @@ export default function App() {
       ),
     }));
 
-    await postAdminMutation(
+    const res = await postAdminMutation(
       {
         action: 'updateVisitOutcome',
         visit_id: visit.visit_id,
@@ -1301,6 +1840,21 @@ export default function App() {
         ? 'Marked student as resting in infirmary bed.'
         : 'Marked student as returned to class.'
     );
+    if (res.ok) {
+      const stuName =
+        formatStudentName(
+          visit.student_name ||
+            db.students.find((s) => s.student_id === visit.student_id)?.full_name
+        ) || '';
+      pushToast({
+        variant: 'success',
+        title:
+          targetStatus === 'bed_rest'
+            ? 'Resting in infirmary'
+            : 'Returned to class',
+        description: stuName || undefined,
+      });
+    }
   };
 
   const handleCreateClass = async (className: string): Promise<AdminActionResult> => {
@@ -1406,10 +1960,18 @@ export default function App() {
     reason?: 'adjustment' | 'bill_restock';
     notes?: string;
   }): Promise<OperationsActionResult> => {
-    return postAdminMutation(
+    const res = await postAdminMutation(
       { action: 'adjustStock', ...payload },
       `Stock ${payload.change_qty > 0 ? 'increased' : 'deducted'} by ${Math.abs(payload.change_qty)}.`
     );
+    if (res.ok) {
+      pushToast({
+        variant: 'success',
+        title: 'Stock updated',
+        description: res.message,
+      });
+    }
+    return res;
   };
 
   const handleCreateBill = async (
@@ -1730,6 +2292,9 @@ export default function App() {
     initialReason: string = '',
     initialNotes: string = ''
   ) => {
+    if (studentId) {
+      recordRecentStudent(studentId);
+    }
     setPreselectedStudentIdForVisit(studentId);
     setPreselectedReasonForVisit(initialReason);
     setPreselectedNotesForVisit(initialNotes);
@@ -1753,7 +2318,7 @@ export default function App() {
       roll_number: student.roll_number,
       reason,
       notes: notes || undefined,
-      dispatched_by: currentUser?.displayName || 'Hostel Warden',
+      dispatched_by: currentUser?.displayName || 'Infirmary Staff',
       dispatched_at: new Date().toISOString(),
       status: 'in_transit',
     };
@@ -1812,16 +2377,17 @@ export default function App() {
       'pass arrival update'
     );
 
-    // Open visit entry form pre-filled with student and warden's reason and notes
+    // Open visit entry form pre-filled with student and pass reason/notes
     setShowIncomingDispatches(false);
     startNewVisitForStudent(
       dispatch.student_id,
       dispatch.reason,
-      dispatch.notes ? `Warden Note: ${dispatch.notes}` : ''
+      dispatch.notes ? `Pass Note: ${dispatch.notes}` : ''
     );
   };
 
   const openStudentProfile = (studentId: string) => {
+    recordRecentStudent(studentId);
     setSelectedProfileStudentId(studentId);
     setActiveScreen('students');
   };
@@ -1833,7 +2399,7 @@ export default function App() {
   );
 
   const isVisitCurrentlyResting = useCallback((visit: VisitRecord): boolean => {
-    const combined = `${visit.notes || ''} ${visit.action_taken || ''}`.toLowerCase();
+    const combined = `${stripRichFormatting(visit.notes || '')} ${stripRichFormatting(visit.action_taken || '')}`.toLowerCase();
     const hasBedRest =
       combined.includes('resting in infirmary') ||
       combined.includes('infirmary bed');
@@ -1845,10 +2411,6 @@ export default function App() {
     () => todayEntries.filter((entry) => isVisitCurrentlyResting(entry.visit)),
     [todayEntries, isVisitCurrentlyResting]
   );
-
-  const quickJumpResults = useMemo(() => {
-    return searchStudents(db.students, quickJumpQuery, 'ALL').slice(0, 8);
-  }, [db.students, quickJumpQuery]);
 
   const visitedTodayStudentIds = useMemo(() => {
     const set = new Set<string>();
@@ -1871,6 +2433,85 @@ export default function App() {
   const activeDispatches = useMemo(() => {
     return (db.dispatches || []).filter((d) => d.status === 'in_transit');
   }, [db.dispatches]);
+
+  // Daily-local acknowledgment state for Alerts & Reminders bell
+  const [acknowledgedAlertIds, setAcknowledgedAlertIds] = useState<Set<string>>(() =>
+    loadAcknowledgedAlertIds(todayDate)
+  );
+  useEffect(() => {
+    setAcknowledgedAlertIds(loadAcknowledgedAlertIds(todayDate));
+  }, [todayDate]);
+
+  const handleToggleAcknowledgeAlert = useCallback(
+    (alertId: string) => {
+      setAcknowledgedAlertIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(alertId)) next.delete(alertId);
+        else next.add(alertId);
+        saveAcknowledgedAlertIds(todayDate, next);
+        return next;
+      });
+    },
+    [todayDate]
+  );
+
+  const handleClearAcknowledgedAlerts = useCallback(() => {
+    const empty = new Set<string>();
+    setAcknowledgedAlertIds(empty);
+    saveAcknowledgedAlertIds(todayDate, empty);
+  }, [todayDate]);
+
+  const alertsSummary = useMemo(
+    () =>
+      buildInfirmaryAlerts({
+        students: db.students,
+        visits: db.visits,
+        healthProfiles: db.healthProfiles,
+        dispatches: db.dispatches,
+        opdRecords: db.opdRecords,
+        doctorVisitCases: db.doctorVisitCases,
+        // Confidential menstrual cycle alerts are computed strictly for Nurse & Admin
+        menstrualLogs:
+          currentUser?.role === 'nurse' || currentUser?.role === 'admin'
+            ? db.menstrualLogs
+            : [],
+        todayDate,
+        isVisitCurrentlyResting,
+      }),
+    [
+      db.students,
+      db.visits,
+      db.healthProfiles,
+      db.dispatches,
+      db.opdRecords,
+      db.doctorVisitCases,
+      db.menstrualLogs,
+      currentUser?.role,
+      todayDate,
+      isVisitCurrentlyResting,
+    ]
+  );
+
+  const activeAlerts = useMemo(
+    () => alertsSummary.items.filter((a) => !a.canAcknowledge || !acknowledgedAlertIds.has(a.id)),
+    [alertsSummary.items, acknowledgedAlertIds]
+  );
+  const activeAlertCount = activeAlerts.length;
+  const activeOngoingAlertCount = useMemo(
+    () => activeAlerts.filter((a) => a.category === 'ongoing').length,
+    [activeAlerts]
+  );
+  const activeMenstrualAlertCount = useMemo(
+    () => activeAlerts.filter((a) => a.category === 'menstrual').length,
+    [activeAlerts]
+  );
+  const bellTooltipText = useMemo(() => {
+    if (activeAlertCount === 0) return 'Alerts & reminders (all clear)';
+    const parts: string[] = [];
+    if (activeOngoingAlertCount > 0) parts.push(`${activeOngoingAlertCount} ongoing`);
+    if (activeMenstrualAlertCount > 0) parts.push(`${activeMenstrualAlertCount} menstrual`);
+    return `Alerts: ${parts.join(' · ')}`;
+  }, [activeAlertCount, activeOngoingAlertCount, activeMenstrualAlertCount]);
 
   const homeQuickSummary = useMemo(() => {
     let schoolToday = 0;
@@ -2023,52 +2664,79 @@ export default function App() {
       setSheetsSyncHealth(null);
     }
     setSelectedProfileStudentId(null);
+    setShowStorePortal(false);
     setActiveScreen('home');
     if (typeof window !== 'undefined' && window.location.hash) {
       window.history.replaceState(null, '', window.location.pathname + window.location.search);
     }
   };
 
-  // Desktop keyboard shortcuts: 'Ctrl+K'/'Cmd+K' opens Global Quick-Jump Student Finder, '/' focuses student search, 'n' opens Record Visit
+  // Desktop keyboard shortcuts: 'Ctrl+K'/'Cmd+K' or 'Ctrl+/'/'Cmd+/' opens Command Palette, '?' toggles Shortcuts, '/' focuses student search, 'n' opens Record Visit, 'b' opens Group/Bulk Visit
   useEffect(() => {
-    if (!currentUser || !authToken || currentUser.role === 'warden') return;
+    if (!currentUser || !authToken || currentUser.role === 'store' || showStorePortal) return;
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') {
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        !e.altKey &&
+        (e.key.toLowerCase() === 'k' || e.key === '/')
+      ) {
         e.preventDefault();
-        setQuickJumpQuery('');
+        setShowShortcutsModal(false);
         setShowQuickJumpModal((prev) => !prev);
         return;
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      const inEditable =
+        tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable;
+      if (inEditable) return;
+
+      if (e.key === '?' && !showQuickJumpModal && !showIncomingDispatches && !printReportConfig) {
+        e.preventDefault();
+        setShowShortcutsModal((prev) => !prev);
+        return;
+      }
+
       if (
         showQuickJumpModal ||
+        showShortcutsModal ||
         showIncomingDispatches ||
         printReportConfig ||
         document.querySelector('[role="dialog"]')
       ) {
         return;
       }
-      const target = e.target as HTMLElement | null;
-      const tag = target?.tagName?.toLowerCase();
-      if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) {
-        return;
-      }
+
       if (e.key === '/') {
         e.preventDefault();
-        if (activeScreen !== 'home') {
-          setActiveScreen('home');
-        }
-        requestAnimationFrame(() => {
-          const el = document.getElementById('home-student-search') as HTMLInputElement | null;
-          el?.focus();
-          el?.select();
+        requestGuardedNavigation(() => {
+          if (activeScreen !== 'home') {
+            setActiveScreen('home');
+          }
+          requestAnimationFrame(() => {
+            const el = document.getElementById('home-student-search') as HTMLInputElement | null;
+            el?.focus();
+            el?.select();
+          });
         });
       } else if (e.key === 'n' || e.key === 'N') {
         if (activeScreen !== 'new-visit') {
           e.preventDefault();
-          startNewVisitForStudent(
-            activeScreen === 'students' && selectedProfileStudentId ? selectedProfileStudentId : ''
-          );
+          requestGuardedNavigation(() => {
+            startNewVisitForStudent(
+              activeScreen === 'students' && selectedProfileStudentId ? selectedProfileStudentId : ''
+            );
+          });
+        }
+      } else if (e.key === 'b' || e.key === 'B') {
+        if (!(activeScreen === 'home' && mobileHomeTab === 'bulk')) {
+          e.preventDefault();
+          requestGuardedNavigation(() => {
+            setSelectedProfileStudentId(null);
+            setActiveScreen('home');
+            setMobileHomeTab('bulk');
+          });
         }
       }
     };
@@ -2078,10 +2746,14 @@ export default function App() {
     currentUser,
     authToken,
     activeScreen,
+    mobileHomeTab,
     selectedProfileStudentId,
     showQuickJumpModal,
+    showShortcutsModal,
     showIncomingDispatches,
+    showStorePortal,
     printReportConfig,
+    requestGuardedNavigation,
   ]);
 
   const pageTransitionKey =
@@ -2115,23 +2787,17 @@ export default function App() {
         : 'students-directory'
       : effectiveScreen;
 
-  // Warden portal view for hostel staff
-  if (currentUser.role === 'warden') {
+  // School Store portal view (strictly isolated UI & DB for storekeeper, plus quick switcher for Admin)
+  if (currentUser.role === 'store' || (currentUser.role === 'admin' && showStorePortal)) {
     return (
-      <SmartAutocompleteProvider db={db}>
-        <WardenPortalView
-          currentUser={currentUser}
-          students={db.students}
-          availableClasses={homeAvailableSections}
-          visits={db.visits}
-          measurements={db.measurements}
-          healthProfiles={db.healthProfiles}
-          dispatches={db.dispatches || []}
-          onDispatchStudent={handleDispatchStudent}
-          onCancelDispatch={handleCancelDispatch}
-          onLogout={handleLogout}
-        />
-      </SmartAutocompleteProvider>
+      <StorePortalView
+        currentUser={currentUser}
+        authToken={authToken || ''}
+        onLogout={handleLogout}
+        onBackToInfirmary={
+          currentUser.role === 'admin' ? () => setShowStorePortal(false) : undefined
+        }
+      />
     );
   }
 
@@ -2144,21 +2810,85 @@ export default function App() {
     );
   }
 
+  const handleExecuteCommandItem = (item: CommandPaletteItem) => {
+    setShowQuickJumpModal(false);
+    const act = item.action;
+    switch (act.kind) {
+      case 'shortcuts':
+        setShowShortcutsModal(true);
+        return;
+      case 'print-today':
+        setPrintReportConfig({
+          type: 'daily-log',
+          date: todayDate,
+          entries: todayEntries,
+        });
+        return;
+      case 'lock':
+        requestGuardedNavigation(handleLogout);
+        return;
+      case 'new-visit':
+        requestGuardedNavigation(() => startNewVisitForStudent(act.studentId || ''));
+        return;
+      case 'student-profile':
+        requestGuardedNavigation(() => openStudentProfile(act.studentId));
+        return;
+      case 'group-visit':
+        requestGuardedNavigation(() => {
+          setSelectedProfileStudentId(null);
+          setMobileHomeTab('bulk');
+          setActiveScreen('home');
+        });
+        return;
+      case 'hostel-passes':
+        setShowIncomingDispatches(true);
+        return;
+      case 'medicine':
+      case 'item':
+        requestGuardedNavigation(() => setActiveScreen('operations'));
+        return;
+      case 'screen':
+        requestGuardedNavigation(() => {
+          if (act.screen === 'home') {
+            setSelectedProfileStudentId(null);
+            setMobileHomeTab('roster');
+            setActiveScreen('home');
+          } else if (act.screen === 'student-sheet') {
+            openStudentSheet(homeSectionFilter);
+          } else if (act.screen === 'programs') {
+            openProgramsTab(act.programsTab || 'hub');
+          } else if (act.screen === 'admin-panel') {
+            if (isAdmin) openAdminTab('users');
+          } else {
+            setActiveScreen(act.screen);
+          }
+        });
+        return;
+    }
+  };
+
   return (
     <SmartAutocompleteProvider db={db}>
-    <div className="min-h-screen flex flex-col bg-[#FAFAFA] text-zinc-950 selection:bg-zinc-900 selection:text-white">
+    <div
+      data-density={density}
+      className={`min-h-screen flex flex-col bg-[#FAFAFA] text-zinc-950 selection:bg-zinc-900 selection:text-white ${
+        density === 'compact' ? 'density-compact' : ''
+      }`}
+    >
       {/* DESKTOP HEADER */}
-      <header className="no-print hidden sm:flex sticky top-0 z-30 chrome-sticky bg-white border-b border-zinc-200/80 px-8 h-16 items-center justify-between gap-8">
+      <header className="no-print hidden sm:flex sticky top-0 z-30 chrome-sticky bg-white border-b border-zinc-200/80 px-8 h-16 items-center justify-between gap-6">
         {/* Zone 1: Official Crest + School Name */}
         <a
           href="#home"
           onClick={(e) => {
             e.preventDefault();
-            setSelectedProfileStudentId(null);
-            setMobileHomeTab('roster');
-            setActiveScreen('home');
+            requestGuardedNavigation(() => {
+              setSelectedProfileStudentId(null);
+              setMobileHomeTab('roster');
+              setActiveScreen('home');
+            });
           }}
-          className="flex items-center gap-3 text-base font-semibold tracking-tight text-zinc-950 whitespace-nowrap shrink-0 font-display min-w-0"
+          className="flex items-center gap-2.5 text-[15px] font-semibold tracking-tight text-zinc-950 whitespace-nowrap shrink-0 font-display min-w-0"
         >
           <img
             src={SCHOOL_LOGO_URL}
@@ -2169,28 +2899,30 @@ export default function App() {
               }
             }}
             alt={`${SCHOOL_NAME} logo`}
-            className="h-11 w-auto object-contain shrink-0 sva-logo-crisp"
+            className="h-9 w-auto object-contain shrink-0 sva-logo-crisp"
           />
           <span className="truncate">{SCHOOL_NAME}</span>
         </a>
 
-        {/* Zone 2: Clean 5-Item Navigation Bar */}
+        {/* Zone 2: Calm 5-Link Clinical Navigation Bar */}
         <nav
           aria-label="Primary navigation"
-          className="flex items-center justify-center gap-1 text-sm font-medium text-zinc-500"
+          className="flex items-center justify-center gap-1.5 text-sm font-medium text-zinc-500 h-16"
         >
           <a
             href="#home"
             onClick={(e) => {
               e.preventDefault();
-              setSelectedProfileStudentId(null);
-              setMobileHomeTab('roster');
-              setActiveScreen('home');
+              requestGuardedNavigation(() => {
+                setSelectedProfileStudentId(null);
+                setMobileHomeTab('roster');
+                setActiveScreen('home');
+              });
             }}
-            className={`px-3 py-1.5 rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 ${
+            className={`relative h-16 px-3 flex items-center transition-colors duration-150 whitespace-nowrap shrink-0 ${
               effectiveScreen === 'home' || effectiveScreen === 'students'
-                ? 'text-zinc-950 bg-zinc-100/90 font-semibold'
-                : 'hover:text-zinc-900 hover:bg-zinc-50'
+                ? 'text-zinc-950 font-semibold after:content-[""] after:absolute after:bottom-0 after:left-2.5 after:right-2.5 after:h-[2px] after:rounded-full after:bg-zinc-900'
+                : 'hover:text-zinc-900'
             }`}
           >
             Infirmary
@@ -2199,12 +2931,12 @@ export default function App() {
             href="#sheet"
             onClick={(e) => {
               e.preventDefault();
-              openStudentSheet(homeSectionFilter);
+              requestGuardedNavigation(() => openStudentSheet(homeSectionFilter));
             }}
-            className={`px-3 py-1.5 rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 ${
+            className={`relative h-16 px-3 flex items-center transition-colors duration-150 whitespace-nowrap shrink-0 ${
               effectiveScreen === 'student-sheet'
-                ? 'text-zinc-950 bg-zinc-100/90 font-semibold'
-                : 'hover:text-zinc-900 hover:bg-zinc-50'
+                ? 'text-zinc-950 font-semibold after:content-[""] after:absolute after:bottom-0 after:left-2.5 after:right-2.5 after:h-[2px] after:rounded-full after:bg-zinc-900'
+                : 'hover:text-zinc-900'
             }`}
           >
             Vitals
@@ -2213,12 +2945,12 @@ export default function App() {
             href="#daily-log"
             onClick={(e) => {
               e.preventDefault();
-              setActiveScreen('daily-log');
+              requestGuardedNavigation(() => setActiveScreen('daily-log'));
             }}
-            className={`px-3.5 py-1.5 rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 ${
+            className={`relative h-16 px-3 flex items-center transition-colors duration-150 whitespace-nowrap shrink-0 ${
               effectiveScreen === 'daily-log'
-                ? 'text-zinc-950 bg-zinc-100/90 font-semibold'
-                : 'hover:text-zinc-900 hover:bg-zinc-50'
+                ? 'text-zinc-950 font-semibold after:content-[""] after:absolute after:bottom-0 after:left-2.5 after:right-2.5 after:h-[2px] after:rounded-full after:bg-zinc-900'
+                : 'hover:text-zinc-900'
             }`}
           >
             Daily Log
@@ -2227,12 +2959,12 @@ export default function App() {
             href="#operations"
             onClick={(e) => {
               e.preventDefault();
-              setActiveScreen('operations');
+              requestGuardedNavigation(() => setActiveScreen('operations'));
             }}
-            className={`px-3.5 py-1.5 rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 ${
+            className={`relative h-16 px-3 flex items-center transition-colors duration-150 whitespace-nowrap shrink-0 ${
               effectiveScreen === 'operations'
-                ? 'text-zinc-950 bg-zinc-100/90 font-semibold'
-                : 'hover:text-zinc-900 hover:bg-zinc-50'
+                ? 'text-zinc-950 font-semibold after:content-[""] after:absolute after:bottom-0 after:left-2.5 after:right-2.5 after:h-[2px] after:rounded-full after:bg-zinc-900'
+                : 'hover:text-zinc-900'
             }`}
           >
             Stock &amp; Bills
@@ -2241,86 +2973,62 @@ export default function App() {
             href="#programs"
             onClick={(e) => {
               e.preventDefault();
-              openProgramsTab('hub');
+              requestGuardedNavigation(() => openProgramsTab('hub'));
             }}
-            className={`px-3.5 py-1.5 rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 ${
+            className={`relative h-16 px-3 flex items-center transition-colors duration-150 whitespace-nowrap shrink-0 ${
               effectiveScreen === 'programs'
-                ? 'text-zinc-950 bg-zinc-100/90 font-semibold'
-                : 'hover:text-zinc-900 hover:bg-zinc-50'
+                ? 'text-zinc-950 font-semibold after:content-[""] after:absolute after:bottom-0 after:left-2.5 after:right-2.5 after:h-[2px] after:rounded-full after:bg-zinc-900'
+                : 'hover:text-zinc-900'
             }`}
           >
             Programs
           </a>
-          <a
-            href="#downloads"
-            onClick={(e) => {
-              e.preventDefault();
-              setActiveScreen('sheets-setup');
-            }}
-            className={`px-3.5 py-1.5 rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 ${
-              effectiveScreen === 'sheets-setup'
-                ? 'text-zinc-950 bg-zinc-100/90 font-semibold'
-                : 'hover:text-zinc-900 hover:bg-zinc-50'
-            }`}
-          >
-            Exports
-          </a>
-          {isAdmin && (
-            <a
-              href="#admin"
-              onClick={(e) => {
-                e.preventDefault();
-                setActiveScreen('admin-panel');
-              }}
-              className={`px-3.5 py-1.5 rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 ${
-                effectiveScreen === 'admin-panel'
-                  ? 'text-zinc-950 bg-zinc-100/90 font-semibold'
-                  : 'hover:text-zinc-900 hover:bg-zinc-50'
-              }`}
-            >
-              Admin
-            </a>
-          )}
         </nav>
 
-        {/* Zone 3: Quick-Jump Finder + Compact Passes Indicator + Primary Action + Quiet Lock */}
+        {/* Zone 3: Quick Search Icon + Passes Indicator + Primary Action + Staff Menu */}
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
-            data-testid="global-quick-jump-trigger"
-            onClick={() => {
-              setQuickJumpQuery('');
-              setShowQuickJumpModal(true);
-            }}
-            title="Quick-jump student finder (Ctrl+K)"
-            className="h-9 px-2.5 text-xs font-medium text-zinc-600 bg-zinc-50/90 hover:bg-zinc-100 hover:text-zinc-950 border border-zinc-200/90 rounded-xl transition-colors duration-150 flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+            onClick={() => setShowQuickJumpModal(true)}
+            aria-label="Quick search students, medicines, and pages (Ctrl+K)"
+            title="Quick Search (Ctrl+K)"
+            className="h-9 w-9 rounded-xl text-zinc-500 hover:text-zinc-950 hover:bg-zinc-100 transition-colors duration-150 flex items-center justify-center shrink-0 cursor-pointer"
           >
-            <Search className="w-3.5 h-3.5 text-zinc-400" />
-            <span className="hidden xl:inline">Find Student</span>
-            <kbd className="px-1.5 py-0.5 text-[10px] font-mono font-semibold text-zinc-500 bg-white border border-zinc-200/90 rounded-md">
-              Ctrl K
-            </kbd>
+            <Search className="w-4 h-4" />
           </button>
 
           <button
             type="button"
+            data-testid="desktop-alerts-bell-btn"
             onClick={() => setShowIncomingDispatches(true)}
-            aria-label="Incoming hostel passes"
-            title={
-              activeDispatches.length > 0
-                ? `${activeDispatches.length} incoming hostel pass(es)`
-                : 'Hostel passes (none waiting)'
-            }
-            className={`h-9 px-2.5 text-xs font-semibold rounded-xl transition-colors duration-150 flex items-center gap-1.5 whitespace-nowrap shrink-0 border cursor-pointer ${
-              activeDispatches.length > 0
-                ? 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
-                : 'bg-white text-zinc-500 border-zinc-200/90 hover:text-zinc-900 hover:bg-zinc-50'
+            aria-label={bellTooltipText}
+            title={bellTooltipText}
+            className={`h-9 px-2.5 text-xs font-semibold rounded-xl transition-colors duration-150 flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+              activeAlertCount > 0
+                ? activeMenstrualAlertCount > 0 && activeOngoingAlertCount === 0
+                  ? 'bg-rose-50 text-rose-900 border border-rose-200 hover:bg-rose-100'
+                  : 'bg-amber-50 text-amber-900 border border-amber-300 hover:bg-amber-100'
+                : 'text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100'
             }`}
           >
-            <Bell className={`w-4 h-4 ${activeDispatches.length > 0 ? 'text-amber-600' : 'text-zinc-400'}`} />
-            {activeDispatches.length > 0 && (
-              <span className="tabular-nums text-xs font-semibold text-amber-900">
-                {activeDispatches.length}
+            <Bell
+              className={`w-4 h-4 ${
+                activeAlertCount > 0
+                  ? activeMenstrualAlertCount > 0 && activeOngoingAlertCount === 0
+                    ? 'text-rose-600'
+                    : 'text-amber-600'
+                  : ''
+              }`}
+            />
+            {activeAlertCount > 0 && (
+              <span
+                className={`tabular-nums text-xs font-semibold ${
+                  activeMenstrualAlertCount > 0 && activeOngoingAlertCount === 0
+                    ? 'text-rose-900'
+                    : 'text-amber-900'
+                }`}
+              >
+                {activeAlertCount}
               </span>
             )}
           </button>
@@ -2328,27 +3036,36 @@ export default function App() {
           <button
             type="button"
             onClick={() =>
-              startNewVisitForStudent(
-                activeScreen === 'students' && selectedProfileStudentId
-                  ? selectedProfileStudentId
-                  : ''
+              requestGuardedNavigation(() =>
+                startNewVisitForStudent(
+                  activeScreen === 'students' && selectedProfileStudentId
+                    ? selectedProfileStudentId
+                    : ''
+                )
               )
             }
+            title="Record New Visit (Shortcut: N)"
             className="h-9 px-3.5 text-xs font-semibold rounded-xl transition-colors duration-150 flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-zinc-900 text-white hover:bg-zinc-800 cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5 stroke-[2.25]" />
             <span>Record Visit</span>
           </button>
 
-          <button
-            type="button"
-            onClick={handleLogout}
-            aria-label="Lock infirmary terminal"
-            title="Lock infirmary terminal"
-            className="h-9 w-9 text-zinc-400 bg-white border border-zinc-200/90 rounded-xl hover:text-zinc-900 hover:bg-zinc-50 transition-colors duration-150 flex items-center justify-center shrink-0 cursor-pointer"
-          >
-            <LogOut className="w-4 h-4" />
-          </button>
+          <StaffAccountMenu
+            currentUser={currentUser}
+            density={density}
+            onChangeDensity={handleChangeDensity}
+            onOpenQuickSearch={() => setShowQuickJumpModal(true)}
+            onOpenExports={() => requestGuardedNavigation(() => setActiveScreen('sheets-setup'))}
+            onOpenAdmin={
+              isAdmin ? () => requestGuardedNavigation(() => openAdminTab('users')) : undefined
+            }
+            onOpenShortcuts={() => setShowShortcutsModal(true)}
+            onOpenAdminAudit={
+              isAdmin ? () => requestGuardedNavigation(() => openAdminTab('audit')) : undefined
+            }
+            onLogout={() => requestGuardedNavigation(handleLogout)}
+          />
         </div>
       </header>
 
@@ -2358,7 +3075,7 @@ export default function App() {
           <div className="flex items-center justify-between w-full gap-2">
             <button
               type="button"
-              onClick={() => setActiveScreen('home')}
+              onClick={() => requestGuardedNavigation(() => setActiveScreen('home'))}
               className="h-8 px-2.5 text-xs font-medium text-zinc-700 bg-zinc-100/80 rounded-lg flex items-center gap-1.5 active:bg-zinc-200 shrink-0"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
@@ -2373,7 +3090,7 @@ export default function App() {
           <div className="flex items-center justify-between w-full gap-2">
             <button
               type="button"
-              onClick={() => setActiveScreen('home')}
+              onClick={() => requestGuardedNavigation(() => setActiveScreen('home'))}
               className="h-8 px-2.5 text-xs font-medium text-zinc-700 bg-zinc-100/80 rounded-lg flex items-center gap-1.5 active:bg-zinc-200 shrink-0"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
@@ -2475,19 +3192,45 @@ export default function App() {
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
+                onClick={() => setShowQuickJumpModal(true)}
+                aria-label="Quick search"
+                title="Quick search"
+                className="h-8 w-8 rounded-lg bg-white border border-zinc-200/80 flex items-center justify-center text-zinc-600 active:bg-zinc-100 transition-colors"
+              >
+                <Search className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                data-testid="mobile-alerts-bell-btn"
                 onClick={() => setShowIncomingDispatches(true)}
-                aria-label="Hostel passes"
-                title="Hostel passes"
+                aria-label={bellTooltipText}
+                title={bellTooltipText}
                 className={`relative h-8 min-w-[34px] px-2 rounded-lg border flex items-center justify-center gap-1 text-xs font-medium transition-colors ${
-                  activeDispatches.length > 0
-                    ? 'bg-amber-50 text-amber-900 border-amber-300'
+                  activeAlertCount > 0
+                    ? activeMenstrualAlertCount > 0 && activeOngoingAlertCount === 0
+                      ? 'bg-rose-50 text-rose-900 border-rose-200'
+                      : 'bg-amber-50 text-amber-900 border-amber-300'
                     : 'bg-white text-zinc-500 border-zinc-200/80'
                 }`}
               >
-                <Bell className={`w-3.5 h-3.5 ${activeDispatches.length > 0 ? 'text-amber-600' : 'text-zinc-500'}`} />
-                {activeDispatches.length > 0 && (
-                  <span className="w-4 h-4 rounded-full bg-amber-600 text-white text-[10px] font-bold flex items-center justify-center">
-                    {activeDispatches.length}
+                <Bell
+                  className={`w-3.5 h-3.5 ${
+                    activeAlertCount > 0
+                      ? activeMenstrualAlertCount > 0 && activeOngoingAlertCount === 0
+                        ? 'text-rose-600'
+                        : 'text-amber-600'
+                      : 'text-zinc-500'
+                  }`}
+                />
+                {activeAlertCount > 0 && (
+                  <span
+                    className={`min-w-[18px] h-[18px] px-1 rounded-full text-white text-[10px] font-bold flex items-center justify-center tabular-nums ${
+                      activeMenstrualAlertCount > 0 && activeOngoingAlertCount === 0
+                        ? 'bg-rose-600'
+                        : 'bg-amber-600'
+                    }`}
+                  >
+                    {activeAlertCount}
                   </span>
                 )}
               </button>
@@ -2525,6 +3268,22 @@ export default function App() {
           </>
         )}
       </header>
+
+      {/* OFFLINE & NETWORK RESILIENCE BAR (INVISIBLE WHEN ONLINE) */}
+      {isOffline && (
+        <div
+          role="status"
+          data-testid="offline-resilience-banner"
+          className="no-print banner-enter bg-amber-50 border-b border-amber-200/90 text-amber-950 px-4 sm:px-8 py-2"
+        >
+          <div className="max-w-6xl mx-auto flex items-center justify-center gap-2 text-xs font-medium">
+            <WifiOff className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+            <span>
+              You appear to be offline. Background sync is paused — reconnect before saving new records.
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* MAIN CONTENT VIEWPORT */}
       <main
@@ -2629,32 +3388,65 @@ export default function App() {
         <div key={effectivePageKey} className="page-enter">
         {/* SCREEN 1: INFIRMARY WORKSPACE */}
         {effectiveScreen === 'home' && (
-          <div className="space-y-3.5 sm:space-y-4">
+          <div className="space-y-4">
             {/* Desktop Workspace Header */}
             <div className="hidden sm:flex items-center justify-between gap-4">
-              <div className="flex items-baseline gap-3 min-w-0">
+              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 min-w-0">
                 <h1 className="text-xl sm:text-2xl font-semibold text-zinc-950 font-display tracking-tight">
-                  Infirmary Desk
+                  Infirmary
                 </h1>
-                <span className="text-xs text-zinc-400 tabular-nums truncate">
-                  {db.students.length} students · {todayEntries.length}{' '}
-                  {todayEntries.length === 1 ? 'visit' : 'visits'} today
-                </span>
+                <div className="flex items-center gap-2 text-xs text-zinc-400 tabular-nums">
+                  <span>
+                    {db.students.length} students · {todayEntries.length}{' '}
+                    {todayEntries.length === 1 ? 'visit' : 'visits'} today
+                  </span>
+                  {homeQuickSummary.totalStockAlerts > 0 && (
+                    <>
+                      <span aria-hidden="true" className="text-zinc-300">·</span>
+                      <button
+                        type="button"
+                        onClick={() => setActiveScreen('operations')}
+                        className="text-amber-700 hover:text-amber-900 font-medium hover:underline underline-offset-2 cursor-pointer"
+                      >
+                        {homeQuickSummary.totalStockAlerts} stock{' '}
+                        {homeQuickSummary.totalStockAlerts === 1 ? 'alert' : 'alerts'}
+                      </button>
+                    </>
+                  )}
+                  {activeDispatches.length > 0 && (
+                    <>
+                      <span aria-hidden="true" className="text-zinc-300">·</span>
+                      <button
+                        type="button"
+                        onClick={() => setShowIncomingDispatches(true)}
+                        className="text-amber-700 hover:text-amber-900 font-medium hover:underline underline-offset-2 cursor-pointer"
+                      >
+                        {activeDispatches.length}{' '}
+                        {activeDispatches.length === 1 ? 'pass' : 'passes'} waiting
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
                   onClick={() =>
                     setMobileHomeTab((prev) => (prev === 'bulk' ? 'roster' : 'bulk'))
                   }
-                  className={`h-8 px-3 text-xs font-semibold rounded-xl transition-colors duration-100 flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer border ${
+                  title={
                     mobileHomeTab === 'bulk'
-                      ? 'bg-zinc-900 text-white border-zinc-900 hover:bg-zinc-800'
-                      : 'text-zinc-800 bg-white border-zinc-200/90 hover:bg-zinc-50'
+                      ? 'Back to Desk'
+                      : 'Start Group / Bulk Visit (Shortcut: B)'
+                  }
+                  className={`h-8 px-2.5 text-xs font-medium rounded-lg transition-colors duration-150 flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                    mobileHomeTab === 'bulk'
+                      ? 'bg-zinc-900 text-white hover:bg-zinc-800 font-semibold'
+                      : 'text-zinc-600 hover:text-zinc-950 hover:bg-zinc-200/60'
                   }`}
                 >
-                  <ListChecks className={`w-3.5 h-3.5 ${mobileHomeTab === 'bulk' ? 'text-white' : 'text-zinc-500'}`} />
+                  <ListChecks className={`w-3.5 h-3.5 ${mobileHomeTab === 'bulk' ? 'text-white' : 'text-zinc-400'}`} />
                   <span>{mobileHomeTab === 'bulk' ? 'Back to Desk' : 'Group Visit'}</span>
                 </button>
                 <button
@@ -2663,7 +3455,7 @@ export default function App() {
                     setSelectedProfileStudentId(null);
                     setActiveScreen('students');
                   }}
-                  className="h-8 px-3 text-xs font-medium text-zinc-700 bg-white border border-zinc-200/90 rounded-xl hover:bg-zinc-50 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                  className="h-8 px-2.5 text-xs font-medium text-zinc-600 hover:text-zinc-950 hover:bg-zinc-200/60 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Users className="w-3.5 h-3.5 text-zinc-400" />
                   <span>Directory</span>
@@ -2677,7 +3469,7 @@ export default function App() {
                       entries: todayEntries,
                     })
                   }
-                  className="h-8 px-3 text-xs font-medium text-zinc-700 bg-white border border-zinc-200/90 rounded-xl hover:bg-zinc-50 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                  className="h-8 px-2.5 text-xs font-medium text-zinc-600 hover:text-zinc-950 hover:bg-zinc-200/60 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Printer className="w-3.5 h-3.5 text-zinc-400" />
                   <span>Print Today ({todayEntries.length})</span>
@@ -2701,7 +3493,7 @@ export default function App() {
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
                         <span className="font-semibold text-amber-950">
-                          Incoming Hostel Pass
+                          Waiting Visit Pass
                         </span>
                         <span aria-hidden="true" className="text-amber-400">·</span>
                         <span className="font-semibold text-zinc-950">
@@ -2751,21 +3543,21 @@ export default function App() {
             {restingTodayEntries.length > 0 && (
               <div
                 data-testid="desk-resting-bed-banner"
-                className="px-4 py-3 rounded-2xl bg-teal-50/75 border border-teal-300/90 space-y-2.5"
+                className="px-4 py-3 rounded-2xl bg-white border border-zinc-200/90 space-y-2.5"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-teal-950">
-                    <span className="w-2 h-2 rounded-full bg-teal-600 animate-pulse" />
+                  <div className="flex items-center gap-2 text-xs font-semibold text-zinc-900">
+                    <Clock className="w-3.5 h-3.5 text-zinc-500" />
                     <span>
-                      Currently Resting in Infirmary ({restingTodayEntries.length}{' '}
+                      Resting in Infirmary ({restingTodayEntries.length}{' '}
                       {restingTodayEntries.length === 1 ? 'student' : 'students'})
                     </span>
                   </div>
-                  <span className="text-[11px] text-teal-800/80 hidden sm:inline">
-                    Tap &ldquo;Returned to Class&rdquo; when discharged from bed rest
+                  <span className="text-[11px] text-zinc-400 hidden sm:inline">
+                    Mark &ldquo;Returned to Class&rdquo; when discharged from bed rest
                   </span>
                 </div>
-                <div className="divide-y divide-teal-200/60">
+                <div className="divide-y divide-zinc-100">
                   {restingTodayEntries.map(({ visit, student }) => {
                     const stuName = formatStudentName(student.full_name) || student.full_name;
                     return (
@@ -2777,17 +3569,19 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => openStudentProfile(student.student_id)}
-                            className="font-semibold text-zinc-950 hover:text-teal-800 cursor-pointer"
+                            className="font-semibold text-zinc-950 hover:underline underline-offset-2 cursor-pointer"
                           >
                             {stuName}
                           </button>
-                          <span className="tabular-nums text-teal-900/80">
+                          <span className="tabular-nums text-zinc-500">
                             ({student.section} · #{student.roll_number})
                           </span>
-                          <span className="text-teal-400">·</span>
-                          <span className="font-medium text-teal-950">{visit.reason}</span>
-                          <span className="text-teal-400">·</span>
-                          <span className="tabular-nums text-teal-800">
+                          <span className="text-zinc-300">·</span>
+                          <span className="font-medium text-zinc-800">
+                            <FormattedClinicalText text={visit.reason} />
+                          </span>
+                          <span className="text-zinc-300">·</span>
+                          <span className="tabular-nums text-zinc-500">
                             Since {formatTimeFromDatetime(visit.visit_datetime)}
                           </span>
                         </div>
@@ -2796,7 +3590,7 @@ export default function App() {
                             type="button"
                             data-testid="desk-return-to-class-btn"
                             onClick={() => void handleUpdateVisitBedStatus(visit, 'returned')}
-                            className="h-7 px-3 rounded-lg text-xs font-semibold text-white bg-teal-800 hover:bg-teal-900 transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                            className="h-7 px-3 rounded-lg text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                           >
                             <Check className="w-3.5 h-3.5" />
                             <span>Returned to Class</span>
@@ -2809,108 +3603,13 @@ export default function App() {
               </div>
             )}
 
-            {/* Compact Unified 4-Stat Ribbon (Desktop & Tablet) */}
-            <div className="hidden sm:grid sm:grid-cols-2 lg:grid-cols-4 bg-white border border-zinc-200/80 rounded-2xl divide-y sm:divide-y-0 sm:divide-x divide-zinc-100 overflow-hidden">
-              <button
-                type="button"
-                onClick={() => setActiveScreen('daily-log')}
-                className="card-interactive group px-4 py-3 text-left hover:bg-zinc-50/80 flex items-center justify-between gap-3 cursor-pointer min-w-0"
-              >
-                <div className="min-w-0">
-                  <div className="text-xs font-medium text-zinc-500 group-hover:text-zinc-800 transition-colors duration-150 truncate">
-                    Today&apos;s Visits
-                  </div>
-                  <div className="text-[11px] text-zinc-400 mt-0.5 truncate">
-                    {todayEntries.length === 0 ? 'None logged yet' : 'Open daily log'}
-                  </div>
-                </div>
-                <span className="text-xl font-semibold tracking-tight tabular-nums text-zinc-950 font-display shrink-0">
-                  {todayEntries.length}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveScreen('operations')}
-                className="card-interactive group px-4 py-3 text-left hover:bg-zinc-50/80 flex items-center justify-between gap-3 cursor-pointer min-w-0"
-              >
-                <div className="min-w-0">
-                  <div className="text-xs font-medium text-zinc-500 group-hover:text-zinc-800 transition-colors duration-150 truncate">
-                    Stock &amp; Supplies
-                  </div>
-                  <div className="text-[11px] text-zinc-400 mt-0.5 truncate tabular-nums">
-                    {homeQuickSummary.totalStockAlerts > 0
-                      ? homeQuickSummary.lowStockCount > 0 && homeQuickSummary.expiringMedCount > 0
-                        ? `${homeQuickSummary.lowStockCount} low · ${homeQuickSummary.expiringMedCount} expiring`
-                        : homeQuickSummary.expiringMedCount > 0
-                          ? `${homeQuickSummary.expiringMedCount} expiring soon`
-                          : `${homeQuickSummary.lowStockCount} low on stock`
-                      : `${(db.medicines || []).length + (db.items || []).length} items tracked`}
-                  </div>
-                </div>
-                <span
-                  className={`text-sm font-semibold tracking-tight tabular-nums font-display shrink-0 ${
-                    homeQuickSummary.totalStockAlerts > 0 ? 'text-amber-700' : 'text-teal-700'
-                  }`}
-                >
-                  {homeQuickSummary.totalStockAlerts > 0
-                    ? `${homeQuickSummary.totalStockAlerts} alert${homeQuickSummary.totalStockAlerts === 1 ? '' : 's'}`
-                    : (db.medicines || []).length + (db.items || []).length === 0
-                      ? '—'
-                      : 'Stocked'}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setShowIncomingDispatches(true)}
-                className="card-interactive group px-4 py-3 text-left hover:bg-zinc-50/80 flex items-center justify-between gap-3 cursor-pointer min-w-0"
-              >
-                <div className="min-w-0">
-                  <div className="text-xs font-medium text-zinc-500 group-hover:text-zinc-800 transition-colors duration-150 truncate">
-                    Hostel Passes
-                  </div>
-                  <div className="text-[11px] text-zinc-400 mt-0.5 truncate">
-                    {activeDispatches.length > 0 ? 'Waiting at infirmary' : 'None waiting'}
-                  </div>
-                </div>
-                <span
-                  className={`text-xl font-semibold tracking-tight tabular-nums font-display shrink-0 ${
-                    activeDispatches.length > 0 ? 'text-amber-700' : 'text-zinc-950'
-                  }`}
-                >
-                  {activeDispatches.length}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => openProgramsTab('insights')}
-                className="card-interactive group px-4 py-3 text-left hover:bg-zinc-50/80 flex items-center justify-between gap-3 cursor-pointer min-w-0"
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="text-xs font-medium text-zinc-500 group-hover:text-zinc-800 transition-colors duration-150 truncate">
-                    30-Day Trend
-                  </div>
-                  <div className="text-[11px] text-zinc-400 mt-0.5 truncate tabular-nums">
-                    {homeQuickSummary.topIssueCases > 0
-                      ? `${homeQuickSummary.topIssueCases} cases logged`
-                      : 'No clusters spotted'}
-                  </div>
-                </div>
-                <span className="text-sm font-semibold tracking-tight text-zinc-950 font-display truncate max-w-[120px] shrink-0">
-                  {homeQuickSummary.topIssueLabel || '—'}
-                </span>
-              </button>
-            </div>
-
             {/* Mobile-only Unboxed Header + Sleek Segmented Switcher */}
             <div className="sm:hidden space-y-2.5">
               <div className="flex items-center justify-between gap-2 px-0.5">
                 <div className="min-w-0">
                   <h2 className="text-base font-semibold text-zinc-950 font-display tracking-tight truncate">
                     {todayEntries.length === 0
-                      ? 'Infirmary Desk'
+                      ? 'Infirmary'
                       : `${todayEntries.length} visit${todayEntries.length === 1 ? '' : 's'} today`}
                   </h2>
                 </div>
@@ -3003,6 +3702,7 @@ export default function App() {
                   healthProfiles={db.healthProfiles}
                   medicines={db.medicines || []}
                   items={db.items || []}
+                  doctorVisits={db.doctorVisits || []}
                   settings={db.settings || DEFAULT_INFIRMARY_SETTINGS}
                   customVisitPresets={db.settings?.custom_visit_presets || []}
                   activeNurseName={
@@ -3011,22 +3711,26 @@ export default function App() {
                     currentUser?.username ||
                     'School Nurse'
                   }
+                  initialBulkMode={bulkInitialMode}
+                  initialDoctorVisitId={bulkInitialDoctorVisitId}
+                  initialModeNonce={bulkInitialNonce}
                   onSaveBulkVisits={handleSaveBulkVisits}
                   onSaveVisitPresets={handleSaveVisitPresets}
                   onViewTodaysVisits={() => setMobileHomeTab('visits')}
+                  onOpenDoctorVisitsProgram={() => openProgramsTab('doctor')}
                 />
               </div>
             ) : (
             /* 2-Column Split on Desktop | Instant Tab View on Mobile */
             <div
               key={`home-tab-${mobileHomeTab}`}
-              className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start panel-enter"
+              className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start"
             >
               {/* LEFT COLUMN (7 COLS): CLASS ROSTER WITH UNIFIED SEARCH & FILTER TOOLBAR */}
               <section
                 className={`${
                   mobileHomeTab === 'roster' ? 'flex flex-col' : 'hidden lg:flex lg:flex-col'
-                } lg:col-span-7 lg:h-[640px] bg-white border border-zinc-200/80 rounded-2xl overflow-hidden`}
+                } lg:col-span-7 lg:h-[calc(100vh-12.5rem)] lg:min-h-[560px] lg:max-h-[780px] bg-white border border-zinc-200/80 rounded-2xl overflow-hidden shadow-[0_1px_2px_rgba(0,0,0,0.03)]`}
               >
                 {/* Unified Roster Header: Search + Class & Quick Filters */}
                 <div className="px-3.5 py-2.5 border-b border-zinc-200/80 bg-zinc-50/50 space-y-2 shrink-0">
@@ -3039,21 +3743,50 @@ export default function App() {
                       value={homeSearchQuery}
                       onChange={(e) => setHomeSearchQuery(e.target.value)}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter' && homeFilteredStudents.length > 0) {
+                        const visibleList = homeFilteredStudents.slice(0, homeVisibleCount);
+                        if (
+                          e.key === 'ArrowDown' ||
+                          e.key === 'ArrowUp' ||
+                          e.key === 'Home' ||
+                          e.key === 'End'
+                        ) {
+                          if (visibleList.length > 0) {
+                            e.preventDefault();
+                            const nextIdx = stepRosterHighlightIndex(
+                              homeHighlightIndex,
+                              e.key,
+                              visibleList.length
+                            );
+                            setHomeHighlightIndex(nextIdx);
+                            const rowEl = document.querySelector(
+                              `[data-roster-idx="${nextIdx}"]`
+                            );
+                            rowEl?.scrollIntoView({ block: 'nearest' });
+                          }
+                        } else if (e.key === 'Enter' && visibleList.length > 0) {
                           e.preventDefault();
-                          openStudentProfile(homeFilteredStudents[0].student_id);
+                          const targetStu =
+                            visibleList[homeHighlightIndex >= 0 ? homeHighlightIndex : 0] ||
+                            visibleList[0];
+                          if (e.shiftKey) {
+                            startNewVisitForStudent(targetStu.student_id);
+                          } else {
+                            openStudentQuickDrawer(targetStu.student_id);
+                          }
                         } else if (e.key === 'Escape') {
                           if (homeSearchQuery) {
                             setHomeSearchQuery('');
                           } else {
+                            setHomeHighlightIndex(-1);
                             (e.currentTarget as HTMLInputElement).blur();
                           }
                         }
                       }}
                       placeholder="Find student by name, roll no, or class..."
+                      title="Type to filter, use Up/Down arrows to highlight, Enter to quick-view, or Shift+Enter to record a visit"
                       className="w-full h-9 pl-8.5 pr-9 text-xs text-zinc-950 bg-white border border-zinc-200/90 rounded-lg placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 transition-colors"
                     />
-                    {homeSearchQuery ? (
+                    {homeSearchQuery && (
                       <button
                         type="button"
                         onClick={() => setHomeSearchQuery('')}
@@ -3062,18 +3795,44 @@ export default function App() {
                       >
                         <X className="w-3.5 h-3.5" />
                       </button>
-                    ) : (
-                      <kbd
-                        aria-hidden="true"
-                        className="hidden sm:inline-flex items-center justify-center absolute right-2.5 top-1/2 -translate-y-1/2 h-5 min-w-[18px] px-1 text-[11px] font-medium text-zinc-400 bg-zinc-100 rounded pointer-events-none"
-                      >
-                        /
-                      </kbd>
                     )}
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-1">
+                  {/* Quick Recent Students Inline Strip (In-memory shift history, zero PHI persisted) */}
+                  {!homeSearchQuery && recentStudentIds.length > 0 && (() => {
+                    const recentStudents = recentStudentIds
+                      .map((id) => db.students.find((s) => s.student_id === id))
+                      .filter((s): s is StudentRecord => Boolean(s));
+                    if (recentStudents.length === 0) return null;
+                    return (
+                      <div
+                        data-testid="home-recent-students-strip"
+                        className="flex items-center gap-1.5 text-xs overflow-x-auto no-scrollbar pb-0.5"
+                      >
+                        <span className="text-[11px] text-zinc-400 shrink-0">Recent:</span>
+                        {recentStudents.map((stu, rIdx) => {
+                          const name = formatStudentName(stu.full_name) || stu.full_name;
+                          return (
+                            <React.Fragment key={stu.student_id}>
+                              {rIdx > 0 && (
+                                <span aria-hidden="true" className="text-zinc-300">·</span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => openStudentQuickDrawer(stu.student_id)}
+                                className="text-xs font-medium text-zinc-700 hover:text-zinc-950 hover:underline underline-offset-2 whitespace-nowrap shrink-0 cursor-pointer"
+                              >
+                                {name}
+                              </button>
+                            </React.Fragment>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
+
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1 overflow-x-auto no-scrollbar min-w-0">
                       <CustomSelect
                         ariaLabel="Filter by class section"
                         size="xs"
@@ -3087,12 +3846,12 @@ export default function App() {
                             label: sec,
                           })),
                         ]}
-                        className="shrink-0 min-w-[136px]"
+                        className="shrink-0 min-w-[116px] sm:min-w-[132px]"
                       />
                       <button
                         type="button"
                         onClick={() => setRosterFilter('all')}
-                        className={`h-8 px-2.5 text-xs font-medium rounded-lg transition-colors duration-100 whitespace-nowrap shrink-0 cursor-pointer ${
+                        className={`h-8 px-2 sm:px-2.5 text-xs font-medium rounded-lg transition-colors duration-100 whitespace-nowrap shrink-0 cursor-pointer ${
                           rosterFilter === 'all'
                             ? 'bg-white text-zinc-950 shadow-2xs border border-zinc-200/80 font-semibold'
                             : 'text-zinc-500 hover:text-zinc-900'
@@ -3103,18 +3862,19 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => setRosterFilter('visited-today')}
-                        className={`h-8 px-2.5 text-xs font-medium rounded-lg transition-colors duration-100 whitespace-nowrap shrink-0 cursor-pointer ${
+                        className={`h-8 px-2 sm:px-2.5 text-xs font-medium rounded-lg transition-colors duration-100 whitespace-nowrap shrink-0 cursor-pointer ${
                           rosterFilter === 'visited-today'
                             ? 'bg-white text-zinc-950 shadow-2xs border border-zinc-200/80 font-semibold'
                             : 'text-zinc-500 hover:text-zinc-900'
                         }`}
                       >
-                        Seen Today ({visitedTodayStudentIds.size})
+                        <span className="sm:hidden">Seen ({visitedTodayStudentIds.size})</span>
+                        <span className="hidden sm:inline">Seen Today ({visitedTodayStudentIds.size})</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => setRosterFilter('health-notes')}
-                        className={`h-8 px-2.5 text-xs font-medium rounded-lg transition-colors duration-100 whitespace-nowrap shrink-0 cursor-pointer ${
+                        className={`h-8 px-2 sm:px-2.5 text-xs font-medium rounded-lg transition-colors duration-100 whitespace-nowrap shrink-0 cursor-pointer ${
                           rosterFilter === 'health-notes'
                             ? 'bg-white text-zinc-950 shadow-2xs border border-zinc-200/80 font-semibold'
                             : 'text-zinc-500 hover:text-zinc-900'
@@ -3133,7 +3893,7 @@ export default function App() {
                 {/* Student Rows */}
                 <div
                   data-testid="home-search-results"
-                  className="divide-y divide-zinc-100 lg:flex-1 lg:overflow-y-auto overscroll-contain"
+                  className="divide-y divide-zinc-100 lg:flex-1 lg:overflow-y-auto enterprise-scroll overscroll-contain"
                 >
                   {homeFilteredStudents.length === 0 ? (
                     <div className="py-14 px-6 text-center text-xs text-zinc-500">
@@ -3144,39 +3904,53 @@ export default function App() {
                           setHomeSearchQuery('');
                           setRosterFilter('all');
                         }}
-                        className="text-zinc-900 font-semibold hover:underline ml-1"
+                        className="text-zinc-900 font-semibold hover:underline ml-1 cursor-pointer"
                       >
                         Clear filter
                       </button>
                     </div>
                   ) : (
-                    homeFilteredStudents.slice(0, homeVisibleCount).map((stu) => {
+                    homeFilteredStudents.slice(0, homeVisibleCount).map((stu, idx) => {
                       const healthNote = healthNoteByStudentId.get(stu.student_id);
                       const latestMeas = latestMeasByStudentId.get(stu.student_id);
                       const seenToday = visitedTodayStudentIds.has(stu.student_id);
                       const displayName = formatStudentName(stu.full_name) || stu.full_name;
+                      const isKeyHighlighted = idx === homeHighlightIndex;
 
                       return (
                         <div
                           key={stu.student_id}
-                          className="list-row-opt group px-4 py-3 flex items-center justify-between gap-3 hover:bg-zinc-50 active:bg-zinc-100/70 transition-colors duration-150 select-none"
+                          data-roster-idx={idx}
+                          className={`list-row-opt density-row group px-4 py-3 flex items-center justify-between gap-3 transition-colors duration-150 select-none ${
+                            isKeyHighlighted
+                              ? 'bg-zinc-100/80'
+                              : 'hover:bg-zinc-50 active:bg-zinc-100/70'
+                          }`}
                         >
                           <button
                             type="button"
-                            aria-label={`Open health profile for ${displayName}, Roll ${stu.roll_number}`}
-                            onClick={() => openStudentProfile(stu.student_id)}
+                            aria-label={`Quick view health summary for ${displayName}, Roll ${stu.roll_number}`}
+                            onClick={() => openStudentQuickDrawer(stu.student_id)}
                             className="no-press flex items-center gap-3 min-w-0 flex-1 overflow-hidden text-left cursor-pointer rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-900/20"
                           >
-                            <span className="w-7 h-7 rounded-lg bg-zinc-100 text-zinc-600 group-hover:bg-zinc-200/80 group-hover:text-zinc-900 tabular-nums text-xs font-medium flex items-center justify-center shrink-0 transition-colors duration-150">
-                              {stu.roll_number}
+                            <span
+                              className={`w-7 h-7 rounded-lg tabular-nums text-xs font-medium flex items-center justify-center shrink-0 transition-colors duration-150 ${
+                                isKeyHighlighted
+                                  ? 'bg-zinc-900 text-white'
+                                  : 'bg-zinc-100 text-zinc-600 group-hover:bg-zinc-200/80 group-hover:text-zinc-900'
+                              }`}
+                            >
+                              <HighlightedText text={stu.roll_number} query={homeSearchQuery} />
                             </span>
                             <div className="min-w-0 flex-1">
                               <span className="text-sm font-medium text-zinc-950 truncate block text-left">
-                                {displayName}
+                                <HighlightedText text={displayName} query={homeSearchQuery} />
                               </span>
 
                               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-zinc-400 mt-0.5">
-                                <span className="text-zinc-500">{stu.section}</span>
+                                <span className="text-zinc-500">
+                                  <HighlightedText text={stu.section} query={homeSearchQuery} />
+                                </span>
                                 {latestMeas && (
                                   (latestMeas.height_cm > 0 && latestMeas.weight_kg > 0) ||
                                   latestMeas.temperature ||
@@ -3201,7 +3975,7 @@ export default function App() {
                                 {seenToday && (
                                   <>
                                     <span aria-hidden="true" className="text-zinc-300">·</span>
-                                    <span className="text-teal-700 font-medium">
+                                    <span className="text-zinc-800 font-medium">
                                       Seen today
                                     </span>
                                   </>
@@ -3219,6 +3993,15 @@ export default function App() {
                           </button>
 
                           <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => openStudentProfile(stu.student_id)}
+                              aria-label={`Open full profile for ${displayName}`}
+                              title="Open full student profile"
+                              className="hidden sm:inline-flex h-8 px-2 text-xs font-medium text-zinc-500 hover:text-zinc-950 hover:bg-zinc-200/60 rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 items-center cursor-pointer opacity-0 group-hover:opacity-100 focus:opacity-100"
+                            >
+                              Profile
+                            </button>
                             <button
                               type="button"
                               onClick={() => startNewVisitForStudent(stu.student_id)}
@@ -3279,7 +4062,7 @@ export default function App() {
               <section
                 className={`${
                   mobileHomeTab === 'visits' ? 'flex flex-col' : 'hidden lg:flex lg:flex-col'
-                } lg:col-span-5 lg:h-[640px] bg-white border border-zinc-200/80 rounded-2xl overflow-hidden`}
+                } lg:col-span-5 lg:h-[calc(100vh-12.5rem)] lg:min-h-[560px] lg:max-h-[780px] bg-white border border-zinc-200/80 rounded-2xl overflow-hidden shadow-[0_1px_2px_rgba(0,0,0,0.03)]`}
               >
                 <div className="px-4 py-3 border-b border-zinc-200/80 bg-zinc-50/50 flex items-center justify-between gap-3 shrink-0">
                   <div className="flex items-baseline gap-2 min-w-0">
@@ -3301,10 +4084,28 @@ export default function App() {
                   </button>
                 </div>
 
-                <div className="divide-y divide-zinc-100 lg:flex-1 lg:overflow-y-auto overscroll-contain">
+                <div className="divide-y divide-zinc-100 lg:flex-1 lg:overflow-y-auto enterprise-scroll overscroll-contain">
                   {recentVisits.length === 0 ? (
-                    <div className="py-14 px-6 text-center text-xs text-zinc-500">
-                      No visits logged yet. Click <strong>+ Visit</strong> next to any student.
+                    <div className="py-16 px-6 text-center max-w-xs mx-auto space-y-3">
+                      <div className="w-10 h-10 rounded-xl bg-zinc-100 text-zinc-500 flex items-center justify-center mx-auto">
+                        <ClipboardList className="w-5 h-5" />
+                      </div>
+                      <div className="space-y-1">
+                        <p className="text-sm font-semibold text-zinc-900 font-display">
+                          No visits logged yet
+                        </p>
+                        <p className="text-xs text-zinc-500 leading-relaxed">
+                          Select any student on the left to quick-view their chart, or start a new visit now.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => startNewVisitForStudent('')}
+                        className="h-8 px-3.5 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Record First Visit</span>
+                      </button>
                     </div>
                   ) : (
                     recentVisits.map(({ visit, student }) => {
@@ -3312,42 +4113,47 @@ export default function App() {
                       return (
                         <div
                           key={visit.visit_id}
-                          className="group px-4 py-3.5 flex items-start justify-between gap-3 hover:bg-zinc-50 active:bg-zinc-100/70 transition-colors duration-75 select-none"
+                          className="density-row group px-4 py-3.5 space-y-2 hover:bg-zinc-50 active:bg-zinc-100/70 transition-colors duration-75 select-none"
                         >
-                          <button
-                            type="button"
-                            onClick={() => openStudentProfile(student.student_id)}
-                            aria-label={`Open health profile for ${displayName}`}
-                            className="space-y-1 min-w-0 flex-1 text-left cursor-pointer rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-900/20"
-                          >
-                            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs">
-                              <span className="text-sm font-medium text-zinc-950 text-left">
-                                {displayName}
-                              </span>
-                              <span className="text-zinc-300" aria-hidden="true">·</span>
-                              <span className="tabular-nums text-zinc-500">
-                                {student.section} · #{student.roll_number}
-                              </span>
-                            </div>
-                            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 tabular-nums text-xs text-zinc-400">
-                              <span>
-                                {extractDatePart(visit.visit_datetime)} · {formatTimeFromDatetime(visit.visit_datetime)}
-                              </span>
-                              <span className="text-zinc-300" aria-hidden="true">·</span>
-                              <span className="font-medium text-zinc-500">
-                                {formatShiftPeriodLabel(resolveVisitShiftPeriod(visit, db.settings), true)}
-                              </span>
-                            </div>
+                          <div className="flex items-start justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => openStudentQuickDrawer(student.student_id)}
+                              aria-label={`Quick view health summary for ${displayName}`}
+                              className="space-y-1 min-w-0 flex-1 text-left cursor-pointer rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-900/20"
+                            >
+                              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs">
+                                <span className="text-sm font-medium text-zinc-950 text-left">
+                                  {displayName}
+                                </span>
+                                <span className="text-zinc-300" aria-hidden="true">·</span>
+                                <span className="tabular-nums text-zinc-500">
+                                  {student.section} · #{student.roll_number}
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 tabular-nums text-xs text-zinc-400">
+                                <span>
+                                  {extractDatePart(visit.visit_datetime)} · {formatTimeFromDatetime(visit.visit_datetime)}
+                                </span>
+                                <span className="text-zinc-300" aria-hidden="true">·</span>
+                                <span className="font-medium text-zinc-500">
+                                  {formatShiftPeriodLabel(resolveVisitShiftPeriod(visit, db.settings), true)}
+                                </span>
+                              </div>
 
-                            <p className="text-xs font-medium text-zinc-800 pt-0.5">
-                              {visit.reason}
-                            </p>
-                            <p className="text-xs text-zinc-500 line-clamp-2 leading-relaxed">
-                              {visit.action_taken} · <span className="text-zinc-700 font-medium">{formatMedicineDisplay(visit)}</span>
-                            </p>
-                          </button>
+                              <p className="text-xs font-medium text-zinc-800 pt-0.5">
+                                <FormattedClinicalText text={visit.reason} />
+                              </p>
+                              <p className="text-xs text-zinc-500 line-clamp-2 leading-relaxed">
+                                <FormattedClinicalText text={visit.action_taken} /> ·{' '}
+                                <span className="text-zinc-700 font-medium">
+                                  <FormattedClinicalText text={formatMedicineDisplay(visit)} />
+                                </span>
+                              </p>
+                            </button>
+                          </div>
 
-                          <div className="flex items-center gap-1.5 shrink-0">
+                          <div className="flex items-center justify-end gap-1 pt-0.5">
                             {extractDatePart(visit.visit_datetime) === todayDate && (
                               <button
                                 type="button"
@@ -3365,8 +4171,8 @@ export default function App() {
                                 }
                                 className={`h-7 px-2 text-xs font-medium rounded-lg inline-flex items-center gap-1 shrink-0 transition-colors duration-75 cursor-pointer ${
                                   isVisitCurrentlyResting(visit)
-                                    ? 'bg-teal-100/90 text-teal-950 border border-teal-300 hover:bg-teal-200/80 font-semibold'
-                                    : 'text-zinc-600 hover:text-zinc-950 border border-zinc-200/80 bg-white hover:bg-zinc-100'
+                                    ? 'bg-zinc-900 text-white hover:bg-zinc-800 font-semibold'
+                                    : 'text-zinc-500 hover:text-zinc-950 hover:bg-zinc-100'
                                 }`}
                               >
                                 <Clock className="w-3 h-3" />
@@ -3378,7 +4184,7 @@ export default function App() {
                               onClick={() => startNewVisitForStudent(student.student_id, visit.reason)}
                               aria-label={`Log follow-up visit for ${displayName}`}
                               title="Log follow-up visit for this student"
-                              className="h-7 px-2 text-xs font-medium text-zinc-600 hover:text-zinc-950 border border-zinc-200/80 bg-white hover:bg-zinc-100 rounded-lg inline-flex items-center gap-1 shrink-0 transition-colors duration-75 cursor-pointer"
+                              className="h-7 px-2 text-xs font-medium text-zinc-500 hover:text-zinc-950 hover:bg-zinc-100 rounded-lg inline-flex items-center gap-1 shrink-0 transition-colors duration-75 cursor-pointer"
                             >
                               <Plus className="w-3 h-3" />
                               Visit
@@ -3393,7 +4199,7 @@ export default function App() {
                                 });
                               }}
                               aria-label={`Print visit slip for ${displayName}`}
-                              className="h-7 px-2 text-xs font-medium text-zinc-500 hover:text-zinc-900 border border-zinc-200/80 bg-white hover:bg-zinc-50 rounded-lg inline-flex items-center gap-1 shrink-0 transition-colors duration-75 cursor-pointer"
+                              className="h-7 px-2 text-xs font-medium text-zinc-500 hover:text-zinc-950 hover:bg-zinc-100 rounded-lg inline-flex items-center gap-1 shrink-0 transition-colors duration-75 cursor-pointer"
                             >
                               <Printer className="w-3 h-3" />
                               Slip
@@ -3434,12 +4240,17 @@ export default function App() {
             onSaveVisit={handleSaveVisit}
             onSaveVisitPresets={handleSaveVisitPresets}
             onQuickCreateStudent={handleCreateStudent}
-            onOpenStudentProfile={openStudentProfile}
-            onCancel={() => {
-              setPreselectedReasonForVisit('');
-              setPreselectedNotesForVisit('');
-              setActiveScreen('home');
-            }}
+            onOpenStudentProfile={(stuId) =>
+              requestGuardedNavigation(() => openStudentProfile(stuId))
+            }
+            onDirtyChange={setHasUnsavedChanges}
+            onCancel={() =>
+              requestGuardedNavigation(() => {
+                setPreselectedReasonForVisit('');
+                setPreselectedNotesForVisit('');
+                setActiveScreen('home');
+              })
+            }
             onPrintSingleVisit={(student, visit) =>
               setPrintReportConfig({
                 type: 'single-visit',
@@ -3566,8 +4377,11 @@ export default function App() {
             healthProfiles={db.healthProfiles}
             initialSection={sheetInitialSection}
             onSaveBulkSheet={handleBulkUpdateStudentSheet}
-            onOpenStudentProfile={openStudentProfile}
-            onBack={() => setActiveScreen('home')}
+            onOpenStudentProfile={(stuId) =>
+              requestGuardedNavigation(() => openStudentProfile(stuId))
+            }
+            onDirtyChange={setHasUnsavedChanges}
+            onBack={() => requestGuardedNavigation(() => setActiveScreen('home'))}
           />
         )}
 
@@ -3655,6 +4469,7 @@ export default function App() {
             onDownloadExcelSheet={handleDownloadExcelSheet}
             onDownloadMenstrualPdf={handleDownloadMenstrualPdf}
             onSelectStudent={(student) => openStudentProfile(student.student_id)}
+            onOpenBulkDoctorVisit={openBulkDoctorVisit}
             initialTab={programsTargetTab}
             initialTabNonce={programsTargetNonce}
           />
@@ -3672,6 +4487,9 @@ export default function App() {
             onPushFullBackup={isAdmin ? handlePushFullBackup : undefined}
             onDownloadExcelSheet={handleDownloadExcelSheet}
             onDownloadMenstrualPdf={handleDownloadMenstrualPdf}
+            onDownloadImportTemplate={handleDownloadImportTemplate}
+            onPreviewExcelImport={handlePreviewExcelImport}
+            onCommitExcelImport={handleCommitExcelImport}
             syncStatusMessage={syncStatusMessage}
             sheetsSyncHealth={sheetsSyncHealth}
             onBackToHome={() => setActiveScreen('home')}
@@ -3694,8 +4512,12 @@ export default function App() {
             onUpsertUser={handleUpsertUser}
             onDeleteUser={handleDeleteUser}
             onUpdateSchoolHours={handleUpdateSchoolHours}
+            onFetchSecurityAudit={handleFetchSecurityAudit}
+            initialTab={adminTargetTab}
+            initialTabNonce={adminTargetNonce}
             onOpenStudentProfile={openStudentProfile}
             onOpenSheetsSetup={() => setActiveScreen('sheets-setup')}
+            onOpenSchoolStore={() => setShowStorePortal(true)}
             onBackToHome={() => setActiveScreen('home')}
           />
         )}
@@ -3755,11 +4577,13 @@ export default function App() {
           <div className="grid grid-cols-5 items-center px-1">
             <button
               type="button"
-              onClick={() => {
-                setSelectedProfileStudentId(null);
-                setMobileHomeTab('roster');
-                setActiveScreen('home');
-              }}
+              onClick={() =>
+                requestGuardedNavigation(() => {
+                  setSelectedProfileStudentId(null);
+                  setMobileHomeTab('roster');
+                  setActiveScreen('home');
+                })
+              }
               className={`flex flex-col items-center justify-center py-1 px-0.5 rounded-xl transition-colors duration-150 ${
                 activeScreen === 'home' || activeScreen === 'students'
                   ? 'text-zinc-950 font-semibold'
@@ -3780,7 +4604,7 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => setActiveScreen('daily-log')}
+              onClick={() => requestGuardedNavigation(() => setActiveScreen('daily-log'))}
               className={`flex flex-col items-center justify-center py-1 px-0.5 rounded-xl transition-colors duration-150 relative ${
                 activeScreen === 'daily-log'
                   ? 'text-zinc-950 font-semibold'
@@ -3807,10 +4631,12 @@ export default function App() {
               <button
                 type="button"
                 onClick={() =>
-                  startNewVisitForStudent(
-                    activeScreen === 'students' && selectedProfileStudentId
-                      ? selectedProfileStudentId
-                      : ''
+                  requestGuardedNavigation(() =>
+                    startNewVisitForStudent(
+                      activeScreen === 'students' && selectedProfileStudentId
+                        ? selectedProfileStudentId
+                        : ''
+                    )
                   )
                 }
                 aria-label="Record visit"
@@ -3825,7 +4651,7 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => openProgramsTab('hub')}
+              onClick={() => requestGuardedNavigation(() => openProgramsTab('hub'))}
               className={`flex flex-col items-center justify-center py-1 px-0.5 rounded-xl transition-colors duration-150 relative ${
                 effectiveScreen === 'programs'
                   ? 'text-zinc-950 font-semibold'
@@ -3844,7 +4670,7 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => setActiveScreen('operations')}
+              onClick={() => requestGuardedNavigation(() => setActiveScreen('operations'))}
               className={`flex flex-col items-center justify-center py-1 px-0.5 rounded-xl transition-colors duration-150 relative ${
                 effectiveScreen === 'operations'
                   ? 'text-zinc-950 font-semibold'
@@ -3864,193 +4690,181 @@ export default function App() {
         </nav>
       )}
 
-      {/* UNOBTRUSIVE INCOMING HOSTEL PASSES MODAL FOR NURSE */}
-      <ModalDialog
+      {/* ALERTS & REMINDERS CENTER (ONGOING CONCERNS + MENSTRUAL ALERTS) */}
+      <AlertsCenterModal
         open={showIncomingDispatches}
         onClose={() => setShowIncomingDispatches(false)}
-        title="Hostel Passes (Incoming Students)"
-        titleId="incoming-hostel-passes-title"
-        subtitle='Sent by hostel warden · Tap "Admit" to start visit'
-        icon={<Bell className="w-4 h-4 text-amber-700" />}
-        maxWidthClass="max-w-lg"
+        alerts={alertsSummary.items}
+        acknowledgedIds={acknowledgedAlertIds}
+        onToggleAcknowledge={handleToggleAcknowledgeAlert}
+        onClearAcknowledged={handleClearAcknowledgedAlerts}
+        onOpenStudentProfile={(studentId) => {
+          requestGuardedNavigation(() => openStudentProfile(studentId));
+        }}
+        onMarkBedRestReturned={(visitId) => {
+          const target = db.visits.find((v) => v.visit_id === visitId);
+          if (target) {
+            void handleUpdateVisitBedStatus(target, 'returned');
+          }
+        }}
+        onAdmitDispatch={handleAdmitDispatchedStudent}
+        onCancelDispatch={handleCancelDispatch}
+        dispatches={db.dispatches || []}
+        onOpenOpdTab={() => openProgramsTab('opd')}
+        onOpenDoctorTab={() => openProgramsTab('doctor')}
+        onOpenMenstrualTab={() => openProgramsTab('menstrual')}
+      />
+
+      {/* UNIVERSAL CTRL+K / CTRL+/ COMMAND PALETTE */}
+      <CommandPaletteModal
+        open={showQuickJumpModal}
+        onClose={() => setShowQuickJumpModal(false)}
+        isAdmin={isAdmin}
+        students={db.students}
+        medicines={db.medicines || []}
+        items={db.items || []}
+        recentStudentIds={recentStudentIds}
+        todayVisitCount={todayEntries.length}
+        activeDispatchCount={activeAlertCount}
+        onExecuteItem={handleExecuteCommandItem}
+        onOpenStudentProfile={(studentId) => {
+          setShowQuickJumpModal(false);
+          requestGuardedNavigation(() => openStudentProfile(studentId));
+        }}
+      />
+
+      {/* KEYBOARD SHORTCUTS CHEAT SHEET (?) */}
+      <KeyboardShortcutsModal
+        open={showShortcutsModal}
+        onClose={() => setShowShortcutsModal(false)}
+      />
+
+      {/* UNSAVED CHANGES NAVIGATION GUARD MODAL */}
+      <ModalDialog
+        open={Boolean(pendingNavAction)}
+        onClose={() => setPendingNavAction(null)}
+        title="Discard unsaved changes?"
+        titleId="unsaved-changes-guard-title"
+        subtitle="You have unsaved clinical notes or vitals on this screen."
+        icon={<AlertTriangle className="w-4 h-4 text-amber-700" />}
+        maxWidthClass="max-w-md"
         footer={
-          <div className="w-full flex items-center justify-between text-xs text-zinc-500">
-            <span>
-              {activeDispatches.length} active pass{activeDispatches.length === 1 ? '' : 'es'}
-            </span>
+          <div className="flex items-center justify-end gap-2">
             <button
               type="button"
-              onClick={() => setShowIncomingDispatches(false)}
-              className="h-8 px-3.5 font-medium text-zinc-700 bg-white border border-zinc-200/90 hover:bg-zinc-100 rounded-xl transition-colors cursor-pointer"
+              data-testid="unsaved-stay-btn"
+              onClick={() => setPendingNavAction(null)}
+              className="h-9 px-3.5 text-xs font-semibold text-zinc-900 bg-white border border-zinc-200/90 hover:bg-zinc-50 rounded-xl transition-colors cursor-pointer"
             >
-              Close
+              Stay &amp; Keep Editing
+            </button>
+            <button
+              type="button"
+              data-testid="unsaved-discard-btn"
+              onClick={confirmDiscardAndNavigate}
+              className="h-9 px-4 text-xs font-semibold text-white bg-rose-700 hover:bg-rose-800 rounded-xl transition-colors cursor-pointer"
+            >
+              Discard &amp; Leave
             </button>
           </div>
         }
       >
-        <div className="space-y-3">
-          {activeDispatches.length === 0 ? (
-            <div className="py-10 text-center text-zinc-400 flex flex-col items-center">
-              <div className="w-10 h-10 rounded-full bg-emerald-50 border border-emerald-200/70 flex items-center justify-center mb-2.5">
-                <Check className="w-5 h-5 text-emerald-600" />
-              </div>
-              <p className="text-xs font-semibold text-zinc-700">
-                No students currently on the way
-              </p>
-              <p className="text-xs text-zinc-400 mt-1 max-w-xs leading-relaxed">
-                When a hostel warden sends a student, their pass will appear here automatically.
-              </p>
-            </div>
-          ) : (
-            activeDispatches.map((d) => (
-              <div
-                key={d.dispatch_id}
-                className="p-4 rounded-xl border border-amber-200/80 bg-amber-50/50 flex flex-col gap-2.5"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="text-sm font-semibold text-zinc-900 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                      <span>{formatStudentName(d.student_name) || d.student_name}</span>
-                      <span className="text-xs tabular-nums font-normal text-zinc-500">
-                        {d.section} · Roll {d.roll_number}
-                      </span>
-                    </div>
-                    <div className="text-xs text-zinc-700 mt-1">
-                      <span className="font-semibold text-zinc-900">Chief Complaint:</span> {d.reason}
-                    </div>
-                    {d.notes && (
-                      <div className="text-xs text-zinc-500 mt-0.5 italic">
-                        &ldquo;{d.notes}&rdquo;
-                      </div>
-                    )}
-                    <div className="text-xs text-zinc-400 tabular-nums mt-1">
-                      Sent by {d.dispatched_by} at{' '}
-                      {new Date(d.dispatched_at).toLocaleTimeString([], {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => handleAdmitDispatchedStudent(d)}
-                    className="flex-1 h-9 px-3 bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-semibold rounded-xl shadow-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    Admit Student (Pre-fill Visit)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleCancelDispatch(d.dispatch_id)}
-                    className="h-9 px-3 text-xs font-medium text-rose-700 hover:text-rose-900 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-xl transition-colors cursor-pointer"
-                  >
-                    Dismiss
-                  </button>
-                </div>
-              </div>
-            ))
-          )}
+        <div data-testid="unsaved-changes-modal" className="text-xs text-zinc-600 leading-relaxed">
+          If you leave now without saving, your entered information will be cleared. Choose{' '}
+          <strong className="font-semibold text-zinc-900">Stay &amp; Keep Editing</strong> to finish
+          and save first.
         </div>
       </ModalDialog>
 
-      {/* GLOBAL CTRL+K QUICK-JUMP STUDENT FINDER MODAL */}
+      {/* IDLE SESSION TIMEOUT WARNING MODAL */}
       <ModalDialog
-        open={showQuickJumpModal}
-        onClose={() => setShowQuickJumpModal(false)}
-        title="Quick-Jump Student Finder"
-        titleId="global-quick-jump-title"
-        subtitle="Type a student name, class, or roll number · Press Enter to log a visit immediately"
-        icon={<Search className="w-4 h-4 text-zinc-700" />}
-        maxWidthClass="max-w-lg"
-      >
-        <div data-testid="global-quick-jump-modal" className="space-y-3">
-          <div className="relative">
-            <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              data-testid="global-quick-jump-input"
-              autoFocus
-              value={quickJumpQuery}
-              onChange={(e) => setQuickJumpQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && quickJumpResults.length > 0) {
-                  e.preventDefault();
-                  const topStudent = quickJumpResults[0];
-                  setShowQuickJumpModal(false);
-                  startNewVisitForStudent(topStudent.student_id);
-                }
-              }}
-              placeholder="Search student by name, class, or roll no..."
-              className="w-full h-10 pl-10 pr-3 rounded-xl border border-zinc-300 bg-zinc-50/70 focus:bg-white text-sm text-zinc-950 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900"
-            />
+        open={sessionWarningRemainingMs !== null}
+        onClose={() => void handleKeepSessionAlive()}
+        title="Session locking soon"
+        titleId="idle-session-warning-title"
+        subtitle="Protecting student health records on shared infirmary terminals"
+        icon={<Clock className="w-4 h-4 text-amber-700" />}
+        maxWidthClass="max-w-md"
+        footer={
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="h-9 px-3.5 text-xs font-medium text-zinc-600 hover:text-zinc-900 bg-white border border-zinc-200/90 hover:bg-zinc-50 rounded-xl transition-colors cursor-pointer"
+            >
+              Lock Now
+            </button>
+            <button
+              type="button"
+              data-testid="idle-stay-signed-in-btn"
+              disabled={isExtendingSession}
+              onClick={() => void handleKeepSessionAlive()}
+              className="h-9 px-4 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 rounded-xl disabled:opacity-60 transition-colors cursor-pointer"
+            >
+              {isExtendingSession ? 'Extending...' : 'Stay Signed In'}
+            </button>
           </div>
-
-          <div className="max-h-72 overflow-y-auto rounded-xl border border-zinc-200/90 divide-y divide-zinc-100">
-            {quickJumpResults.length === 0 ? (
-              <div className="py-8 px-4 text-center text-xs text-zinc-500">
-                No matching active students found.
-              </div>
-            ) : (
-              quickJumpResults.map((stu, index) => {
-                const displayName = formatStudentName(stu.full_name) || stu.full_name;
-                return (
-                  <div
-                    key={stu.student_id}
-                    className={`px-3.5 py-2.5 flex items-center justify-between gap-3 transition-colors ${
-                      index === 0 ? 'bg-teal-50/40' : 'hover:bg-zinc-50'
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-semibold text-zinc-950 truncate">
-                          {displayName}
-                        </span>
-                        {index === 0 && (
-                          <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-teal-100/80 text-teal-900">
-                            Enter ↵
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-xs text-zinc-500 tabular-nums">
-                        {stu.section} · Roll #{stu.roll_number}
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        data-testid="quick-jump-profile-btn"
-                        onClick={() => {
-                          setShowQuickJumpModal(false);
-                          openStudentProfile(stu.student_id);
-                        }}
-                        className="h-7 px-2.5 rounded-lg text-xs font-medium text-zinc-700 bg-white border border-zinc-200/90 hover:bg-zinc-100 transition-colors cursor-pointer"
-                      >
-                        Profile
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="quick-jump-log-visit-btn"
-                        onClick={() => {
-                          setShowQuickJumpModal(false);
-                          startNewVisitForStudent(stu.student_id);
-                        }}
-                        className="h-7 px-2.5 rounded-lg text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 transition-colors inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <Plus className="w-3 h-3" />
-                        <span>Visit</span>
-                      </button>
-                    </div>
-                  </div>
-                );
-              })
-            )}
+        }
+      >
+        <div data-testid="idle-session-modal" className="space-y-3 text-xs text-zinc-600 leading-relaxed">
+          <p>
+            No activity has been detected recently. To keep student health records private, this
+            terminal will lock automatically in:
+          </p>
+          <div className="px-4 py-3 rounded-xl bg-amber-50/80 border border-amber-200/90 text-center">
+            <span className="text-2xl font-semibold text-amber-950 font-display tabular-nums">
+              {formatCountdown(sessionWarningRemainingMs ?? 0)}
+            </span>
           </div>
         </div>
       </ModalDialog>
+
+      {/* CLINICAL SLIDE-OVER STUDENT QUICK-VIEW DRAWER */}
+      <StudentQuickDrawer
+        student={
+          quickDrawerStudentId
+            ? db.students.find((s) => s.student_id === quickDrawerStudentId) || null
+            : null
+        }
+        visits={db.visits}
+        measurements={db.measurements}
+        healthProfiles={db.healthProfiles}
+        seenToday={Boolean(
+          quickDrawerStudentId && visitedTodayStudentIds.has(quickDrawerStudentId)
+        )}
+        onClose={() => setQuickDrawerStudentId(null)}
+        onStartVisit={(studentId, initialReason) =>
+          startNewVisitForStudent(studentId, initialReason)
+        }
+        onOpenFullProfile={(studentId) => openStudentProfile(studentId)}
+        onPrintSingleVisit={(student, visit) =>
+          setPrintReportConfig({
+            type: 'single-visit',
+            student,
+            visit,
+          })
+        }
+        onPrintStudentHistory={(student, studentVisits) =>
+          setPrintReportConfig({
+            type: 'student-history',
+            student,
+            visits: studentVisits,
+            healthProfiles: db.healthProfiles.filter(
+              (h) => h.student_id === student.student_id
+            ),
+            latestMeasurement: latestMeasByStudentId.get(student.student_id),
+          })
+        }
+      />
     </div>
     </SmartAutocompleteProvider>
+  );
+}
+
+export default function App() {
+  return (
+    <ToastProvider>
+      <AppContent />
+    </ToastProvider>
   );
 }

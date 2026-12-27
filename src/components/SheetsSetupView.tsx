@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Download,
-  ArrowLeft,
   Users,
   ClipboardList,
   Ruler,
@@ -28,8 +27,13 @@ import {
   History,
   TrendingUp,
   X,
+  FileSpreadsheet,
 } from 'lucide-react';
-import { GOOGLE_APPS_SCRIPT_CODE } from '../utils/appsScriptTemplate';
+import {
+  GOOGLE_APPS_SCRIPT_CODE,
+  APPS_SCRIPT_VERSION,
+  APPS_SCRIPT_UPDATED_DATE,
+} from '../utils/appsScriptTemplate';
 import {
   getAvailableMonths,
   getCurrentLocalYearMonth,
@@ -47,9 +51,36 @@ import { ExportPeriodPicker, type ExportPeriodMode } from './ExportPeriodPicker'
 
 export type { DownloadableExcelTab, DownloadableSheetTab };
 
+export type ExcelImportKind = 'students' | 'visits';
+
+export interface ExcelImportRowError {
+  rowNumber: number;
+  message: string;
+}
+
+export interface ExcelImportPreviewSummary {
+  kind: ExcelImportKind;
+  sheetName: string;
+  totalRows: number;
+  validRows: number;
+  createCount: number;
+  updateCount: number;
+  duplicateOrUnchangedCount: number;
+  errorCount: number;
+  newClasses: string[];
+  errors: ExcelImportRowError[];
+  previewRows: Array<Record<string, string>>;
+}
+
 export interface SheetsActionResult {
   ok: boolean;
   message: string;
+}
+
+export interface ExcelImportPreviewActionResult {
+  ok: boolean;
+  message?: string;
+  preview?: ExcelImportPreviewSummary;
 }
 
 interface SheetsSetupViewProps {
@@ -68,9 +99,39 @@ interface SheetsSetupViewProps {
     month?: string | null
   ) => Promise<SheetsActionResult>;
   onDownloadMenstrualPdf?: (month?: string | null) => Promise<SheetsActionResult>;
+  onDownloadImportTemplate?: (kind: ExcelImportKind) => Promise<SheetsActionResult>;
+  onPreviewExcelImport?: (payload: {
+    kind: ExcelImportKind;
+    fileName: string;
+    fileBase64: string;
+  }) => Promise<ExcelImportPreviewActionResult>;
+  onCommitExcelImport?: (payload: {
+    kind: ExcelImportKind;
+    fileName: string;
+    fileBase64: string;
+  }) => Promise<SheetsActionResult>;
   syncStatusMessage?: string | null;
   sheetsSyncHealth?: SheetsSyncHealth | null;
   onBackToHome?: () => void;
+}
+
+const MAX_CLIENT_UPLOAD_BYTES = 8 * 1024 * 1024; // 8 MB
+
+function readFileAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const base64 = result.includes(',') ? result.split(',')[1] || '' : result;
+      if (!base64) {
+        reject(new Error('Could not read file content.'));
+        return;
+      }
+      resolve(base64);
+    };
+    reader.onerror = () => reject(new Error('Could not read selected file.'));
+    reader.readAsDataURL(file);
+  });
 }
 
 export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
@@ -83,9 +144,11 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
   onPushFullBackup,
   onDownloadExcelSheet,
   onDownloadMenstrualPdf,
+  onDownloadImportTemplate,
+  onPreviewExcelImport,
+  onCommitExcelImport,
   syncStatusMessage,
   sheetsSyncHealth,
-  onBackToHome,
 }) => {
   const [isSyncing, setIsSyncing] = useState(false);
   const [isPushing, setIsPushing] = useState(false);
@@ -106,6 +169,22 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+
+  // Excel Upload state
+  const [importKind, setImportKind] = useState<ExcelImportKind>('visits');
+  const [selectedImportFile, setSelectedImportFile] = useState<{
+    name: string;
+    base64: string;
+  } | null>(null);
+  const [importPreview, setImportPreview] = useState<ExcelImportPreviewSummary | null>(null);
+  const [isDownloadingTemplate, setIsDownloadingTemplate] = useState(false);
+  const [isPreviewingImport, setIsPreviewingImport] = useState(false);
+  const [isCommittingImport, setIsCommittingImport] = useState(false);
+  const [importFeedback, setImportFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [exportPeriodMode, setExportPeriodMode] = useState<ExportPeriodMode>('all');
   const [exportMonth, setExportMonth] = useState<string>(() => getCurrentLocalYearMonth());
@@ -141,6 +220,113 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
 
   const isCustomUrl = Boolean(isCustomAppsScriptUrl);
   const isAnyDownloadBusy = downloadingExcelTab !== null || downloadingPdfTab !== null;
+
+  const handleClearImportSelection = () => {
+    setSelectedImportFile(null);
+    setImportPreview(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  };
+
+  const handleSwitchImportKind = (nextKind: ExcelImportKind) => {
+    if (nextKind === importKind) return;
+    setImportKind(nextKind);
+    setImportFeedback(null);
+    handleClearImportSelection();
+  };
+
+  const handleDownloadTemplate = async () => {
+    if (!onDownloadImportTemplate || isDownloadingTemplate) return;
+    setIsDownloadingTemplate(true);
+    setImportFeedback(null);
+    try {
+      const res = await onDownloadImportTemplate(importKind);
+      if (!res.ok) {
+        setImportFeedback({ type: 'error', text: res.message });
+      }
+    } finally {
+      setIsDownloadingTemplate(false);
+    }
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !onPreviewExcelImport) return;
+    setImportFeedback(null);
+    setImportPreview(null);
+
+    const lower = file.name.toLowerCase();
+    if (!lower.endsWith('.xlsx') && !lower.endsWith('.csv')) {
+      setImportFeedback({
+        type: 'error',
+        text: 'Please choose an Excel (.xlsx) or CSV (.csv) file.',
+      });
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
+
+    if (file.size === 0 || file.size > MAX_CLIENT_UPLOAD_BYTES) {
+      setImportFeedback({
+        type: 'error',
+        text: 'File is empty or exceeds the 8 MB upload limit.',
+      });
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
+
+    setIsPreviewingImport(true);
+    try {
+      const base64 = await readFileAsBase64(file);
+      setSelectedImportFile({ name: file.name, base64 });
+      const res = await onPreviewExcelImport({
+        kind: importKind,
+        fileName: file.name,
+        fileBase64: base64,
+      });
+      if (!res.ok || !res.preview) {
+        setImportFeedback({
+          type: 'error',
+          text: res.message || 'Unable to parse this file.',
+        });
+        setSelectedImportFile(null);
+        if (fileInputRef.current) fileInputRef.current.value = '';
+        return;
+      }
+      setImportPreview(res.preview);
+    } catch (err) {
+      setImportFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to read the selected file.',
+      });
+      setSelectedImportFile(null);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    } finally {
+      setIsPreviewingImport(false);
+    }
+  };
+
+  const handleCommitImport = async () => {
+    if (!onCommitExcelImport || !selectedImportFile || !importPreview || isCommittingImport) return;
+    setIsCommittingImport(true);
+    setImportFeedback(null);
+    try {
+      const res = await onCommitExcelImport({
+        kind: importKind,
+        fileName: selectedImportFile.name,
+        fileBase64: selectedImportFile.base64,
+      });
+      setImportFeedback({
+        type: res.ok ? 'success' : 'error',
+        text: res.message,
+      });
+      if (res.ok) {
+        handleClearImportSelection();
+      }
+    } finally {
+      setIsCommittingImport(false);
+    }
+  };
 
   const handleDownloadTabExcel = async (tab: DownloadableExcelTab) => {
     if (!onDownloadExcelSheet || isAnyDownloadBusy) return;
@@ -292,7 +478,7 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
       description: 'Formatted student roster organized by class section, roll number, GR number, and status.',
       countLabel: `${previewDb.students.length} ${previewDb.students.length === 1 ? 'student' : 'students'}${activeMonth ? ' (current roster)' : ''}`,
       supportsExcel: true,
-      icon: <Users className="w-4 h-4 text-teal-700" />,
+      icon: <Users className="w-4 h-4 text-zinc-500" />,
     },
     {
       tab: 'Visits',
@@ -300,7 +486,7 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
       description: 'Complete infirmary visit register with dates, symptoms, observations, care given, and medicines.',
       countLabel: `${previewDb.visits.length} ${previewDb.visits.length === 1 ? 'visit' : 'visits'}`,
       supportsExcel: true,
-      icon: <ClipboardList className="w-4 h-4 text-teal-700" />,
+      icon: <ClipboardList className="w-4 h-4 text-zinc-500" />,
     },
     {
       tab: 'Measurements',
@@ -308,7 +494,7 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
       description: 'Student height, weight, and auto-calculated BMI growth history across all classes.',
       countLabel: `${previewDb.measurements.length} ${previewDb.measurements.length === 1 ? 'record' : 'records'}`,
       supportsExcel: true,
-      icon: <Ruler className="w-4 h-4 text-teal-700" />,
+      icon: <Ruler className="w-4 h-4 text-zinc-500" />,
     },
     {
       tab: 'Health Profiles',
@@ -316,7 +502,7 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
       description: 'Active and resolved allergies, chronic conditions, and medical notes linked to each student.',
       countLabel: `${previewDb.healthProfiles.length} ${previewDb.healthProfiles.length === 1 ? 'entry' : 'entries'}`,
       supportsExcel: true,
-      icon: <HeartPulse className="w-4 h-4 text-teal-700" />,
+      icon: <HeartPulse className="w-4 h-4 text-zinc-500" />,
     },
     {
       tab: 'Medicines',
@@ -324,7 +510,7 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
       description: 'Current infirmary medicines stock, form & strength, expiry dates, and low-stock status.',
       countLabel: `${(previewDb.medicines || []).length} ${(previewDb.medicines || []).length === 1 ? 'medicine' : 'medicines'}${activeMonth ? ' (live stock)' : ''}`,
       supportsExcel: true,
-      icon: <Pill className="w-4 h-4 text-teal-700" />,
+      icon: <Pill className="w-4 h-4 text-zinc-500" />,
     },
     {
       tab: 'Items',
@@ -332,7 +518,7 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
       description: 'Bandages, sterile gauze, cotton, hygiene supplies, and infirmary consumables stock.',
       countLabel: `${(previewDb.items || []).length} ${(previewDb.items || []).length === 1 ? 'item' : 'items'}${activeMonth ? ' (live stock)' : ''}`,
       supportsExcel: true,
-      icon: <Package className="w-4 h-4 text-teal-700" />,
+      icon: <Package className="w-4 h-4 text-zinc-500" />,
     },
     {
       tab: 'Bills',
@@ -340,7 +526,7 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
       description: 'Infirmary purchase bills, pharmacy invoice numbers, amounts, notes, and Drive receipt links.',
       countLabel: `${(previewDb.bills || []).length} ${(previewDb.bills || []).length === 1 ? 'bill' : 'bills'}`,
       supportsExcel: true,
-      icon: <Receipt className="w-4 h-4 text-teal-700" />,
+      icon: <Receipt className="w-4 h-4 text-zinc-500" />,
     },
     {
       tab: 'Stock Ledger',
@@ -348,7 +534,7 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
       description: 'History of medicines used, bills restocked, and manual stock updates.',
       countLabel: `${(previewDb.stockTransactions || []).length} ${(previewDb.stockTransactions || []).length === 1 ? 'movement' : 'movements'}`,
       supportsExcel: true,
-      icon: <History className="w-4 h-4 text-teal-700" />,
+      icon: <History className="w-4 h-4 text-zinc-500" />,
     },
     {
       tab: 'Doctor Visits',
@@ -359,7 +545,7 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
           ? `${(previewDb.doctorVisitCases || []).length} ${(previewDb.doctorVisitCases || []).length === 1 ? 'consultation' : 'consultations'}`
           : `${(previewDb.doctorVisits || []).length} ${(previewDb.doctorVisits || []).length === 1 ? 'session' : 'sessions'}`,
       supportsExcel: true,
-      icon: <Stethoscope className="w-4 h-4 text-teal-700" />,
+      icon: <Stethoscope className="w-4 h-4 text-zinc-500" />,
     },
     {
       tab: 'External OPD',
@@ -367,7 +553,7 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
       description: 'Hospital and clinic visits, escort details, follow-up dates, and OPD slip links.',
       countLabel: `${(previewDb.opdRecords || []).length} ${(previewDb.opdRecords || []).length === 1 ? 'referral' : 'referrals'}`,
       supportsExcel: true,
-      icon: <Building2 className="w-4 h-4 text-teal-700" />,
+      icon: <Building2 className="w-4 h-4 text-zinc-500" />,
     },
     {
       tab: 'Medical Camps',
@@ -378,7 +564,7 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
           ? `${(previewDb.campScreenings || []).length} ${(previewDb.campScreenings || []).length === 1 ? 'screening' : 'screenings'}`
           : `${(previewDb.medicalCamps || []).length} ${(previewDb.medicalCamps || []).length === 1 ? 'camp' : 'camps'}`,
       supportsExcel: true,
-      icon: <HeartPulse className="w-4 h-4 text-teal-700" />,
+      icon: <HeartPulse className="w-4 h-4 text-zinc-500" />,
     },
     {
       tab: 'Annual Checkups',
@@ -386,7 +572,7 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
       description: 'Yearly checkup records including height, weight, BMI, vision, dental, and ENT.',
       countLabel: `${(previewDb.annualCheckups || []).length} ${(previewDb.annualCheckups || []).length === 1 ? 'checkup' : 'checkups'}`,
       supportsExcel: true,
-      icon: <ClipboardCheck className="w-4 h-4 text-teal-700" />,
+      icon: <ClipboardCheck className="w-4 h-4 text-zinc-500" />,
     },
     {
       tab: 'Medical Reports',
@@ -394,7 +580,7 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
       description: 'Lab reports, prescriptions, X-rays, and certificates saved to student profiles.',
       countLabel: `${(previewDb.medicalReports || []).length} ${(previewDb.medicalReports || []).length === 1 ? 'report' : 'reports'}`,
       supportsExcel: true,
-      icon: <FileText className="w-4 h-4 text-teal-700" />,
+      icon: <FileText className="w-4 h-4 text-zinc-500" />,
     },
     {
       tab: 'Health Insights',
@@ -406,7 +592,7 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
         : 'Summary of frequent visits and common issues across classes.',
       countLabel: activeMonthLabel ? `${previewDb.visits.length} visits` : 'Summary PDF',
       supportsExcel: false,
-      icon: <TrendingUp className="w-4 h-4 text-teal-700" />,
+      icon: <TrendingUp className="w-4 h-4 text-zinc-500" />,
     },
     {
       tab: 'Menstrual Log',
@@ -415,9 +601,13 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
       countLabel: `${(previewDb.menstrualLogs || []).length} ${(previewDb.menstrualLogs || []).length === 1 ? 'entry' : 'entries'}`,
       supportsPdf: Boolean(onDownloadMenstrualPdf),
       supportsExcel: true,
-      icon: <Lock className="w-4 h-4 text-amber-700" />,
+      icon: <Lock className="w-4 h-4 text-zinc-500" />,
     },
   ];
+
+  const importReadyCount = importPreview
+    ? importPreview.createCount + importPreview.updateCount
+    : 0;
 
   return (
     <div className="max-w-4xl mx-auto space-y-5">
@@ -425,12 +615,12 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="text-xl sm:text-2xl font-semibold text-zinc-950 font-display tracking-tight">
-            {isAdmin ? 'Sheets & Downloads' : 'Download Registers'}
+            {isAdmin ? 'Sheets & Downloads' : 'Registers & Excel'}
           </h1>
           <p className="text-xs text-zinc-500 mt-0.5">
             {isAdmin
-              ? 'Google Sheets backup and printable PDF / Excel registers.'
-              : 'Monthly or all-time PDF and Excel sheets for every school register.'}
+              ? 'Upload Excel sheets, manage Google Sheets backup, and download printable PDF or Excel registers.'
+              : 'Upload students or visits via Excel and download monthly or all-time registers.'}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-center">
@@ -477,6 +667,338 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* UPLOAD FROM EXCEL (.XLSX / .CSV) */}
+      {onPreviewExcelImport && onCommitExcelImport && (
+        <section
+          data-testid="excel-import-section"
+          className="bg-white border border-zinc-200/80 rounded-2xl p-5 sm:p-6 space-y-4"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold text-zinc-950 font-display">
+                Upload from Excel
+              </h2>
+              <p className="text-xs text-zinc-500 mt-0.5 leading-relaxed">
+                {importKind === 'visits'
+                  ? 'Upload infirmary visit entries from an Excel (.xlsx) or CSV (.csv) sheet. Rows are previewed and checked against your student roster before saving.'
+                  : 'Upload or update the student roster from an Excel (.xlsx) or CSV (.csv) sheet. Existing students are matched by GR number or Class + Roll No.'}
+              </p>
+            </div>
+
+            {/* Segmented Toggle: Infirmary Visits | Students Roster */}
+            <div className="inline-flex items-center p-1 bg-zinc-100/90 rounded-xl self-start sm:self-center shrink-0">
+              <button
+                type="button"
+                data-testid="excel-import-tab-visits"
+                onClick={() => handleSwitchImportKind('visits')}
+                className={`h-7 px-3 text-xs font-medium rounded-lg transition-all cursor-pointer ${
+                  importKind === 'visits'
+                    ? 'bg-white text-zinc-950 shadow-2xs'
+                    : 'text-zinc-600 hover:text-zinc-900'
+                }`}
+              >
+                Infirmary Visits
+              </button>
+              <button
+                type="button"
+                data-testid="excel-import-tab-students"
+                onClick={() => handleSwitchImportKind('students')}
+                className={`h-7 px-3 text-xs font-medium rounded-lg transition-all cursor-pointer ${
+                  importKind === 'students'
+                    ? 'bg-white text-zinc-950 shadow-2xs'
+                    : 'text-zinc-600 hover:text-zinc-900'
+                }`}
+              >
+                Students Roster
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <div className="text-xs text-zinc-500">
+              {importKind === 'visits' ? (
+                <span>
+                  Columns:{' '}
+                  <span className="text-zinc-700 font-medium">
+                    Date, Time, Student Name, Class / Section, Roll No, Reason, Observations, Care Provided, Medicine, Dosage
+                  </span>
+                </span>
+              ) : (
+                <span>
+                  Columns:{' '}
+                  <span className="text-zinc-700 font-medium">
+                    Full Name, Class / Section, Roll No, GR No (optional), Status
+                  </span>
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {onDownloadImportTemplate && (
+                <button
+                  type="button"
+                  data-testid="excel-import-download-template"
+                  disabled={isDownloadingTemplate || isPreviewingImport || isCommittingImport}
+                  onClick={() => void handleDownloadTemplate()}
+                  className="h-9 px-3.5 text-xs font-medium text-zinc-800 bg-white hover:bg-zinc-50 border border-zinc-200/90 rounded-xl inline-flex items-center gap-1.5 whitespace-nowrap transition-colors disabled:opacity-60 cursor-pointer"
+                >
+                  {isDownloadingTemplate ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5 text-zinc-500" />
+                  )}
+                  <span>
+                    {importKind === 'visits'
+                      ? 'Visits Template (.xlsx)'
+                      : 'Students Template (.xlsx)'}
+                  </span>
+                </button>
+              )}
+
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".xlsx,.csv"
+                onChange={(e) => void handleFileChange(e)}
+                className="hidden"
+                data-testid="excel-import-file-input"
+              />
+
+              <button
+                type="button"
+                data-testid="excel-import-choose-file"
+                disabled={isPreviewingImport || isCommittingImport}
+                onClick={() => fileInputRef.current?.click()}
+                className="h-9 px-3.5 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 active:scale-[0.99] rounded-xl inline-flex items-center gap-1.5 whitespace-nowrap transition-all disabled:opacity-60 cursor-pointer"
+              >
+                {isPreviewingImport ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {isPreviewingImport
+                    ? 'Reading Sheet...'
+                    : selectedImportFile
+                      ? 'Choose Another Sheet'
+                      : 'Select Excel / CSV File'}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {importFeedback && (
+            <div
+              role={importFeedback.type === 'error' ? 'alert' : 'status'}
+              data-testid="excel-import-feedback"
+              className={`banner-enter px-4 py-2.5 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+                importFeedback.type === 'success'
+                  ? 'bg-emerald-50/70 border-emerald-200/80 text-emerald-900'
+                  : 'bg-rose-50/80 border-rose-200/80 text-rose-900'
+              }`}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                {importFeedback.type === 'success' ? (
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                ) : (
+                  <AlertCircle className="w-3.5 h-3.5 text-rose-700 shrink-0" />
+                )}
+                <span>{importFeedback.text}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setImportFeedback(null)}
+                aria-label="Dismiss notification"
+                className="p-1 rounded-lg text-current opacity-60 hover:opacity-100 hover:bg-black/5 transition-opacity shrink-0 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {importPreview && selectedImportFile && (
+            <div
+              data-testid="excel-import-preview-card"
+              className="border border-zinc-200/90 rounded-xl overflow-hidden bg-zinc-50/40"
+            >
+              <div className="px-4 py-3 bg-zinc-50 border-b border-zinc-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-0.5 min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-xs font-semibold text-zinc-900 truncate">
+                      {selectedImportFile.name}
+                    </span>
+                    <span className="text-xs text-zinc-400">·</span>
+                    <span className="text-xs text-zinc-600 tabular-nums">
+                      {importPreview.totalRows} {importPreview.totalRows === 1 ? 'row' : 'rows'} read
+                    </span>
+                  </div>
+                  <p className="text-xs text-zinc-600 tabular-nums">
+                    {importPreview.kind === 'students' ? (
+                      <>
+                        <span className="font-medium text-zinc-900">
+                          {importPreview.createCount} new
+                        </span>
+                        {' · '}
+                        <span className="font-medium text-zinc-900">
+                          {importPreview.updateCount} updated
+                        </span>
+                        {' · '}
+                        <span>{importPreview.duplicateOrUnchangedCount} unchanged</span>
+                        {importPreview.errorCount > 0 && (
+                          <>
+                            {' · '}
+                            <span className="text-rose-700 font-medium">
+                              {importPreview.errorCount}{' '}
+                              {importPreview.errorCount === 1 ? 'issue' : 'issues'}
+                            </span>
+                          </>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <span className="font-medium text-zinc-900">
+                          {importPreview.createCount} ready to import
+                        </span>
+                        {' · '}
+                        <span>{importPreview.duplicateOrUnchangedCount} duplicates skipped</span>
+                        {importPreview.errorCount > 0 && (
+                          <>
+                            {' · '}
+                            <span className="text-rose-700 font-medium">
+                              {importPreview.errorCount}{' '}
+                              {importPreview.errorCount === 1 ? 'issue' : 'issues'}
+                            </span>
+                          </>
+                        )}
+                      </>
+                    )}
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={isCommittingImport}
+                    onClick={handleClearImportSelection}
+                    className="h-8 px-3 text-xs font-medium text-zinc-600 hover:text-zinc-900 bg-white border border-zinc-200/90 rounded-lg transition-colors cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="excel-import-commit-button"
+                    disabled={isCommittingImport || importReadyCount === 0}
+                    onClick={() => void handleCommitImport()}
+                    className="h-8 px-3.5 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 rounded-lg inline-flex items-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer"
+                  >
+                    {isCommittingImport ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Check className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {isCommittingImport
+                        ? 'Importing...'
+                        : importPreview.kind === 'students'
+                          ? `Save ${importReadyCount} ${importReadyCount === 1 ? 'Student' : 'Students'}`
+                          : `Import ${importReadyCount} ${importReadyCount === 1 ? 'Visit' : 'Visits'}`}
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              {importPreview.previewRows.length > 0 && (
+                <div className="overflow-x-auto">
+                  {importPreview.kind === 'visits' ? (
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="border-b border-zinc-200/80 text-zinc-500 bg-white">
+                          <th className="py-2 px-3 font-medium">Row</th>
+                          <th className="py-2 px-3 font-medium">Date</th>
+                          <th className="py-2 px-3 font-medium">Student</th>
+                          <th className="py-2 px-3 font-medium">Reason</th>
+                          <th className="py-2 px-3 font-medium">Medicine</th>
+                          <th className="py-2 px-3 font-medium">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-zinc-100 bg-white">
+                        {importPreview.previewRows.map((row) => (
+                          <tr key={row.Row} className="text-zinc-800">
+                            <td className="py-2 px-3 text-zinc-400 tabular-nums">#{row.Row}</td>
+                            <td className="py-2 px-3 tabular-nums whitespace-nowrap">
+                              {row.Date}
+                            </td>
+                            <td className="py-2 px-3 font-medium text-zinc-950">
+                              {row.Student}
+                            </td>
+                            <td className="py-2 px-3 text-zinc-700 max-w-xs truncate">
+                              {row.Reason}
+                            </td>
+                            <td className="py-2 px-3 text-zinc-600">{row.Medicine}</td>
+                            <td className="py-2 px-3 text-zinc-600 whitespace-nowrap">
+                              {row.Status}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  ) : (
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="border-b border-zinc-200/80 text-zinc-500 bg-white">
+                          <th className="py-2 px-3 font-medium">Row</th>
+                          <th className="py-2 px-3 font-medium">Student Name</th>
+                          <th className="py-2 px-3 font-medium">Class</th>
+                          <th className="py-2 px-3 font-medium">Roll No</th>
+                          <th className="py-2 px-3 font-medium">GR No</th>
+                          <th className="py-2 px-3 font-medium">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-zinc-100 bg-white">
+                        {importPreview.previewRows.map((row) => (
+                          <tr key={row.Row} className="text-zinc-800">
+                            <td className="py-2 px-3 text-zinc-400 tabular-nums">#{row.Row}</td>
+                            <td className="py-2 px-3 font-medium text-zinc-950">
+                              {row['Student Name']}
+                            </td>
+                            <td className="py-2 px-3 text-zinc-600">{row.Class}</td>
+                            <td className="py-2 px-3 text-zinc-600 tabular-nums">
+                              #{row['Roll No']}
+                            </td>
+                            <td className="py-2 px-3 text-zinc-500 tabular-nums">
+                              {row['GR No']}
+                            </td>
+                            <td className="py-2 px-3 text-zinc-600 whitespace-nowrap">
+                              {row.Status}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              )}
+
+              {importPreview.errors.length > 0 && (
+                <div className="px-4 py-3 bg-rose-50/60 border-t border-rose-200/70 space-y-1">
+                  <p className="text-xs font-medium text-rose-900">
+                    Rows skipped due to missing or unmatched details:
+                  </p>
+                  <ul className="text-xs text-rose-800 space-y-0.5 max-h-36 overflow-y-auto">
+                    {importPreview.errors.slice(0, 12).map((err, idx) => (
+                      <li key={`${err.rowNumber}-${idx}`} className="tabular-nums">
+                        {err.rowNumber > 0 ? `Row ${err.rowNumber}: ` : ''}
+                        {err.message}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* WRITE-PERMISSION ALERT CARD (Shown to both Admin & Nurse when Google Sheets rejects writes) */}
       {sheetsSyncHealth?.writeBlocked && (
@@ -602,7 +1124,7 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
         {/* Export Period Bar (All Time vs Monthly) */}
         <div className="px-4 sm:px-6 py-3.5 bg-zinc-50/70 border-b border-zinc-200/80 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="min-w-0">
-            <h2 className="text-xs font-semibold text-zinc-900 uppercase tracking-wider">
+            <h2 className="text-sm font-semibold text-zinc-950">
               {activeMonthLabel ? `Monthly Registers · ${activeMonthLabel}` : 'Downloadable Registers · All Time'}
             </h2>
             <p className="text-[11px] text-zinc-500 mt-0.5">
@@ -731,9 +1253,17 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
       {isAdmin && (
         <section className="bg-white border border-zinc-200/80 rounded-2xl p-5 sm:p-6 space-y-5">
           <div>
-            <h2 className="text-base font-semibold text-zinc-950 font-display">
-              Apps Script Backend (Code.gs)
-            </h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-base font-semibold text-zinc-950 font-display">
+                Apps Script Backend (Code.gs)
+              </h2>
+              <span
+                data-testid="code-gs-version-label"
+                className="text-xs font-mono text-zinc-500 tabular-nums"
+              >
+                v{APPS_SCRIPT_VERSION} · Updated {APPS_SCRIPT_UPDATED_DATE}
+              </span>
+            </div>
             <p className="text-xs text-zinc-500 mt-0.5 leading-relaxed">
               Updated with all 18 tabs (Students, Visits, Measurements, Health Profiles, Users, Medicines, Items, Stock Transactions, Bills, Settings, Doctor Visits, Doctor Visit Cases, OPD, Medical Camps, Camp Screenings, Annual Checkups, Medical Reports, and private Menstrual Log) plus automatic Google Drive photo archiving in &ldquo;SVA Infirmary Documents&rdquo; (including &ldquo;Student Medical Reports&rdquo;). Paste this updated Code.gs into Apps Script, run <code className="font-mono text-zinc-700">setupSpreadsheet</code> once (existing tabs stay untouched), and redeploy a new Web App version.
             </p>

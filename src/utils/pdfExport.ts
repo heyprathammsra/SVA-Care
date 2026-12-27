@@ -29,6 +29,7 @@ import {
   SCHOOL_NAME,
   getTodayLocalDateString,
 } from './seedData.ts';
+import { stripRichFormatting } from './richText.ts';
 
 export type PrintReportConfig =
   | {
@@ -86,7 +87,7 @@ type JsPdfWithAutoTable = jsPDF & {
 
 // Standard PDF WinAnsi fonts (helvetica) do not support U+20B9 (₹) or some arrows/bullets cleanly
 function pdfSafeText(value: unknown): string {
-  return String(value ?? '')
+  return stripRichFormatting(String(value ?? ''))
     .replace(/₹/g, 'Rs. ')
     .replace(/•/g, '-')
     .replace(/—/g, '-')

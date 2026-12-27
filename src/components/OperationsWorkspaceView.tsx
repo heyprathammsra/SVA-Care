@@ -1162,12 +1162,12 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
                             </strong>
                           </span>
                           <span
-                            className={`text-xs font-semibold ${
+                            className={`text-xs ${
                               stockState === 'out'
-                                ? 'text-rose-700'
+                                ? 'text-rose-700 font-semibold'
                                 : stockState === 'low'
-                                  ? 'text-amber-700'
-                                  : 'text-teal-700'
+                                  ? 'text-amber-700 font-semibold'
+                                  : 'text-zinc-400 font-normal'
                             }`}
                           >
                             {stockState === 'out'
@@ -1199,9 +1199,9 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
                         )}
                       </div>
 
-                      <div className="flex items-center gap-1.5 pt-2 sm:pt-0 border-t sm:border-t-0 border-zinc-100 shrink-0 flex-wrap">
+                      <div className="flex items-center gap-1 pt-2 sm:pt-0 border-t sm:border-t-0 border-zinc-100 shrink-0 flex-wrap">
                         <div
-                          className="inline-flex items-center bg-zinc-50 border border-zinc-200/90 rounded-lg overflow-hidden"
+                          className="inline-flex items-center bg-zinc-50/80 border border-zinc-200/80 rounded-lg overflow-hidden mr-0.5"
                           role="group"
                           aria-label={`Quick adjust stock for ${med.name}`}
                         >
@@ -1210,18 +1210,18 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
                             data-testid="quick-med-stock-minus-btn"
                             disabled={busy || quickAdjustingId === med.medicine_id || med.current_stock <= 0}
                             onClick={() => void handleQuickAdjustStock('medicine', med.medicine_id, -1)}
-                            className="h-8 sm:h-7 px-2 text-xs font-semibold tabular-nums text-zinc-700 hover:bg-zinc-200/70 disabled:opacity-40 transition-colors cursor-pointer"
+                            className="h-8 sm:h-7 px-2 text-xs font-medium tabular-nums text-zinc-600 hover:text-zinc-950 hover:bg-zinc-200/60 disabled:opacity-35 transition-colors cursor-pointer"
                             title={`Deduct 1 ${med.unit}`}
                           >
                             -1
                           </button>
-                          <span className="w-px h-4 bg-zinc-200" aria-hidden="true" />
+                          <span className="w-px h-3.5 bg-zinc-200" aria-hidden="true" />
                           <button
                             type="button"
                             data-testid="quick-med-stock-plus-btn"
                             disabled={busy || quickAdjustingId === med.medicine_id}
                             onClick={() => void handleQuickAdjustStock('medicine', med.medicine_id, 1)}
-                            className="h-8 sm:h-7 px-2 text-xs font-semibold tabular-nums text-zinc-700 hover:bg-zinc-200/70 disabled:opacity-40 transition-colors cursor-pointer"
+                            className="h-8 sm:h-7 px-2 text-xs font-medium tabular-nums text-zinc-600 hover:text-zinc-950 hover:bg-zinc-200/60 disabled:opacity-35 transition-colors cursor-pointer"
                             title={`Add 1 ${med.unit}`}
                           >
                             +1
@@ -1238,17 +1238,17 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
                               med.unit
                             )
                           }
-                          className="h-8 sm:h-7 px-2.5 text-xs font-medium text-zinc-700 bg-white hover:bg-zinc-100 border border-zinc-200/90 rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer"
+                          className="h-8 sm:h-7 px-2 text-xs font-medium text-zinc-600 hover:text-zinc-950 hover:bg-zinc-100 rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer"
                         >
-                          <ArrowUpDown className="w-3 h-3" />
+                          <ArrowUpDown className="w-3 h-3 text-zinc-400" />
                           <span>Stock</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => openEditMedicine(med)}
-                          className="h-8 sm:h-7 px-2.5 text-xs font-medium text-zinc-700 bg-zinc-100 hover:bg-zinc-200/70 rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer"
+                          className="h-8 sm:h-7 px-2 text-xs font-medium text-zinc-600 hover:text-zinc-950 hover:bg-zinc-100 rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer"
                         >
-                          <Pencil className="w-3 h-3" />
+                          <Pencil className="w-3 h-3 text-zinc-400" />
                           <span>Edit</span>
                         </button>
                         {confirmDeleteMedId === med.medicine_id ? (
@@ -1283,9 +1283,9 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
                             type="button"
                             onClick={() => setConfirmDeleteMedId(med.medicine_id)}
                             aria-label={`Delete ${med.name}`}
-                            className="h-8 sm:h-7 px-2 ml-auto sm:ml-0 text-xs font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200/80 rounded-lg inline-flex items-center cursor-pointer"
+                            className="h-8 sm:h-7 w-8 sm:w-7 ml-auto sm:ml-0 text-zinc-400 hover:text-rose-700 hover:bg-rose-50 rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer"
                           >
-                            <Trash2 className="w-3 h-3" />
+                            <Trash2 className="w-3.5 h-3.5" />
                           </button>
                         )}
                       </div>
@@ -1405,12 +1405,12 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
                             </strong>
                           </span>
                           <span
-                            className={`text-xs font-semibold ${
+                            className={`text-xs ${
                               stockState === 'out'
-                                ? 'text-rose-700'
+                                ? 'text-rose-700 font-semibold'
                                 : stockState === 'low'
-                                  ? 'text-amber-700'
-                                  : 'text-teal-700'
+                                  ? 'text-amber-700 font-semibold'
+                                  : 'text-zinc-400 font-normal'
                             }`}
                           >
                             {stockState === 'out'
@@ -1428,9 +1428,9 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-1.5 pt-2 sm:pt-0 border-t sm:border-t-0 border-zinc-100 shrink-0 flex-wrap">
+                      <div className="flex items-center gap-1 pt-2 sm:pt-0 border-t sm:border-t-0 border-zinc-100 shrink-0 flex-wrap">
                         <div
-                          className="inline-flex items-center bg-zinc-50 border border-zinc-200/90 rounded-lg overflow-hidden"
+                          className="inline-flex items-center bg-zinc-50/80 border border-zinc-200/80 rounded-lg overflow-hidden mr-0.5"
                           role="group"
                           aria-label={`Quick adjust stock for ${it.name}`}
                         >
@@ -1439,18 +1439,18 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
                             data-testid="quick-item-stock-minus-btn"
                             disabled={busy || quickAdjustingId === it.item_id || it.current_stock <= 0}
                             onClick={() => void handleQuickAdjustStock('item', it.item_id, -1)}
-                            className="h-8 sm:h-7 px-2 text-xs font-semibold tabular-nums text-zinc-700 hover:bg-zinc-200/70 disabled:opacity-40 transition-colors cursor-pointer"
+                            className="h-8 sm:h-7 px-2 text-xs font-medium tabular-nums text-zinc-600 hover:text-zinc-950 hover:bg-zinc-200/60 disabled:opacity-35 transition-colors cursor-pointer"
                             title={`Deduct 1 ${it.unit}`}
                           >
                             -1
                           </button>
-                          <span className="w-px h-4 bg-zinc-200" aria-hidden="true" />
+                          <span className="w-px h-3.5 bg-zinc-200" aria-hidden="true" />
                           <button
                             type="button"
                             data-testid="quick-item-stock-plus-btn"
                             disabled={busy || quickAdjustingId === it.item_id}
                             onClick={() => void handleQuickAdjustStock('item', it.item_id, 1)}
-                            className="h-8 sm:h-7 px-2 text-xs font-semibold tabular-nums text-zinc-700 hover:bg-zinc-200/70 disabled:opacity-40 transition-colors cursor-pointer"
+                            className="h-8 sm:h-7 px-2 text-xs font-medium tabular-nums text-zinc-600 hover:text-zinc-950 hover:bg-zinc-200/60 disabled:opacity-35 transition-colors cursor-pointer"
                             title={`Add 1 ${it.unit}`}
                           >
                             +1
@@ -1467,17 +1467,17 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
                               it.unit
                             )
                           }
-                          className="h-8 sm:h-7 px-2.5 text-xs font-medium text-zinc-700 bg-white hover:bg-zinc-100 border border-zinc-200/90 rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer"
+                          className="h-8 sm:h-7 px-2 text-xs font-medium text-zinc-600 hover:text-zinc-950 hover:bg-zinc-100 rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer"
                         >
-                          <ArrowUpDown className="w-3 h-3" />
+                          <ArrowUpDown className="w-3 h-3 text-zinc-400" />
                           <span>Stock</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => openEditItem(it)}
-                          className="h-8 sm:h-7 px-2.5 text-xs font-medium text-zinc-700 bg-zinc-100 hover:bg-zinc-200/70 rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer"
+                          className="h-8 sm:h-7 px-2 text-xs font-medium text-zinc-600 hover:text-zinc-950 hover:bg-zinc-100 rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer"
                         >
-                          <Pencil className="w-3 h-3" />
+                          <Pencil className="w-3 h-3 text-zinc-400" />
                           <span>Edit</span>
                         </button>
                         {confirmDeleteItemId === it.item_id ? (
@@ -1512,9 +1512,9 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
                             type="button"
                             onClick={() => setConfirmDeleteItemId(it.item_id)}
                             aria-label={`Delete ${it.name}`}
-                            className="h-8 sm:h-7 px-2 ml-auto sm:ml-0 text-xs font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200/80 rounded-lg inline-flex items-center cursor-pointer"
+                            className="h-8 sm:h-7 w-8 sm:w-7 ml-auto sm:ml-0 text-zinc-400 hover:text-rose-700 hover:bg-rose-50 rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer"
                           >
-                            <Trash2 className="w-3 h-3" />
+                            <Trash2 className="w-3.5 h-3.5" />
                           </button>
                         )}
                       </div>

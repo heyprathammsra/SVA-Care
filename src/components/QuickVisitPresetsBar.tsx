@@ -1,10 +1,12 @@
-import React, { useMemo, useState } from 'react';
-import { Plus, Check, X } from 'lucide-react';
+import React, { useMemo, useState, useRef, useEffect, useLayoutEffect, useCallback } from 'react';
+import { createPortal } from 'react-dom';
+import { Plus, Check, X, ChevronDown, Search } from 'lucide-react';
 import {
   DEFAULT_CLINICAL_VISIT_PRESETS,
   type MedicineStatus,
   type VisitPresetRecord,
 } from '../utils/nurseLogic';
+import { computeSimilarSpellingScore } from '../utils/smartAutocomplete';
 import { CustomSelect } from './CustomSelect';
 import { SmartAutocompleteInput } from './SmartAutocomplete';
 
@@ -36,6 +38,17 @@ export const QuickVisitPresetsBar: React.FC<QuickVisitPresetsBarProps> = ({
   onClearActivePreset,
   idPrefix = 'visit-preset',
 }) => {
+  const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [highlightedIdx, setHighlightedIdx] = useState(0);
+  const [menuCoords, setMenuCoords] = useState<{
+    top?: number;
+    bottom?: number;
+    left: number;
+    width: number;
+    maxHeight: number;
+  } | null>(null);
+
   const [showAddPreset, setShowAddPreset] = useState(false);
   const [presetLabel, setPresetLabel] = useState('');
   const [presetReason, setPresetReason] = useState('');
@@ -49,6 +62,10 @@ export const QuickVisitPresetsBar: React.FC<QuickVisitPresetsBarProps> = ({
   const [presetError, setPresetError] = useState('');
   const [isSavingPreset, setIsSavingPreset] = useState(false);
 
+  const triggerWrapRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const menuPortalRef = useRef<HTMLDivElement | null>(null);
+
   const allTemplates = useMemo<VisitPresetRecord[]>(
     () => [
       ...DEFAULT_CLINICAL_VISIT_PRESETS,
@@ -56,6 +73,94 @@ export const QuickVisitPresetsBar: React.FC<QuickVisitPresetsBarProps> = ({
     ],
     [customPresets]
   );
+
+  const activeTemplate = useMemo(
+    () => allTemplates.find((t) => t.id === activeTemplateId) || null,
+    [allTemplates, activeTemplateId]
+  );
+
+  const filteredTemplates = useMemo<VisitPresetRecord[]>(() => {
+    const q = searchQuery.trim();
+    if (!q) return allTemplates;
+    const scored: Array<{ tpl: VisitPresetRecord; score: number }> = [];
+    for (const tpl of allTemplates) {
+      const sLabel = computeSimilarSpellingScore(q, tpl.label);
+      const sReason = computeSimilarSpellingScore(q, tpl.reason);
+      const sMed = tpl.medicineName ? computeSimilarSpellingScore(q, tpl.medicineName) : 0;
+      const sAction = computeSimilarSpellingScore(q, tpl.actionTaken);
+      const best = Math.max(sLabel, sReason, sMed, sAction);
+      if (best > 0) {
+        scored.push({ tpl, score: best });
+      }
+    }
+    scored.sort((a, b) => b.score - a.score);
+    return scored.map((s) => s.tpl);
+  }, [allTemplates, searchQuery]);
+
+  const updateMenuPosition = useCallback(() => {
+    const el = triggerWrapRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    if (rect.bottom < 0 || rect.top > vh) {
+      setIsMenuOpen(false);
+      return;
+    }
+    const gutter = 8;
+    const width = Math.min(Math.max(rect.width, 280), vw - gutter * 2);
+    const left = Math.max(gutter, Math.min(rect.left, vw - width - gutter));
+    const spaceBelow = vh - rect.bottom - 12;
+    const spaceAbove = rect.top - 12;
+    const openBelow = spaceBelow >= 210 || spaceBelow >= spaceAbove;
+    if (openBelow) {
+      setMenuCoords({
+        top: rect.bottom + 6,
+        left,
+        width,
+        maxHeight: Math.max(150, Math.min(300, spaceBelow)),
+      });
+    } else {
+      setMenuCoords({
+        bottom: vh - rect.top + 6,
+        left,
+        width,
+        maxHeight: Math.max(150, Math.min(300, spaceAbove)),
+      });
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!isMenuOpen) {
+      setMenuCoords(null);
+      return;
+    }
+    updateMenuPosition();
+  }, [isMenuOpen, updateMenuPosition]);
+
+  useEffect(() => {
+    if (!isMenuOpen) return;
+    const handlePointerDown = (e: MouseEvent | TouchEvent) => {
+      const target = e.target as Node;
+      if (triggerWrapRef.current?.contains(target)) return;
+      if (menuPortalRef.current?.contains(target)) return;
+      setIsMenuOpen(false);
+    };
+    const handleScrollOrResize = (e: Event) => {
+      if (e.target && menuPortalRef.current?.contains(e.target as Node)) return;
+      updateMenuPosition();
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('touchstart', handlePointerDown, { passive: true });
+    window.addEventListener('resize', handleScrollOrResize, { passive: true });
+    window.addEventListener('scroll', handleScrollOrResize, { passive: true, capture: true });
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('touchstart', handlePointerDown);
+      window.removeEventListener('resize', handleScrollOrResize);
+      window.removeEventListener('scroll', handleScrollOrResize, { capture: true });
+    };
+  }, [isMenuOpen, updateMenuPosition]);
 
   const normalizePresetRouteOption = (r: string): string => {
     const clean = r.trim();
@@ -65,13 +170,13 @@ export const QuickVisitPresetsBar: React.FC<QuickVisitPresetsBarProps> = ({
     return 'Oral';
   };
 
-  const handleOpenAddPreset = () => {
-    if (showAddPreset) {
+  const handleOpenAddPreset = (initialLabel = '') => {
+    if (showAddPreset && !initialLabel) {
       setShowAddPreset(false);
       setPresetError('');
       return;
     }
-    setPresetLabel('');
+    setPresetLabel(initialLabel);
     setPresetReason(currentDraft.reason.trim());
     setPresetAction(currentDraft.actionTaken.trim());
     setPresetObservations(currentDraft.observations.trim());
@@ -81,6 +186,7 @@ export const QuickVisitPresetsBar: React.FC<QuickVisitPresetsBarProps> = ({
     setPresetDosageUnit(currentDraft.dosageUnit || 'ml');
     setPresetRoute(normalizePresetRouteOption(currentDraft.route || 'Oral'));
     setPresetError('');
+    setIsMenuOpen(false);
     setShowAddPreset(true);
   };
 
@@ -91,7 +197,7 @@ export const QuickVisitPresetsBar: React.FC<QuickVisitPresetsBarProps> = ({
     const cleanAction = presetAction.trim();
     const cleanMedName = presetMedName.trim();
     if (!cleanLabel) {
-      setPresetError('Enter a short button name for this preset (e.g. Cold + Steam).');
+      setPresetError('Enter a short name for this preset (e.g. Cold + Steam).');
       return;
     }
     if (!cleanReason) {
@@ -162,6 +268,133 @@ export const QuickVisitPresetsBar: React.FC<QuickVisitPresetsBarProps> = ({
     }
   };
 
+  const trimmedQuery = searchQuery.trim();
+  const hasExactPresetMatch = useMemo(() => {
+    if (!trimmedQuery) return true;
+    const lower = trimmedQuery.toLowerCase();
+    return allTemplates.some((t) => t.label.trim().toLowerCase() === lower);
+  }, [allTemplates, trimmedQuery]);
+
+  const menuPortal =
+    isMenuOpen && menuCoords && typeof document !== 'undefined'
+      ? createPortal(
+          <div
+            ref={menuPortalRef}
+            role="listbox"
+            aria-label="Quick Visit Presets"
+            style={{
+              position: 'fixed',
+              top: menuCoords.top !== undefined ? `${menuCoords.top}px` : undefined,
+              bottom: menuCoords.bottom !== undefined ? `${menuCoords.bottom}px` : undefined,
+              left: `${menuCoords.left}px`,
+              width: `${menuCoords.width}px`,
+              maxHeight: `${menuCoords.maxHeight}px`,
+            }}
+            className={`z-[125] flex flex-col bg-white border border-zinc-200 rounded-xl shadow-[0_14px_34px_-10px_rgba(15,23,42,0.18)] overflow-hidden ${
+              menuCoords.top !== undefined ? 'dropdown-enter-down' : 'dropdown-enter-up'
+            }`}
+          >
+            <div className="overflow-y-auto overscroll-contain no-scrollbar p-1 space-y-0.5">
+              {filteredTemplates.map((tpl, idx) => {
+                const isSelected = activeTemplateId === tpl.id;
+                const isHighlighted = idx === highlightedIdx;
+                return (
+                  <div
+                    key={tpl.id}
+                    onMouseEnter={() => setHighlightedIdx(idx)}
+                    className={`w-full rounded-lg flex items-center justify-between gap-2 px-2.5 py-2 transition-colors ${
+                      isSelected
+                        ? 'bg-zinc-900 text-white'
+                        : isHighlighted
+                          ? 'bg-zinc-100 text-zinc-950'
+                          : 'text-zinc-700 hover:bg-zinc-50'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onApplyPreset(tpl);
+                        setIsMenuOpen(false);
+                        setSearchQuery('');
+                      }}
+                      className="min-w-0 flex-1 text-left cursor-pointer"
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-semibold truncate">{tpl.label}</span>
+                        {tpl.medicineStatus === 'given' && tpl.medicineName && (
+                          <span
+                            className={`text-[10px] px-1.5 py-0.5 rounded font-medium truncate ${
+                              isSelected
+                                ? 'bg-white/15 text-zinc-100'
+                                : 'bg-zinc-100 text-zinc-600'
+                            }`}
+                          >
+                            {tpl.medicineName}
+                          </span>
+                        )}
+                      </div>
+                      <p
+                        className={`text-[11px] truncate mt-0.5 ${
+                          isSelected ? 'text-zinc-300' : 'text-zinc-500'
+                        }`}
+                      >
+                        {tpl.reason} · {tpl.actionTaken}
+                      </p>
+                    </button>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      {isSelected && <Check className="w-3.5 h-3.5 shrink-0" />}
+                      {tpl.isCustom && (
+                        <button
+                          type="button"
+                          disabled={isSavingPreset}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleDeleteCustomPreset(tpl.id);
+                          }}
+                          aria-label={`Remove ${tpl.label} preset`}
+                          title="Remove custom preset"
+                          className={`p-1 rounded-md transition-colors cursor-pointer disabled:opacity-50 ${
+                            isSelected
+                              ? 'text-zinc-300 hover:text-white hover:bg-white/10'
+                              : 'text-zinc-400 hover:text-rose-600 hover:bg-rose-50'
+                          }`}
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+
+              {trimmedQuery.length > 0 && !hasExactPresetMatch && (
+                <button
+                  type="button"
+                  onClick={() => handleOpenAddPreset(trimmedQuery)}
+                  className="w-full px-3 py-2 rounded-lg text-left text-xs font-medium text-zinc-900 bg-zinc-50 hover:bg-zinc-100 flex items-center justify-between gap-2 border-t border-zinc-100 mt-0.5 cursor-pointer"
+                >
+                  <span className="flex items-center gap-1.5 min-w-0 truncate">
+                    <Plus className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">
+                      Create new preset &ldquo;{trimmedQuery}&rdquo;
+                    </span>
+                  </span>
+                  <span className="text-[10px] text-zinc-400 shrink-0">Save preset</span>
+                </button>
+              )}
+
+              {filteredTemplates.length === 0 && !trimmedQuery && (
+                <div className="px-3 py-2.5 text-xs text-zinc-400 text-center">
+                  No presets available
+                </div>
+              )}
+            </div>
+          </div>,
+          document.body
+        )
+      : null;
+
   return (
     <div className="space-y-2">
       <div className="flex items-center justify-between gap-2">
@@ -169,22 +402,121 @@ export const QuickVisitPresetsBar: React.FC<QuickVisitPresetsBarProps> = ({
           <span className="text-xs font-semibold text-zinc-700">
             Quick Presets
           </span>
-          {activeTemplateId && (
-            <span className="text-xs text-teal-700 font-medium whitespace-nowrap">
-              ✓ Applied
+          {activeTemplate && (
+            <span className="text-xs text-zinc-800 font-medium truncate">
+              ✓ {activeTemplate.label}
             </span>
           )}
         </div>
         <button
           type="button"
-          onClick={handleOpenAddPreset}
+          onClick={() => handleOpenAddPreset('')}
           disabled={isSavingPreset}
-          className="text-xs font-medium text-teal-700 hover:text-teal-800 flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
+          className="text-xs font-medium text-zinc-600 hover:text-zinc-950 flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
         >
           {showAddPreset ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
           <span>{showAddPreset ? 'Cancel' : 'New Preset'}</span>
         </button>
       </div>
+
+      {/* Compact single-row searchable preset dropdown trigger */}
+      <div ref={triggerWrapRef} className="relative">
+        <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+        <input
+          ref={searchInputRef}
+          type="text"
+          id={`${idPrefix}-combobox`}
+          aria-label="Search or select a quick visit preset"
+          value={isMenuOpen ? searchQuery : activeTemplate ? activeTemplate.label : searchQuery}
+          onFocus={() => {
+            setSearchQuery('');
+            setHighlightedIdx(0);
+            setIsMenuOpen(true);
+          }}
+          onClick={() => {
+            if (!isMenuOpen) {
+              setSearchQuery('');
+              setHighlightedIdx(0);
+              setIsMenuOpen(true);
+            }
+          }}
+          onChange={(e) => {
+            setSearchQuery(e.target.value);
+            setHighlightedIdx(0);
+            if (!isMenuOpen) setIsMenuOpen(true);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              setIsMenuOpen(false);
+              setSearchQuery('');
+            } else if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              if (!isMenuOpen) {
+                setIsMenuOpen(true);
+              } else if (filteredTemplates.length > 0) {
+                setHighlightedIdx((prev) => (prev + 1) % filteredTemplates.length);
+              }
+            } else if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              if (isMenuOpen && filteredTemplates.length > 0) {
+                setHighlightedIdx(
+                  (prev) => (prev - 1 + filteredTemplates.length) % filteredTemplates.length
+                );
+              }
+            } else if (e.key === 'Enter' && isMenuOpen) {
+              e.preventDefault();
+              if (highlightedIdx >= 0 && highlightedIdx < filteredTemplates.length) {
+                onApplyPreset(filteredTemplates[highlightedIdx]);
+                setIsMenuOpen(false);
+                setSearchQuery('');
+              } else if (trimmedQuery && !hasExactPresetMatch) {
+                handleOpenAddPreset(trimmedQuery);
+              }
+            }
+          }}
+          placeholder={`Search or pick a preset (${allTemplates.length} templates, e.g. Fever, Scrape, Cold)...`}
+          className="w-full h-9 pl-8 pr-8 text-xs bg-white border border-zinc-200/90 rounded-xl text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 focus:ring-2 focus:ring-zinc-900/10"
+        />
+        {activeTemplate && !isMenuOpen && onClearActivePreset ? (
+          <button
+            type="button"
+            aria-label="Clear selected preset"
+            onClick={() => {
+              onClearActivePreset();
+              setSearchQuery('');
+            }}
+            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-zinc-400 hover:text-zinc-700 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label="Toggle quick presets list"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              if (isMenuOpen) {
+                setIsMenuOpen(false);
+              } else {
+                setSearchQuery('');
+                setHighlightedIdx(0);
+                setIsMenuOpen(true);
+                searchInputRef.current?.focus();
+              }
+            }}
+            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-zinc-400 hover:text-zinc-700 cursor-pointer"
+          >
+            <ChevronDown
+              className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                isMenuOpen ? 'rotate-180 text-zinc-800' : ''
+              }`}
+            />
+          </button>
+        )}
+      </div>
+
+      {menuPortal}
 
       {!showAddPreset && presetError && (
         <p className="text-xs font-medium text-rose-600">{presetError}</p>
@@ -211,7 +543,7 @@ export const QuickVisitPresetsBar: React.FC<QuickVisitPresetsBarProps> = ({
                 htmlFor={`${idPrefix}-label`}
                 className="block text-[11px] font-medium text-zinc-600 mb-1"
               >
-                Preset Button Name *
+                Preset Name *
               </label>
               <SmartAutocompleteInput
                 id={`${idPrefix}-label`}
@@ -235,6 +567,7 @@ export const QuickVisitPresetsBar: React.FC<QuickVisitPresetsBarProps> = ({
               <SmartAutocompleteInput
                 id={`${idPrefix}-reason`}
                 domain="reason"
+                multiValueSeparator=", "
                 value={presetReason}
                 onValueChange={(val) => {
                   setPresetReason(val);
@@ -254,6 +587,7 @@ export const QuickVisitPresetsBar: React.FC<QuickVisitPresetsBarProps> = ({
               <SmartAutocompleteInput
                 id={`${idPrefix}-action`}
                 domain="action"
+                multiValueSeparator=", "
                 value={presetAction}
                 onValueChange={(val) => {
                   setPresetAction(val);
@@ -340,6 +674,7 @@ export const QuickVisitPresetsBar: React.FC<QuickVisitPresetsBarProps> = ({
                 <div className="col-span-1">
                   <CustomSelect
                     ariaLabel="Preset medicine unit"
+                    customOptionKey="dosage_unit"
                     size="sm"
                     value={presetDosageUnit}
                     onChange={setPresetDosageUnit}
@@ -358,6 +693,7 @@ export const QuickVisitPresetsBar: React.FC<QuickVisitPresetsBarProps> = ({
                 <div className="col-span-2 sm:col-span-1">
                   <CustomSelect
                     ariaLabel="Preset medicine route"
+                    customOptionKey="medicine_route"
                     size="sm"
                     value={presetRoute}
                     onChange={setPresetRoute}
@@ -398,51 +734,6 @@ export const QuickVisitPresetsBar: React.FC<QuickVisitPresetsBarProps> = ({
           </div>
         </div>
       )}
-
-      <div className="flex flex-wrap items-center gap-1.5 pb-1">
-        {allTemplates.map((tpl) => {
-          const isSelected = activeTemplateId === tpl.id;
-          return (
-            <div
-              key={tpl.id}
-              className={`inline-flex items-center rounded-xl border transition-colors shrink-0 ${
-                isSelected
-                  ? 'bg-zinc-900 border-zinc-900 text-white'
-                  : 'bg-white border-zinc-200/90 text-zinc-700 hover:bg-zinc-50 hover:text-zinc-950'
-              }`}
-            >
-              <button
-                type="button"
-                onClick={() => onApplyPreset(tpl)}
-                className={`px-3 py-1.5 text-xs font-medium whitespace-nowrap cursor-pointer ${
-                  isSelected ? 'font-semibold' : ''
-                } ${tpl.isCustom ? 'pr-1.5' : ''}`}
-              >
-                {tpl.label}
-              </button>
-              {tpl.isCustom && (
-                <button
-                  type="button"
-                  disabled={isSavingPreset}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    void handleDeleteCustomPreset(tpl.id);
-                  }}
-                  aria-label={`Remove ${tpl.label} preset`}
-                  title="Remove custom preset"
-                  className={`pr-2 pl-1 py-1.5 text-xs transition-colors cursor-pointer disabled:opacity-50 ${
-                    isSelected
-                      ? 'text-zinc-300 hover:text-white'
-                      : 'text-zinc-400 hover:text-rose-600'
-                  }`}
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              )}
-            </div>
-          );
-        })}
-      </div>
     </div>
   );
 };

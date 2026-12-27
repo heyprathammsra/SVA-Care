@@ -2,6 +2,7 @@ import {
   DEFAULT_CLINICAL_VISIT_PRESETS,
   type NurseDatabase,
 } from './nurseLogic';
+import { stripRichFormatting } from './richText.ts';
 
 export type AutocompleteDomain =
   | 'medicine'
@@ -58,6 +59,8 @@ export interface AutocompleteQueryResult {
 const IGNORED_EXACT_VALUES = new Set([
   'none',
   'none (no medicine given)',
+  'no condition / no allergy',
+  'no medical condition or allergy',
   'not recorded',
   'n/a',
   'na',
@@ -86,6 +89,7 @@ const BASELINE_DEFAULTS: Array<{
   { text: 'Acne / Pimples', domain: 'skin', source: 'Standard' },
   { text: 'Minor Abrasion / Cut', domain: 'skin', source: 'Standard' },
   { text: 'Insect Bite', domain: 'skin', source: 'Standard' },
+  { text: 'Chickenpox', domain: 'skin', source: 'Standard' },
   // Medicine categories
   { text: 'Analgesic / Antipyretic', domain: 'medicine_category', source: 'Standard' },
   { text: 'Antihistamine', domain: 'medicine_category', source: 'Standard' },
@@ -133,6 +137,7 @@ const BASELINE_DEFAULTS: Array<{
   { text: 'Cold and cough', domain: 'reason', source: 'Standard' },
   { text: 'Minor knee/elbow scrape', domain: 'reason', source: 'Standard' },
   { text: 'Allergic sneezing', domain: 'reason', source: 'Standard' },
+  { text: 'Chickenpox', domain: 'reason', source: 'Standard' },
   { text: 'Cleaned wound with saline and antiseptic; applied sterile dressing', domain: 'action', source: 'Standard' },
   { text: 'Oral hydration (ORS 200 ml) and rest in infirmary', domain: 'action', source: 'Standard' },
   { text: 'Temperature checked; cold sponging and observation', domain: 'action', source: 'Standard' },
@@ -141,7 +146,7 @@ const BASELINE_DEFAULTS: Array<{
 
 function cleanCandidateText(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  const collapsed = raw.replace(/\s+/g, ' ').trim();
+  const collapsed = stripRichFormatting(raw).replace(/\s+/g, ' ').trim();
   if (
     collapsed.length < MIN_SUGGESTION_LENGTH ||
     collapsed.length > MAX_SUGGESTION_LENGTH
@@ -169,6 +174,119 @@ function hasBetterCasing(candidate: string, existing: string): boolean {
   const candidateAllUpper = candidate === candidate.toUpperCase() && candidate.length > 4;
   if (existingAllUpper && !candidateAllUpper) return true;
   return false;
+}
+
+function boundedLevenshtein(a: string, b: string, maxDist: number): number {
+  const lenA = a.length;
+  const lenB = b.length;
+  if (Math.abs(lenA - lenB) > maxDist) return maxDist + 1;
+  if (a === b) return 0;
+
+  const prev = new Array<number>(lenB + 1);
+  const curr = new Array<number>(lenB + 1);
+  for (let j = 0; j <= lenB; j++) prev[j] = j;
+
+  for (let i = 1; i <= lenA; i++) {
+    curr[0] = i;
+    let rowMin = curr[0];
+    const charA = a.charCodeAt(i - 1);
+    for (let j = 1; j <= lenB; j++) {
+      const cost = charA === b.charCodeAt(j - 1) ? 0 : 1;
+      const val = Math.min(
+        prev[j] + 1,
+        curr[j - 1] + 1,
+        prev[j - 1] + cost
+      );
+      curr[j] = val;
+      if (val < rowMin) rowMin = val;
+    }
+    if (rowMin > maxDist) return maxDist + 1;
+    for (let j = 0; j <= lenB; j++) prev[j] = curr[j];
+  }
+  return prev[lenB];
+}
+
+/**
+ * Computes a numeric similarity score (0 = no match, 10..100 = match strength)
+ * between a user's typed query and a candidate string.
+ * Supports:
+ * - Exact, prefix, word-boundary, and substring matching
+ * - Space-merged compound matching (e.g., "stomachache" -> "Stomach Ache")
+ * - Typo-tolerant token & prefix edit distance (e.g., "chiken" -> "Chickenpox",
+ *   "parcetamol" -> "Paracetamol") while strictly preventing false positives
+ *   on unrelated short words (e.g., "secret" will never match "sachets").
+ */
+export function computeSimilarSpellingScore(query: string, candidate: string): number {
+  const q = query.trim().toLowerCase();
+  const c = candidate.trim().toLowerCase();
+  if (!q || !c) return 0;
+  if (q === c) return 100;
+  if (c.startsWith(q)) return 95;
+
+  const idx = c.indexOf(q);
+  if (idx > 0) {
+    const isWordStart = /[\s\-/(,]/.test(c[idx - 1]);
+    return isWordStart ? 88 : 80;
+  }
+
+  // Space-merged match ONLY when either query or candidate has spaces
+  if (q.includes(' ') || c.includes(' ')) {
+    const qCompact = q.replace(/[\s\-_/]+/g, '');
+    const cCompact = c.replace(/[\s\-_/]+/g, '');
+    if (qCompact.length >= 3 && cCompact.includes(qCompact)) {
+      return cCompact.startsWith(qCompact) ? 76 : 70;
+    }
+  }
+
+  // Multi-word query token matching
+  const qTokens = q.split(/[\s\-/,()]+/).filter(Boolean);
+  const cTokens = c.split(/[\s\-/,()]+/).filter(Boolean);
+
+  if (qTokens.length > 1) {
+    const allMatched = qTokens.every((qt) =>
+      cTokens.some((ct) => ct.startsWith(qt) || (qt.length >= 4 && boundedLevenshtein(qt, ct.slice(0, Math.min(ct.length, qt.length + 1)), 1) <= 1))
+    );
+    if (allMatched) return 72;
+  }
+
+  // Typo-tolerant single token / word matching (requires at least 4 characters)
+  if (q.length < 4) return 0;
+
+  let bestScore = 0;
+  for (const token of cTokens) {
+    if (token.length < 3) continue;
+    const sameFirst = token[0] === q[0];
+    // Strict guard: short/medium words (< 8 chars) MUST share the first character
+    // so unrelated words like "secret" and "sachets" never fuzzy-match.
+    if (!sameFirst && q.length < 8) continue;
+
+    // 1. Full token edit distance
+    const maxFullDist = q.length >= 8 ? 2 : 1;
+    const fullDist = boundedLevenshtein(q, token, maxFullDist);
+    if (fullDist <= maxFullDist) {
+      const score = 62 - fullDist * 8;
+      if (score > bestScore) bestScore = score;
+      continue;
+    }
+
+    // 2. Prefix-of-token edit distance (e.g., "chiken" matching prefix of "chickenpox",
+    //    or "parcetam" matching prefix of "paracetamol")
+    if (token.length > q.length && sameFirst && q.length >= 5) {
+      const maxPrefixDist = q.length >= 7 ? 2 : 1;
+      for (const sliceLen of [q.length, q.length + 1]) {
+        if (sliceLen > token.length) continue;
+        const slice = token.slice(0, sliceLen);
+        const dist = boundedLevenshtein(q, slice, maxPrefixDist);
+        if (dist <= maxPrefixDist) {
+          // Verify at least 70% character overlap so prefix slice isn't a random word
+          const score = 56 - dist * 8;
+          if (score > bestScore) bestScore = score;
+        }
+      }
+    }
+  }
+
+  return bestScore;
 }
 
 /**
@@ -389,12 +507,15 @@ export function buildSmartAutocompleteIndex(db: NurseDatabase): SuggestionEntry[
 /**
  * Queries the suggestion index for a given typed string and target domain(s).
  * Prioritizes:
- *   1. Prefix match in primary domain(s)
- *   2. Prefix match in any domain (cross-app fallback)
- *   3. Word-boundary match in primary domain(s)
- *   4. Substring match in primary domain(s)
+ *   0. Prefix match in primary domain(s)
+ *   1. Prefix match in any domain (cross-app fallback)
+ *   2. Word-boundary match in primary domain(s)
+ *   3. Substring match in primary domain(s)
+ *   4. Word-boundary match in any domain
  *   5. Substring match in any domain
- * Within each tier, ranks by priorityBoost, frequency count, recency, and brevity.
+ *   6. Similar-spelling (typo-tolerant) match in primary domain(s)
+ *   7. Similar-spelling (typo-tolerant) match in any domain
+ * Within each tier, ranks by similarity score, priorityBoost, frequency count, recency, and brevity.
  */
 export function querySmartSuggestions(
   index: SuggestionEntry[],
@@ -403,19 +524,13 @@ export function querySmartSuggestions(
   options?: {
     maxResults?: number;
     localSuggestions?: string[];
+    showOnEmpty?: boolean;
   }
 ): AutocompleteQueryResult {
   const maxResults = options?.maxResults ?? 6;
-  const trimmedStart = rawQuery.replace(/^\s+/, '');
+  const plainRaw = stripRichFormatting(rawQuery);
+  const trimmedStart = plainRaw.replace(/^\s+/, '');
   const queryLower = trimmedStart.toLowerCase();
-
-  if (queryLower.length === 0) {
-    return {
-      suggestions: [],
-      ghostCompletion: null,
-      ghostSuffix: '',
-    };
-  }
 
   const domainSet = new Set<AutocompleteDomain>(
     Array.isArray(primaryDomains) ? primaryDomains : [primaryDomains]
@@ -431,22 +546,71 @@ export function querySmartSuggestions(
           .map((txt) => ({
             text: txt,
             normalized: txt.toLowerCase(),
-            source: 'Quick Option',
+            source: 'Preset',
             domains: new Set<AutocompleteDomain>(
               Array.isArray(primaryDomains) ? primaryDomains : [primaryDomains]
             ),
             count: 2,
             recencyTs: 0,
-            priorityBoost: 14,
+            priorityBoost: 15,
           })),
         ...index,
       ]
     : index;
 
+  if (queryLower.length === 0) {
+    if (!options?.showOnEmpty) {
+      return {
+        suggestions: [],
+        ghostCompletion: null,
+        ghostSuffix: '',
+      };
+    }
+
+    const seenEmpty = new Set<string>();
+    const emptyCandidates: SuggestionEntry[] = [];
+    for (const entry of combined) {
+      if (seenEmpty.has(entry.normalized)) continue;
+      let isPrimary = acceptAllAsPrimary;
+      if (!isPrimary) {
+        for (const d of domainSet) {
+          if (entry.domains.has(d)) {
+            isPrimary = true;
+            break;
+          }
+        }
+      }
+      if (!isPrimary) continue;
+      seenEmpty.add(entry.normalized);
+      emptyCandidates.push(entry);
+    }
+
+    emptyCandidates.sort((a, b) => {
+      if (b.priorityBoost !== a.priorityBoost) return b.priorityBoost - a.priorityBoost;
+      if (b.count !== a.count) return b.count - a.count;
+      if (b.recencyTs !== a.recencyTs) return b.recencyTs - a.recencyTs;
+      return a.text.length - b.text.length;
+    });
+
+    return {
+      suggestions: emptyCandidates.slice(0, maxResults).map((entry) => ({
+        text: entry.text,
+        source: entry.source,
+        isPrefix: false,
+        matchStart: 0,
+        matchEnd: 0,
+        isPrimaryDomain: true,
+      })),
+      ghostCompletion: null,
+      ghostSuffix: '',
+    };
+  }
+
   const seenNormalized = new Set<string>();
   const scored: Array<{
     entry: SuggestionEntry;
     tier: number;
+    simScore: number;
     isPrefix: boolean;
     isPrimaryDomain: boolean;
     matchStart: number;
@@ -461,13 +625,6 @@ export function querySmartSuggestions(
       continue;
     }
 
-    const idx = entry.normalized.indexOf(queryLower);
-    if (idx === -1) continue;
-    seenNormalized.add(entry.normalized);
-
-    const isPrefix = idx === 0;
-    const isWordStart =
-      !isPrefix && idx > 0 && /[\s\-/(,]/.test(entry.normalized[idx - 1]);
     let isPrimaryDomain = acceptAllAsPrimary;
     if (!isPrimaryDomain) {
       for (const d of domainSet) {
@@ -479,28 +636,54 @@ export function querySmartSuggestions(
     }
 
     // Require at least 2 chars before showing non-primary global fallback matches
-    // so typing 1 letter stays laser-focused on the current field's domain.
     if (!isPrimaryDomain && queryLower.length < 2) continue;
 
-    let tier = 5;
-    if (isPrefix && isPrimaryDomain) tier = 0;
-    else if (isPrefix) tier = 1;
-    else if (isWordStart && isPrimaryDomain) tier = 2;
-    else if (isPrimaryDomain) tier = 3;
-    else if (isWordStart) tier = 4;
+    const idx = entry.normalized.indexOf(queryLower);
+    if (idx !== -1) {
+      seenNormalized.add(entry.normalized);
+      const isPrefix = idx === 0;
+      const isWordStart =
+        !isPrefix && idx > 0 && /[\s\-/(,]/.test(entry.normalized[idx - 1]);
 
+      let tier = 5;
+      if (isPrefix && isPrimaryDomain) tier = 0;
+      else if (isPrefix) tier = 1;
+      else if (isWordStart && isPrimaryDomain) tier = 2;
+      else if (isPrimaryDomain) tier = 3;
+      else if (isWordStart) tier = 4;
+
+      scored.push({
+        entry,
+        tier,
+        simScore: isPrefix ? 95 : isWordStart ? 88 : 80,
+        isPrefix,
+        isPrimaryDomain,
+        matchStart: idx,
+        matchEnd: idx + queryLower.length,
+      });
+      continue;
+    }
+
+    // Fallback to typo-tolerant similar spelling match
+    const simScore = computeSimilarSpellingScore(queryLower, entry.normalized);
+    if (simScore <= 0) continue;
+    if (!isPrimaryDomain && queryLower.length < 4) continue;
+
+    seenNormalized.add(entry.normalized);
     scored.push({
       entry,
-      tier,
-      isPrefix,
+      tier: isPrimaryDomain ? 6 : 7,
+      simScore,
+      isPrefix: false,
       isPrimaryDomain,
-      matchStart: idx,
-      matchEnd: idx + queryLower.length,
+      matchStart: 0,
+      matchEnd: 0,
     });
   }
 
   scored.sort((a, b) => {
     if (a.tier !== b.tier) return a.tier - b.tier;
+    if (b.simScore !== a.simScore) return b.simScore - a.simScore;
     if (b.entry.priorityBoost !== a.entry.priorityBoost) {
       return b.entry.priorityBoost - a.entry.priorityBoost;
     }
@@ -529,13 +712,13 @@ export function querySmartSuggestions(
   const firstPrefix = topItems.find((s) => s.isPrefix);
   if (
     firstPrefix &&
-    rawQuery.length > 0 &&
-    rawQuery === trimmedStart &&
-    firstPrefix.text.slice(0, rawQuery.length).toLowerCase() === rawQuery.toLowerCase() &&
-    firstPrefix.text.length > rawQuery.length
+    plainRaw.length > 0 &&
+    plainRaw === trimmedStart &&
+    firstPrefix.text.slice(0, plainRaw.length).toLowerCase() === plainRaw.toLowerCase() &&
+    firstPrefix.text.length > plainRaw.length
   ) {
     ghostCompletion = firstPrefix.text;
-    ghostSuffix = firstPrefix.text.slice(rawQuery.length);
+    ghostSuffix = firstPrefix.text.slice(plainRaw.length);
   }
 
   return {

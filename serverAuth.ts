@@ -45,6 +45,7 @@ export interface SecurityAuditEvent {
     | 'config_changed'
     | 'rate_limited'
     | 'excel_exported'
+    | 'excel_imported'
     | 'pdf_exported';
   actor: string;
   detail: string;
@@ -82,13 +83,13 @@ export const SERVER_DEFAULT_USERS: AppUserRecord[] = [
     updated_at: '2026-10-21T00:00:00Z',
   },
   {
-    username: 'agnel',
-    password: process.env.DEFAULT_WARDEN_PASSWORD || 'ilovesleeping',
-    role: 'warden',
-    display_name: 'Agnel (Hostel Warden)',
-    badge_title: 'Hostel Warden',
+    username: 'store',
+    password: process.env.DEFAULT_STORE_PASSWORD || 'storepass',
+    role: 'store',
+    display_name: 'School Storekeeper',
+    badge_title: 'School Store',
     active_status: 'Active',
-    updated_at: '2026-10-21T00:00:00Z',
+    updated_at: '2026-12-25T00:00:00Z',
   },
 ];
 
@@ -184,6 +185,11 @@ export function authenticateServerUserWithMeta(
     return null;
   }
 
+  if (matched.role !== 'admin' && matched.role !== 'nurse' && matched.role !== 'store') {
+    runDummyPasswordWork(cleanPassword);
+    return null;
+  }
+
   return {
     needsRehash: verification.needsRehash,
     user: {
@@ -195,14 +201,14 @@ export function authenticateServerUserWithMeta(
           ? 'Infirmary Administrator'
           : matched.role === 'nurse'
             ? 'School Nurse'
-            : `${matched.username} (Hostel Warden)`),
+            : 'School Storekeeper'),
       badgeTitle:
         matched.badge_title ||
         (matched.role === 'admin'
           ? 'System Admin'
           : matched.role === 'nurse'
             ? 'Infirmary Nurse'
-            : 'Hostel Warden'),
+            : 'School Store'),
       loginTime: new Date().toISOString(),
     },
   };
@@ -396,7 +402,7 @@ export function checkApiRateLimit(
 
 /**
  * Strips sensitive credentials for ALL roles:
- * - Nurse & Warden NEVER receive any user accounts or Apps Script URL.
+ * - Nurse & Store NEVER receive any user accounts or Apps Script URL.
  * - Admin receives staff user metadata with passwords & hashes strictly redacted (`password: ''`)
  *   so neither plaintext passwords nor scrypt hashes ever travel over HTTP.
  */
@@ -447,14 +453,14 @@ export function sanitizeDbForRole(db: NurseDatabase, role: AuthRole): NurseDatab
       users: [],
     };
   }
-  // Hostel Warden: strictly excluded from Inventory, Stock Transactions, Bills, Clinical Programs (Doctor Visits, OPD, Camps, Annual Checkups, Menstrual Log, Student Medical Reports), and Staff Users
+  // Store (and any unrecognized/legacy role): strictly isolated from ALL student health, clinical, infirmary inventory, and staff user records
   return {
-    students: db.students,
-    classes: db.classes,
-    visits: db.visits,
-    measurements: db.measurements,
-    healthProfiles: db.healthProfiles,
-    dispatches: db.dispatches,
+    students: [],
+    classes: [],
+    visits: [],
+    measurements: [],
+    healthProfiles: [],
+    dispatches: [],
     medicines: [],
     items: [],
     stockTransactions: [],
@@ -467,7 +473,10 @@ export function sanitizeDbForRole(db: NurseDatabase, role: AuthRole): NurseDatab
     annualCheckups: [],
     menstrualLogs: [],
     medicalReports: [],
-    settings: db.settings,
+    settings: {
+      school_hours_start: db.settings?.school_hours_start || '08:00',
+      school_hours_end: db.settings?.school_hours_end || '14:30',
+    },
     users: [],
   };
 }
@@ -513,12 +522,14 @@ const NURSE_ALLOWED_MUTATIONS = new Set([
   'updateVisitOutcome',
   'recordBulkVisits',
   'saveVisitPresets',
+  'dispatchStudent',
+  'updateDispatchStatus',
+  'saveCustomDropdownOptions',
   'createStudent',
   'bulkImportStudents',
   'bulkUpdateStudentSheet',
   'addMeasurement',
   'addHealthProfile',
-  'updateDispatchStatus',
   'upsertMedicine',
   'deleteMedicine',
   'upsertItem',
@@ -547,14 +558,8 @@ const NURSE_ALLOWED_MUTATIONS = new Set([
   'deleteMedicalReport',
 ]);
 
-const WARDEN_ALLOWED_MUTATIONS = new Set([
-  'dispatchStudent',
-  'updateDispatchStatus',
-]);
-
 const ADMIN_ALLOWED_MUTATIONS = new Set([
   ...NURSE_ALLOWED_MUTATIONS,
-  ...WARDEN_ALLOWED_MUTATIONS,
   'updateVisit',
   'updateStudent',
   'createClass',
@@ -580,9 +585,7 @@ export function isMutationAllowedForRole(
     }
     return true;
   }
-  if (role === 'warden') {
-    return WARDEN_ALLOWED_MUTATIONS.has(action);
-  }
+  // Store users (and any unrecognized/legacy role) are strictly prohibited from mutating any Infirmary endpoint (/api/mutate).
   return false;
 }
 

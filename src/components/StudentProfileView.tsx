@@ -40,6 +40,7 @@ import {
   type MedicalReportActionResult,
 } from './StudentMedicalReportsSection';
 import { SmartAutocompleteInput } from './SmartAutocomplete';
+import { FormattedClinicalText } from './FormattedClinicalText';
 
 interface StudentProfileViewProps {
   students: StudentRecord[];
@@ -472,7 +473,7 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
                 type="button"
                 onClick={() => onIssuePassForStudent(selectedStudent.student_id)}
                 className="h-9 px-3 text-xs font-semibold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-300 rounded-xl transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-                title="Issue infirmary visit pass (Principal / Vice Principal / Warden)"
+                title="Issue infirmary visit pass (Principal / Vice Principal)"
               >
                 <Send className="w-3.5 h-3.5 text-amber-700" />
                 <span>Issue Infirmary Pass</span>
@@ -765,13 +766,16 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
                           </span>
                         </div>
                         <p className="text-sm font-semibold text-zinc-900 group-hover:text-teal-700 transition-colors leading-snug">
-                          {visit.reason}
+                          <FormattedClinicalText text={visit.reason} />
                         </p>
                         <p className="text-xs text-zinc-600 leading-relaxed">
-                          {visit.action_taken}
+                          <FormattedClinicalText text={visit.action_taken} />
                         </p>
                         <p className="text-xs text-zinc-500">
-                          Medicine: <span className="text-zinc-700 font-medium">{formatMedicineDisplay(visit)}</span>
+                          Medicine:{' '}
+                          <span className="text-zinc-700 font-medium">
+                            <FormattedClinicalText text={formatMedicineDisplay(visit)} />
+                          </span>
                         </p>
                       </div>
 
@@ -836,8 +840,8 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
                   </div>
 
                   {studentConditions.length === 0 ? (
-                    <p className="text-xs text-zinc-500 py-2">
-                      No pre-existing medical conditions or allergies recorded.
+                    <p className="text-xs text-zinc-400 italic py-2">
+                      No condition / no allergy
                     </p>
                   ) : (
                     <div className="divide-y divide-zinc-100">
@@ -855,14 +859,17 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
                   {(showConditionForm || activeTab === 'medical-conditions') && (
                     <form onSubmit={handleSaveCondition} className="p-3.5 bg-zinc-50 rounded-xl space-y-2.5 border border-zinc-200/70">
                       <label htmlFor="condition-note-input" className="block text-xs font-semibold text-zinc-700">
-                        Add Condition, Allergy, or Care Note
+                        Add Condition, Allergy, or Care Note (Optional)
                       </label>
                       <SmartAutocompleteInput
                         id="condition-note-input"
                         domain="health_condition"
+                        showOnFocus
+                        showDropdownChevron
+                        multiValueSeparator=", "
                         value={conditionInput}
                         onValueChange={setConditionInput}
-                        placeholder="e.g. Mild dust allergy; parent authorized Cetirizine"
+                        placeholder="No condition / no allergy (or select / type note)"
                         className="w-full h-10 px-3 text-sm bg-white border border-zinc-200/90 rounded-xl focus:outline-none focus:border-zinc-900"
                       />
                       <div className="flex items-center gap-2">
@@ -1086,24 +1093,38 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
             <dl className="divide-y divide-zinc-100 text-xs">
               <div className="pb-3">
                 <dt className="text-xs font-medium text-zinc-500">Reason for Visit</dt>
-                <dd className="font-semibold text-sm text-zinc-900 mt-1">{inspectedVisit.reason}</dd>
+                <dd className="font-semibold text-sm text-zinc-900 mt-1">
+                  <FormattedClinicalText text={inspectedVisit.reason} />
+                </dd>
               </div>
               <div className="py-3">
                 <dt className="text-xs font-medium text-zinc-500">Observations</dt>
-                <dd className="text-zinc-800 mt-1 leading-relaxed">{inspectedVisit.observations || 'None recorded'}</dd>
+                <dd className="text-zinc-800 mt-1 leading-relaxed">
+                  {inspectedVisit.observations ? (
+                    <FormattedClinicalText text={inspectedVisit.observations} />
+                  ) : (
+                    'None recorded'
+                  )}
+                </dd>
               </div>
               <div className="py-3">
                 <dt className="text-xs font-medium text-zinc-500">Action Taken</dt>
-                <dd className="text-zinc-800 mt-1 leading-relaxed">{inspectedVisit.action_taken}</dd>
+                <dd className="text-zinc-800 mt-1 leading-relaxed">
+                  <FormattedClinicalText text={inspectedVisit.action_taken} />
+                </dd>
               </div>
               <div className="py-3">
                 <dt className="text-xs font-medium text-zinc-500">Medicine</dt>
-                <dd className="font-medium text-zinc-900 mt-1">{formatMedicineDisplay(inspectedVisit)}</dd>
+                <dd className="font-medium text-zinc-900 mt-1">
+                  <FormattedClinicalText text={formatMedicineDisplay(inspectedVisit)} />
+                </dd>
               </div>
               {inspectedVisit.notes && (
                 <div className="pt-3">
                   <dt className="text-xs font-medium text-zinc-500">Notes</dt>
-                  <dd className="text-zinc-800 mt-1 leading-relaxed">{inspectedVisit.notes}</dd>
+                  <dd className="text-zinc-800 mt-1 leading-relaxed">
+                    <FormattedClinicalText text={inspectedVisit.notes} />
+                  </dd>
                 </div>
               )}
             </dl>

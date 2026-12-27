@@ -395,15 +395,6 @@ export function createInitialSeedDatabase(): NurseDatabase {
         active_status: 'Active',
         updated_at: '2026-10-21T00:00:00Z',
       },
-      {
-        username: 'agnel',
-        password: 'ilovesleeping',
-        role: 'warden',
-        display_name: 'Agnel (Hostel Warden)',
-        badge_title: 'Hostel Warden',
-        active_status: 'Active',
-        updated_at: '2026-10-21T00:00:00Z',
-      },
     ],
     classes: [...SCHOOL_CLASSES],
   };

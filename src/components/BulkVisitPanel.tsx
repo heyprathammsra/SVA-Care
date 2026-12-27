@@ -16,6 +16,9 @@ import {
   ChevronDown,
   ChevronUp,
   Info,
+  Stethoscope,
+  Plus,
+  Trash2,
 } from 'lucide-react';
 import {
   searchStudents,
@@ -24,8 +27,10 @@ import {
   formatHHMMTo12h,
   parseFractionalQuantity,
   formatStudentName,
+  formatSingleMedicineLine,
   getStockStatus,
   getExpiryStatus,
+  extractDatePart,
   DEFAULT_INFIRMARY_SETTINGS,
   type StudentRecord,
   type HealthProfileRecord,
@@ -35,11 +40,38 @@ import {
   type ItemInventoryRecord,
   type InfirmarySettings,
   type VisitPresetRecord,
+  type VisitMedicineLine,
+  type DoctorVisitSession,
 } from '../utils/nurseLogic';
 import { getNowLocalDatetimeString, DEFAULT_STAFF_NAME } from '../utils/seedData';
 import { CustomSelect } from './CustomSelect';
 import { QuickVisitPresetsBar } from './QuickVisitPresetsBar';
 import { SmartAutocompleteInput } from './SmartAutocomplete';
+import { FormattedClinicalText } from './FormattedClinicalText';
+import { stripRichFormatting } from '../utils/richText';
+import type { ContainerPackUnit, MedicineDeductMode } from '../utils/nurseLogic';
+import {
+  applyOpenContainerDispense,
+  computeSmartStockDeduction,
+  convertDoseToPackUnit,
+  formatPackUnitLabel,
+  getContainerWord,
+  getDefaultOpenContainerDose,
+  getOpenContainerQuickChips,
+  inferDosageUnitFromInventory,
+  resolveContainerConfig,
+  roundStockQty,
+} from '../utils/medicineStockMath';
+
+export interface BulkDoctorVisitPayload {
+  doctor_visit_id?: string;
+  doctor_name: string;
+  specialization?: string;
+  visit_date: string;
+  session_time?: string;
+  follow_up_needed?: boolean;
+  also_log_infirmary_visit: boolean;
+}
 
 export interface BulkVisitPayload {
   studentIds: string[];
@@ -54,6 +86,10 @@ export interface BulkVisitPayload {
     medicine_name: string;
     medicine_id?: string;
     medicine_qty?: number;
+    medicine_deduct_mode?: MedicineDeductMode;
+    mark_container_finished?: boolean;
+    save_pack_size?: { pack_size: number; pack_unit: ContainerPackUnit };
+    extra_medicines?: VisitMedicineLine[];
     item_id?: string;
     item_name?: string;
     item_qty?: number;
@@ -64,12 +100,22 @@ export interface BulkVisitPayload {
     notes: string;
     recorded_by: string;
   };
+  doctor_visit?: BulkDoctorVisitPayload;
 }
 
 export interface BulkVisitResult {
   count: number;
   totalMedDeducted: number;
   totalItemDeducted: number;
+  doctorCasesRecorded?: number;
+  doctorName?: string;
+  openContainerSummary?: {
+    dispensedAmount: number;
+    packSize: number;
+    packUnit: ContainerPackUnit;
+    openRemaining: number;
+    containersDeducted: number;
+  };
 }
 
 interface BulkVisitPanelProps {
@@ -79,12 +125,17 @@ interface BulkVisitPanelProps {
   healthProfiles?: HealthProfileRecord[];
   medicines: MedicineInventoryRecord[];
   items: ItemInventoryRecord[];
+  doctorVisits?: DoctorVisitSession[];
   settings?: InfirmarySettings;
   customVisitPresets?: VisitPresetRecord[];
   activeNurseName: string;
+  initialBulkMode?: 'infirmary' | 'doctor';
+  initialDoctorVisitId?: string;
+  initialModeNonce?: number;
   onSaveBulkVisits: (payload: BulkVisitPayload) => Promise<BulkVisitResult>;
   onSaveVisitPresets?: (presets: VisitPresetRecord[]) => Promise<void>;
   onViewTodaysVisits: () => void;
+  onOpenDoctorVisitsProgram?: () => void;
   onClose?: () => void;
 }
 
@@ -115,38 +166,6 @@ const BULK_QUICK_ACTIONS = [
   'NA',
 ];
 
-const QUICK_QTY_PRESETS = [
-  { label: '¼', qty: '0.25', dose: '1/4' },
-  { label: '½', qty: '0.5', dose: '1/2' },
-  { label: '1', qty: '1', dose: '1' },
-  { label: '2', qty: '2', dose: '2' },
-];
-
-function isCountableMedicineUnit(unitStr: string | undefined | null): boolean {
-  return /\b(?:tab|tabs|tablet|tablets|cap|caps|capsule|capsules|pill|pills|sachet|sachets|strip|strips|pcs|piece|pieces)\b/i.test(
-    String(unitStr || '')
-  );
-}
-
-function inferDosageUnitFromInventory(
-  unitStr: string | undefined | null,
-  nameOrForm?: string | undefined | null
-): string | null {
-  const combined = `${String(unitStr || '')} ${String(nameOrForm || '')}`.trim().toLowerCase();
-  if (!combined) return null;
-  const u = String(unitStr || '').trim().toLowerCase();
-  if (/sachet|pouch|packet/.test(u) || /sachet|pouch|packet/.test(combined)) return 'sachet';
-  if (/tab|cap|pill/.test(u)) return 'tablet';
-  if (/drop/.test(u) || /\bdrops?\b/.test(combined)) return 'drops';
-  if (/oint|cream|gel|tube|apply|topical|lotion/.test(u) || /oint|cream|gel|lotion|povidone/.test(combined)) {
-    if (!/antacid|digene|oral/.test(combined)) return 'application';
-  }
-  if (/ml|syrup|susp|liquid|bottle/.test(u)) return 'ml';
-  if (/mg/.test(u)) return 'mg';
-  if (/\b(?:gram|grams|gm|gms|g)\b/.test(u)) return 'g';
-  return null;
-}
-
 function inferRouteFromInventory(med: Pick<MedicineInventoryRecord, 'name' | 'form_strength' | 'unit' | 'category'>): string {
   const text = `${med.name || ''} ${med.form_strength || ''} ${med.unit || ''} ${med.category || ''}`.toLowerCase();
   if (/ear\s*drop|otic/.test(text)) return 'Otic (Ear)';
@@ -162,6 +181,36 @@ function inferRouteFromInventory(med: Pick<MedicineInventoryRecord, 'name' | 'fo
   return 'Oral';
 }
 
+const BULK_MEDICINE_PRESETS = [
+  { label: 'ORS 200 ml', name: 'ORS Electoral Solution', dosage: '200', unit: 'ml', route: 'Oral' },
+  { label: 'Paracetamol 5 ml', name: 'Paracetamol Suspension', dosage: '5', unit: 'ml', route: 'Oral' },
+  { label: 'Cetirizine 2.5 ml', name: 'Cetirizine Syrup', dosage: '2.5', unit: 'ml', route: 'Oral' },
+  { label: 'Antacid 5 ml', name: 'Digene Antacid Gel', dosage: '5', unit: 'ml', route: 'Oral' },
+  { label: 'Povidone Ointment', name: 'Povidone-Iodine Ointment', dosage: '1', unit: 'application', route: 'Topical / Cutaneous' },
+];
+
+interface BulkExtraMedicineDraft {
+  id: string;
+  selectedMedicineId: string;
+  medicineQty: string;
+  medicineName: string;
+  dosage: string;
+  dosageUnit: string;
+  route: string;
+}
+
+function createEmptyBulkExtraMedicineDraft(): BulkExtraMedicineDraft {
+  return {
+    id: `bulk-med-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    selectedMedicineId: '',
+    medicineQty: '1',
+    medicineName: '',
+    dosage: '',
+    dosageUnit: 'ml',
+    route: 'Oral',
+  };
+}
+
 export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
   students,
   availableClasses,
@@ -169,14 +218,63 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
   healthProfiles = [],
   medicines,
   items,
+  doctorVisits = [],
   settings = DEFAULT_INFIRMARY_SETTINGS,
   customVisitPresets,
   activeNurseName,
+  initialBulkMode = 'infirmary',
+  initialDoctorVisitId = '',
+  initialModeNonce,
   onSaveBulkVisits,
   onSaveVisitPresets,
   onViewTodaysVisits,
+  onOpenDoctorVisitsProgram,
   onClose,
 }) => {
+  // Visit Type: 'infirmary' (default group infirmary visit) or 'doctor' (visiting doctor consultation batch)
+  const [bulkMode, setBulkMode] = useState<'infirmary' | 'doctor'>(initialBulkMode);
+
+  const sortedDoctorSessions = useMemo(
+    () =>
+      [...doctorVisits].sort(
+        (a, b) =>
+          (b.visit_date || '').localeCompare(a.visit_date || '') ||
+          (b.created_at || '').localeCompare(a.created_at || '')
+      ),
+    [doctorVisits]
+  );
+
+  const latestDoctorSession = sortedDoctorSessions[0] || null;
+  const [selectedDoctorSessionId, setSelectedDoctorSessionId] = useState<string>(
+    initialDoctorVisitId || ''
+  );
+  const [doctorName, setDoctorName] = useState<string>(
+    () => latestDoctorSession?.doctor_name || ''
+  );
+  const [doctorSpec, setDoctorSpec] = useState<string>(
+    () => latestDoctorSession?.specialization || ''
+  );
+  const [doctorSessionTime, setDoctorSessionTime] = useState<string>(
+    () => latestDoctorSession?.session_time || '10:00 AM – 12:30 PM'
+  );
+  const [doctorFollowUpNeeded, setDoctorFollowUpNeeded] = useState(false);
+  const [alsoLogInfirmaryVisit, setAlsoLogInfirmaryVisit] = useState(true);
+
+  useEffect(() => {
+    if (initialBulkMode) {
+      setBulkMode(initialBulkMode);
+    }
+    if (initialDoctorVisitId) {
+      setSelectedDoctorSessionId(initialDoctorVisitId);
+      const found = doctorVisits.find((d) => d.doctor_visit_id === initialDoctorVisitId);
+      if (found) {
+        setDoctorName(found.doctor_name);
+        setDoctorSpec(found.specialization || '');
+        setDoctorSessionTime(found.session_time || '10:00 AM – 12:30 PM');
+      }
+    }
+  }, [initialBulkMode, initialDoctorVisitId, initialModeNonce, doctorVisits]);
+
   // Step 1: Shared Problem & Care
   const [activeTemplateId, setActiveTemplateId] = useState<string | null>(null);
   const [reason, setReason] = useState('');
@@ -215,6 +313,11 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
   const [dosageUnit, setDosageUnit] = useState('tablet');
   const [route, setRoute] = useState('Oral');
   const [adminTime, setAdminTime] = useState('');
+  const [extraMedicines, setExtraMedicines] = useState<BulkExtraMedicineDraft[]>([]);
+  const [containerMode, setContainerMode] = useState<'open' | 'whole'>('open');
+  const [markContainerFinished, setMarkContainerFinished] = useState(false);
+  const [inlinePackSizeInput, setInlinePackSizeInput] = useState('');
+  const [inlinePackUnit, setInlinePackUnit] = useState<ContainerPackUnit>('ml');
 
   const [selectedItemId, setSelectedItemId] = useState('');
   const [itemQty, setItemQty] = useState('1');
@@ -224,10 +327,14 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [savedSummary, setSavedSummary] = useState<{
     count: number;
+    isDoctorVisit: boolean;
+    doctorName?: string;
+    doctorCasesRecorded?: number;
     reason: string;
     medicineLabel: string;
     totalMedDeducted: number;
     medUnit: string;
+    openContainerSummary?: BulkVisitResult['openContainerSummary'];
     totalItemDeducted: number;
     itemName: string;
     itemUnit: string;
@@ -299,6 +406,37 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
     [medicines, selectedMedicineId]
   );
 
+  const containerConfig = useMemo(
+    () => (selectedMedicineRecord ? resolveContainerConfig(selectedMedicineRecord) : null),
+    [selectedMedicineRecord]
+  );
+
+  const parsedInlinePackSize = useMemo(() => {
+    const n = Number(inlinePackSizeInput);
+    return Number.isFinite(n) && n > 0 && n <= 50000 ? roundStockQty(n) : null;
+  }, [inlinePackSizeInput]);
+
+  const effectivePackSize = useMemo(() => {
+    if (!containerConfig?.isContainer) return null;
+    if (containerConfig.configured && containerConfig.packSize) return containerConfig.packSize;
+    return parsedInlinePackSize;
+  }, [containerConfig, parsedInlinePackSize]);
+
+  const effectivePackUnit: ContainerPackUnit = useMemo(() => {
+    if (!containerConfig?.isContainer) return 'ml';
+    if (containerConfig.configured) return containerConfig.packUnit;
+    return inlinePackUnit;
+  }, [containerConfig, inlinePackUnit]);
+
+  const smartStockMeta = useMemo(() => {
+    if (!selectedMedicineRecord) return null;
+    return computeSmartStockDeduction({
+      medicine: selectedMedicineRecord,
+      dosage,
+      dosageUnit,
+    });
+  }, [selectedMedicineRecord, dosage, dosageUnit]);
+
   const selectedItemRecord = useMemo(
     () => items.find((it) => it.item_id === selectedItemId) || null,
     [items, selectedItemId]
@@ -309,12 +447,40 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
 
   const totalMedToDeduct =
     medicineStatus === 'given' && selectedMedicineRecord && parsedMedQtyPerStudent > 0
-      ? Number((parsedMedQtyPerStudent * selectedIds.size).toFixed(2))
+      ? roundStockQty(parsedMedQtyPerStudent * selectedIds.size)
       : 0;
+
+  const bulkOpenContainerPreview = useMemo(() => {
+    if (
+      medicineStatus !== 'given' ||
+      !selectedMedicineRecord ||
+      !containerConfig?.isContainer ||
+      containerMode !== 'open' ||
+      !effectivePackSize ||
+      effectivePackSize <= 0
+    ) {
+      return null;
+    }
+    return applyOpenContainerDispense({
+      currentStock: selectedMedicineRecord.current_stock,
+      openRemaining: selectedMedicineRecord.open_remaining ?? 0,
+      packSize: effectivePackSize,
+      dispenseAmount: totalMedToDeduct,
+      markFinished: markContainerFinished,
+    });
+  }, [
+    medicineStatus,
+    selectedMedicineRecord,
+    containerConfig,
+    containerMode,
+    effectivePackSize,
+    totalMedToDeduct,
+    markContainerFinished,
+  ]);
 
   const totalItemToDeduct =
     selectedItemRecord && parsedItemQtyPerStudent > 0
-      ? Number((parsedItemQtyPerStudent * selectedIds.size).toFixed(2))
+      ? roundStockQty(parsedItemQtyPerStudent * selectedIds.size)
       : 0;
 
   const toggleStudent = (studentId: string) => {
@@ -368,6 +534,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
     setActionTaken(tpl.actionTaken);
     setMedicineStatus(tpl.medicineStatus);
     setSelectedMedicineId('');
+    setExtraMedicines([]);
     if (tpl.medicineStatus === 'given') {
       setMedicineName(tpl.medicineName);
       setDosage(tpl.dosage);
@@ -402,53 +569,160 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
     setSelectedMedicineId('');
     setMedicineName('');
     setMedicineQty('1');
+    setExtraMedicines([]);
+    setContainerMode('open');
+    setMarkContainerFinished(false);
+    setInlinePackSizeInput('');
     setDosage('');
     setDosageUnit('tablet');
     setRoute('Oral');
     setAdminTime('');
     setSelectedItemId('');
     setItemQty('1');
+    setDoctorFollowUpNeeded(false);
     setVisitDatetime(getNowLocalDatetimeString());
     setShiftMode('auto');
     setErrorMessage(null);
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitBulkVisit = async () => {
+    if (isSubmitting) return;
     setErrorMessage(null);
 
-    if (!reason.trim()) {
-      setErrorMessage('Please select or type the problem / reason for visit.');
+    const existingDoctorSession = selectedDoctorSessionId
+      ? doctorVisits.find((d) => d.doctor_visit_id === selectedDoctorSessionId) || null
+      : null;
+    const effectiveDoctorName = existingDoctorSession
+      ? existingDoctorSession.doctor_name
+      : stripRichFormatting(doctorName).trim();
+
+    if (bulkMode === 'doctor' && !effectiveDoctorName) {
+      setErrorMessage('Please enter the visiting doctor name (or select an existing doctor session).');
       return;
     }
-    if (!actionTaken.trim()) {
-      setErrorMessage('Please select or type the care provided (or tap NA).');
+
+    if (!stripRichFormatting(reason).trim()) {
+      setErrorMessage(
+        bulkMode === 'doctor'
+          ? 'Please enter the chief complaint or reason for seeing the doctor.'
+          : 'Please select or type the problem / reason for visit.'
+      );
+      return;
+    }
+    if (!stripRichFormatting(actionTaken).trim()) {
+      setErrorMessage(
+        bulkMode === 'doctor'
+          ? 'Please enter the doctor prescription, advice, or care provided.'
+          : 'Please select or type the care provided (or tap NA).'
+      );
       return;
     }
     if (selectedIds.size === 0) {
       setErrorMessage('Please select at least one student.');
       return;
     }
-    if (medicineStatus === 'given' && !medicineName.trim()) {
+
+    const validExtraLines: VisitMedicineLine[] =
+      medicineStatus === 'given'
+        ? extraMedicines
+            .map((em) => {
+              const cleanName = em.medicineName.trim();
+              if (!stripRichFormatting(cleanName).trim()) return null;
+              const qtyNum = Math.max(0, parseFractionalQuantity(em.medicineQty) ?? 0);
+              const line: VisitMedicineLine = {
+                medicine_name: cleanName,
+                dosage: em.dosage.trim(),
+                dosage_unit: em.dosageUnit.trim(),
+                route: em.route.trim(),
+                ...(em.selectedMedicineId ? { medicine_id: em.selectedMedicineId } : {}),
+                ...(em.selectedMedicineId && qtyNum > 0
+                  ? { medicine_qty: qtyNum, medicine_deduct_mode: 'direct' as const }
+                  : {}),
+              };
+              return line;
+            })
+            .filter((item): item is VisitMedicineLine => item !== null)
+        : [];
+
+    const primaryHasName = Boolean(stripRichFormatting(medicineName).trim());
+    const promotedPrimary =
+      medicineStatus === 'given' && !primaryHasName && validExtraLines.length > 0
+        ? validExtraLines[0]
+        : null;
+    const remainingExtras = promotedPrimary ? validExtraLines.slice(1) : validExtraLines;
+
+    if (medicineStatus === 'given' && !primaryHasName && !promotedPrimary) {
       setErrorMessage('Please choose or enter a medicine name when Medicine Given is selected.');
       return;
     }
-    if (medicineStatus === 'given' && selectedMedicineRecord) {
+    if (medicineStatus === 'given' && selectedMedicineRecord && !promotedPrimary) {
       const parsed = parseFractionalQuantity(medicineQty);
-      if (parsed === null || parsed <= 0) {
-        setErrorMessage('Enter a valid medicine quantity per student (e.g. 0.5, 1/2, or 1).');
+      if (parsed === null || parsed < 0) {
+        setErrorMessage('Enter a valid medicine quantity per student (e.g. 0, 0.05, 0.5, or 1).');
         return;
       }
     }
 
     setIsSubmitting(true);
     try {
-      const medQtyNum =
+      const parsedMed =
         medicineStatus === 'given' && selectedMedicineRecord
-          ? parseFractionalQuantity(medicineQty) ?? 1
-          : undefined;
+          ? parseFractionalQuantity(medicineQty)
+          : null;
+      const medQtyNum =
+        parsedMed !== null && parsedMed > 0 ? parsedMed : undefined;
+      const parsedItem = selectedItemRecord ? parseFractionalQuantity(itemQty) : null;
       const itemQtyNum =
-        selectedItemRecord ? parseFractionalQuantity(itemQty) ?? 1 : undefined;
+        parsedItem !== null && parsedItem > 0 ? parsedItem : undefined;
+
+      const isOpenContainerFlow = Boolean(
+        medicineStatus === 'given' &&
+          !promotedPrimary &&
+          selectedMedicineRecord &&
+          containerConfig?.isContainer &&
+          containerMode === 'open'
+      );
+      const isWholeContainerFlow = Boolean(
+        medicineStatus === 'given' &&
+          !promotedPrimary &&
+          selectedMedicineRecord &&
+          containerConfig?.isContainer &&
+          containerMode === 'whole'
+      );
+      const shouldSavePackSize = Boolean(
+        medicineStatus === 'given' &&
+          !promotedPrimary &&
+          selectedMedicineRecord &&
+          containerConfig?.isContainer &&
+          !containerConfig.configured &&
+          parsedInlinePackSize &&
+          parsedInlinePackSize > 0
+      );
+
+      const finalMedName =
+        medicineStatus === 'given'
+          ? promotedPrimary
+            ? promotedPrimary.medicine_name
+            : medicineName.trim()
+          : '';
+      const finalDosage =
+        medicineStatus === 'given'
+          ? promotedPrimary
+            ? promotedPrimary.dosage
+            : dosage.trim()
+          : '';
+      const finalDosageUnit =
+        medicineStatus === 'given'
+          ? promotedPrimary
+            ? promotedPrimary.dosage_unit
+            : dosageUnit.trim()
+          : '';
+      const finalRoute =
+        medicineStatus === 'given'
+          ? promotedPrimary
+            ? promotedPrimary.route
+            : route.trim()
+          : '';
 
       const result = await onSaveBulkVisits({
         studentIds: Array.from(selectedIds),
@@ -460,36 +734,104 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
           observations: observations.trim(),
           action_taken: actionTaken.trim(),
           medicine_status: medicineStatus,
-          medicine_name:
-            medicineStatus === 'given' ? medicineName.trim() : '',
+          medicine_name: finalMedName,
           medicine_id:
-            medicineStatus === 'given' && selectedMedicineRecord
-              ? selectedMedicineRecord.medicine_id
+            medicineStatus === 'given'
+              ? promotedPrimary
+                ? promotedPrimary.medicine_id
+                : selectedMedicineRecord?.medicine_id
               : undefined,
-          medicine_qty: medQtyNum,
+          medicine_qty:
+            medicineStatus === 'given'
+              ? promotedPrimary
+                ? promotedPrimary.medicine_qty
+                : medQtyNum
+              : undefined,
+          medicine_deduct_mode:
+            medicineStatus === 'given'
+              ? promotedPrimary
+                ? promotedPrimary.medicine_deduct_mode
+                : selectedMedicineRecord
+                  ? isOpenContainerFlow
+                    ? 'open_container'
+                    : isWholeContainerFlow
+                      ? 'whole_container'
+                      : 'direct'
+                  : undefined
+              : undefined,
+          mark_container_finished: isOpenContainerFlow && markContainerFinished ? true : undefined,
+          save_pack_size:
+            shouldSavePackSize && parsedInlinePackSize
+              ? { pack_size: parsedInlinePackSize, pack_unit: inlinePackUnit }
+              : undefined,
+          extra_medicines:
+            medicineStatus === 'given' && remainingExtras.length > 0
+              ? remainingExtras
+              : undefined,
           item_id: selectedItemRecord ? selectedItemRecord.item_id : undefined,
           item_name: selectedItemRecord ? selectedItemRecord.name : undefined,
           item_qty: itemQtyNum,
-          dosage: medicineStatus === 'given' ? dosage.trim() : '',
-          dosage_unit: medicineStatus === 'given' ? dosageUnit.trim() : '',
-          route: medicineStatus === 'given' ? route.trim() : '',
+          dosage: finalDosage,
+          dosage_unit: finalDosageUnit,
+          route: finalRoute,
           administration_time: medicineStatus === 'given' ? adminTime.trim() : '',
           notes: notes.trim(),
-          recorded_by: recordedBy.trim() || activeNurseName || DEFAULT_STAFF_NAME,
+          recorded_by:
+            (stripRichFormatting(recordedBy).trim() ? recordedBy.trim() : '') ||
+            activeNurseName ||
+            DEFAULT_STAFF_NAME,
         },
+        ...(bulkMode === 'doctor'
+          ? {
+              doctor_visit: {
+                doctor_visit_id: existingDoctorSession?.doctor_visit_id || undefined,
+                doctor_name: effectiveDoctorName,
+                specialization: existingDoctorSession
+                  ? existingDoctorSession.specialization
+                  : doctorSpec.trim() || undefined,
+                visit_date:
+                  existingDoctorSession?.visit_date || extractDatePart(visitDatetime),
+                session_time: existingDoctorSession
+                  ? existingDoctorSession.session_time
+                  : doctorSessionTime.trim() || undefined,
+                follow_up_needed: doctorFollowUpNeeded,
+                also_log_infirmary_visit:
+                  alsoLogInfirmaryVisit ||
+                  medicineStatus === 'given' ||
+                  Boolean(selectedItemRecord),
+              },
+            }
+          : {}),
       });
+
+      const allDisplayMedLines =
+        medicineStatus === 'given'
+          ? [
+              formatSingleMedicineLine({
+                medicine_name: finalMedName,
+                dosage: finalDosage,
+                dosage_unit: finalDosageUnit,
+                route: finalRoute,
+              }),
+              ...remainingExtras.map((m) => formatSingleMedicineLine(m)),
+            ]
+          : [];
 
       setSavedSummary({
         count: result.count,
+        isDoctorVisit: bulkMode === 'doctor',
+        doctorName: result.doctorName || (bulkMode === 'doctor' ? effectiveDoctorName : undefined),
+        doctorCasesRecorded: result.doctorCasesRecorded,
         reason: reason.trim(),
         medicineLabel:
           medicineStatus === 'given'
-            ? `${medicineName.trim()}${dosage ? ` (${dosage} ${dosageUnit})` : ''}`
+            ? allDisplayMedLines.join(' + ')
             : medicineStatus === 'not_recorded'
               ? 'Not recorded'
               : 'No medicine given',
         totalMedDeducted: result.totalMedDeducted,
         medUnit: selectedMedicineRecord?.unit || '',
+        openContainerSummary: result.openContainerSummary,
         totalItemDeducted: result.totalItemDeducted,
         itemName: selectedItemRecord?.name || '',
         itemUnit: selectedItemRecord?.unit || '',
@@ -505,31 +847,77 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
     }
   };
 
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitBulkVisit();
+  };
+
   if (savedSummary) {
     return (
-      <div className="bg-white border border-zinc-200/80 rounded-2xl p-5 sm:p-8 text-center space-y-4">
+      <div
+        data-testid="bulk-visit-save-confirmation"
+        className="bg-white border border-zinc-200/80 rounded-2xl p-5 sm:p-8 text-center space-y-4"
+      >
         <div className="w-12 h-12 rounded-2xl bg-zinc-100 text-zinc-900 flex items-center justify-center mx-auto">
           <Check className="w-6 h-6" />
         </div>
         <div className="space-y-1">
           <h3 className="text-lg sm:text-xl font-semibold text-zinc-950 font-display">
-            {savedSummary.count} {savedSummary.count === 1 ? 'visit' : 'visits'} recorded!
+            {savedSummary.isDoctorVisit
+              ? `${savedSummary.doctorCasesRecorded || savedSummary.count} doctor ${
+                  (savedSummary.doctorCasesRecorded || savedSummary.count) === 1
+                    ? 'consultation'
+                    : 'consultations'
+                } recorded!`
+              : `${savedSummary.count} ${savedSummary.count === 1 ? 'visit' : 'visits'} recorded!`}
           </h3>
+          {savedSummary.isDoctorVisit && savedSummary.doctorName && (
+            <p className="text-xs font-medium text-teal-800">
+              Visiting Doctor: {savedSummary.doctorName}
+            </p>
+          )}
           <p className="text-xs sm:text-sm text-zinc-600">
-            <span className="font-semibold text-zinc-800">{savedSummary.reason}</span> ·{' '}
-            <span>{savedSummary.medicineLabel}</span>
+            <span className="font-semibold text-zinc-800">
+              <FormattedClinicalText text={savedSummary.reason} />
+            </span>{' '}
+            ·{' '}
+            <span>
+              <FormattedClinicalText text={savedSummary.medicineLabel} />
+            </span>
           </p>
         </div>
 
-        {(savedSummary.totalMedDeducted > 0 || savedSummary.totalItemDeducted > 0) && (
+        {(savedSummary.totalMedDeducted > 0 ||
+          savedSummary.openContainerSummary ||
+          savedSummary.totalItemDeducted > 0) && (
           <div className="inline-flex flex-wrap items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-zinc-50 border border-zinc-200/80 text-xs text-zinc-700">
-            {savedSummary.totalMedDeducted > 0 && (
-              <span>
-                Stock deducted:{' '}
-                <strong className="tabular-nums text-zinc-900">
-                  -{savedSummary.totalMedDeducted} {savedSummary.medUnit}
+            {savedSummary.openContainerSummary ? (
+              <span className="tabular-nums">
+                Open {getContainerWord(savedSummary.medUnit)}:{' '}
+                <strong className="text-zinc-900">
+                  {savedSummary.openContainerSummary.dispensedAmount}{' '}
+                  {formatPackUnitLabel(
+                    savedSummary.openContainerSummary.packUnit,
+                    savedSummary.openContainerSummary.dispensedAmount
+                  )}{' '}
+                  used
                 </strong>
+                {savedSummary.openContainerSummary.containersDeducted > 0
+                  ? ` · -${savedSummary.openContainerSummary.containersDeducted} ${savedSummary.medUnit} finished`
+                  : ' · 0 whole bottles deducted'}
+                {savedSummary.openContainerSummary.openRemaining > 0
+                  ? ` · ${savedSummary.openContainerSummary.openRemaining}/${savedSummary.openContainerSummary.packSize} ${formatPackUnitLabel(savedSummary.openContainerSummary.packUnit, savedSummary.openContainerSummary.openRemaining)} left`
+                  : ''}
               </span>
+            ) : (
+              savedSummary.totalMedDeducted > 0 && (
+                <span>
+                  Stock deducted:{' '}
+                  <strong className="tabular-nums text-zinc-900">
+                    -{savedSummary.totalMedDeducted} {savedSummary.medUnit || 'units'}
+                  </strong>
+                </span>
+              )
             )}
             {savedSummary.totalItemDeducted > 0 && (
               <span>
@@ -543,10 +931,24 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
         )}
 
         <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5 pt-2">
+          {savedSummary.isDoctorVisit && onOpenDoctorVisitsProgram && (
+            <button
+              type="button"
+              onClick={onOpenDoctorVisitsProgram}
+              className="w-full sm:w-auto h-10 px-4 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <Stethoscope className="w-3.5 h-3.5" />
+              <span>View Doctor Visits Register</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onViewTodaysVisits}
-            className="w-full sm:w-auto h-10 px-4 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            className={`w-full sm:w-auto h-10 px-4 text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+              savedSummary.isDoctorVisit && onOpenDoctorVisitsProgram
+                ? 'text-zinc-700 bg-white border border-zinc-200 hover:bg-zinc-50'
+                : 'text-white bg-zinc-900 hover:bg-zinc-800'
+            }`}
           >
             <ClipboardList className="w-3.5 h-3.5" />
             <span>View Today&apos;s Visits</span>
@@ -565,13 +967,23 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
   }
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-4">
-      {/* Header Banner */}
+    <form
+      onSubmit={handleSubmit}
+      onKeyDown={(e) => {
+        if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !isSubmitting) {
+          e.preventDefault();
+          void submitBulkVisit();
+        }
+      }}
+      data-testid="bulk-visit-panel"
+      className="space-y-4"
+    >
+      {/* Header Banner + Visit Type Switcher (Infirmary Group Visit vs Doctor Visit) */}
       <div className="bg-white border border-zinc-200/80 rounded-2xl p-4 sm:px-5 flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <h2 className="text-base font-semibold text-zinc-950 font-display">
-              Group Visit
+              {bulkMode === 'doctor' ? 'Bulk Doctor Visit' : 'Group Visit'}
             </h2>
             {selectedIds.size > 0 && (
               <span className="text-xs font-semibold text-zinc-900 tabular-nums">
@@ -580,19 +992,68 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
             )}
           </div>
           <p className="text-xs text-zinc-500 mt-0.5">
-            Pick the issue, choose the students, and save everyone together.
+            {bulkMode === 'doctor'
+              ? 'Log a visiting doctor session and record multiple students seen together.'
+              : 'Pick the issue, choose the students, and save everyone together.'}
           </p>
         </div>
-        {onClose && (
-          <button
-            type="button"
-            onClick={onClose}
-            className="hidden sm:inline-flex h-9 px-3 text-xs font-medium text-zinc-700 bg-white border border-zinc-200/90 hover:bg-zinc-50 rounded-xl items-center gap-1.5 cursor-pointer"
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div
+            role="tablist"
+            aria-label="Bulk visit mode"
+            data-testid="bulk-visit-type-toggle"
+            className="inline-flex items-center gap-1 p-1 bg-zinc-100 border border-zinc-200/80 rounded-xl text-xs font-medium"
           >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Back to Desk</span>
-          </button>
-        )}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={bulkMode === 'infirmary'}
+              data-testid="bulk-mode-infirmary"
+              onClick={() => {
+                setBulkMode('infirmary');
+                setErrorMessage(null);
+              }}
+              className={`h-8 px-3 rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                bulkMode === 'infirmary'
+                  ? 'bg-white text-zinc-950 shadow-2xs font-semibold'
+                  : 'text-zinc-600 hover:text-zinc-950'
+              }`}
+            >
+              <ClipboardList className="w-3.5 h-3.5" />
+              <span>Infirmary Visit</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={bulkMode === 'doctor'}
+              data-testid="bulk-mode-doctor"
+              onClick={() => {
+                setBulkMode('doctor');
+                setErrorMessage(null);
+              }}
+              className={`h-8 px-3 rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                bulkMode === 'doctor'
+                  ? 'bg-white text-zinc-950 shadow-2xs font-semibold'
+                  : 'text-zinc-600 hover:text-zinc-950'
+              }`}
+            >
+              <Stethoscope className="w-3.5 h-3.5" />
+              <span>Doctor Visit</span>
+            </button>
+          </div>
+
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="hidden sm:inline-flex h-9 px-3 text-xs font-medium text-zinc-700 bg-white border border-zinc-200/90 hover:bg-zinc-50 rounded-xl items-center gap-1.5 cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Back to Desk</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {errorMessage && (
@@ -620,12 +1081,151 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
         <section className="order-1 lg:order-none lg:col-span-7 lg:col-start-1 bg-white border border-zinc-200/80 rounded-2xl p-4 sm:p-5 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-zinc-950 font-display">
-                1. Problem &amp; Care Provided
+                {bulkMode === 'doctor'
+                  ? '1. Visiting Doctor & Consultation Details'
+                  : '1. Problem & Care Provided'}
               </h3>
               <span className="text-xs font-medium text-zinc-500">
                 Applied to all selected students
               </span>
             </div>
+
+            {/* VISITING DOCTOR SESSION DETAILS (WHEN DOCTOR VISIT MODE IS ACTIVE) */}
+            {bulkMode === 'doctor' && (
+              <div
+                data-testid="bulk-doctor-visit-card"
+                className="p-3.5 rounded-xl bg-zinc-50/90 border border-zinc-200/90 space-y-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-900">
+                    <Stethoscope className="w-3.5 h-3.5 text-teal-700" />
+                    <span>Visiting Doctor Session</span>
+                  </div>
+                  {sortedDoctorSessions.length > 0 && (
+                    <div className="w-full sm:w-64">
+                      <CustomSelect
+                        id="bulk-doctor-session-select"
+                        ariaLabel="Select existing doctor session or create new"
+                        size="xs"
+                        value={selectedDoctorSessionId}
+                        onChange={(sessId) => {
+                          setSelectedDoctorSessionId(sessId);
+                          const found = sortedDoctorSessions.find(
+                            (d) => d.doctor_visit_id === sessId
+                          );
+                          if (found) {
+                            setDoctorName(found.doctor_name);
+                            setDoctorSpec(found.specialization || '');
+                            setDoctorSessionTime(found.session_time || '');
+                          }
+                        }}
+                        options={[
+                          { value: '', label: '+ New Visiting Doctor Session' },
+                          ...sortedDoctorSessions.map((sess) => ({
+                            value: sess.doctor_visit_id,
+                            label: `${sess.doctor_name}${
+                              sess.specialization ? ` (${sess.specialization})` : ''
+                            } · ${sess.visit_date}`,
+                          })),
+                        ]}
+                        className="w-full"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {!selectedDoctorSessionId ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div>
+                      <label
+                        htmlFor="bulk-doctor-name"
+                        className="block text-xs font-medium text-zinc-700 mb-1"
+                      >
+                        Doctor Name *
+                      </label>
+                      <SmartAutocompleteInput
+                        id="bulk-doctor-name"
+                        domain="doctor"
+                        value={doctorName}
+                        onValueChange={(val) => {
+                          setDoctorName(val);
+                          setErrorMessage(null);
+                        }}
+                        placeholder="e.g. Dr. R. K. Sharma"
+                        className="w-full h-9 px-3 text-xs bg-white border border-zinc-200/90 rounded-lg focus:outline-none focus:border-zinc-900"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="bulk-doctor-specialization"
+                        className="block text-xs font-medium text-zinc-700 mb-1"
+                      >
+                        Specialization
+                      </label>
+                      <SmartAutocompleteInput
+                        id="bulk-doctor-specialization"
+                        domain="specialization"
+                        showOnFocus
+                        showDropdownChevron
+                        customOptionKey="doctor_specialization"
+                        value={doctorSpec}
+                        onValueChange={setDoctorSpec}
+                        placeholder="e.g. Pediatrician / Physician"
+                        className="w-full h-9 px-3 text-xs bg-white border border-zinc-200/90 rounded-lg focus:outline-none focus:border-zinc-900"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="bulk-doctor-session-time"
+                        className="block text-xs font-medium text-zinc-700 mb-1"
+                      >
+                        Session Time
+                      </label>
+                      <input
+                        id="bulk-doctor-session-time"
+                        type="text"
+                        value={doctorSessionTime}
+                        onChange={(e) => setDoctorSessionTime(e.target.value)}
+                        placeholder="e.g. 10:00 AM – 12:30 PM"
+                        className="w-full h-9 px-3 text-xs bg-white border border-zinc-200/90 rounded-lg focus:outline-none focus:border-zinc-900"
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-xs text-zinc-600">
+                    Adding students to existing session:{' '}
+                    <strong className="font-semibold text-zinc-900">{doctorName}</strong>
+                    {doctorSpec ? ` (${doctorSpec})` : ''}
+                  </p>
+                )}
+
+                <div className="pt-2 border-t border-zinc-200/70 flex flex-wrap items-center gap-4 text-xs">
+                  <label className="inline-flex items-center gap-2 text-zinc-700 cursor-pointer select-none">
+                    <input
+                      id="bulk-doctor-followup"
+                      type="checkbox"
+                      checked={doctorFollowUpNeeded}
+                      onChange={(e) => setDoctorFollowUpNeeded(e.target.checked)}
+                      className="rounded border-zinc-300 text-zinc-900 focus:ring-zinc-900"
+                    />
+                    <span className="font-medium">Mark follow-up needed</span>
+                  </label>
+
+                  <label className="inline-flex items-center gap-2 text-zinc-700 cursor-pointer select-none">
+                    <input
+                      id="bulk-doctor-also-infirmary"
+                      type="checkbox"
+                      checked={alsoLogInfirmaryVisit}
+                      onChange={(e) => setAlsoLogInfirmaryVisit(e.target.checked)}
+                      className="rounded border-zinc-300 text-zinc-900 focus:ring-zinc-900"
+                    />
+                    <span className="font-medium">
+                      Also log in Daily Infirmary Visit Register
+                    </span>
+                  </label>
+                </div>
+              </div>
+            )}
 
             {/* 1-Tap Quick Visit Presets (Shared with Single Visit) */}
             <QuickVisitPresetsBar
@@ -648,84 +1248,76 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
             />
 
             {/* Reason for Visit */}
-            <div className="space-y-2">
-              <label htmlFor="bulk-reason" className="block text-xs font-medium text-zinc-700">
-                Reason for Visit *
-              </label>
-              <div className="flex flex-wrap gap-1.5">
-                {BULK_QUICK_REASONS.map((preset) => {
-                  const isActive = reason.trim().toLowerCase() === preset.toLowerCase();
-                  return (
-                    <button
-                      key={preset}
-                      type="button"
-                      onClick={() => {
-                        setReason(preset);
-                        setErrorMessage(null);
-                      }}
-                      className={`px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer ${
-                        isActive
-                          ? 'bg-zinc-900 text-white border-zinc-900'
-                          : 'bg-zinc-50 text-zinc-700 border-zinc-200/90 hover:bg-zinc-100 hover:text-zinc-950'
-                      }`}
-                    >
-                      {preset}
-                    </button>
-                  );
-                })}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="bulk-reason" className="block text-xs font-semibold text-zinc-800">
+                  {bulkMode === 'doctor'
+                    ? 'Chief Complaint / Reason for Consultation *'
+                    : 'Reason for Visit *'}
+                </label>
+                {reason.trim().length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setReason('')}
+                    className="text-[11px] font-medium text-zinc-400 hover:text-zinc-800 transition-colors cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                )}
               </div>
               <SmartAutocompleteInput
                 id="bulk-reason"
                 domain="reason"
+                enableRichFormatting
+                showOnFocus
+                showDropdownChevron
+                multiValueSeparator=", "
+                customOptionKey="visit_reason"
                 localSuggestions={BULK_QUICK_REASONS}
                 value={reason}
                 onValueChange={(val) => {
                   setReason(val);
                   setErrorMessage(null);
                 }}
-                placeholder="Or type custom problem (e.g. Seasonal cold, Routine eye check...)"
-                className="w-full h-10 px-3 text-sm bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900"
+                placeholder="Type or select complaint / reason (e.g. Cold, Cough, Fever, Routine eye check)..."
+                className="w-full h-10 px-3.5 text-sm bg-white border border-zinc-200/90 rounded-xl focus:outline-none focus:border-zinc-900"
               />
             </div>
 
             {/* Care Provided */}
-            <div className="space-y-2">
-              <label htmlFor="bulk-action" className="block text-xs font-medium text-zinc-700">
-                Care Provided *
-              </label>
-              <div className="flex flex-wrap gap-1.5">
-                {BULK_QUICK_ACTIONS.map((preset) => {
-                  const isActive = actionTaken.trim().toLowerCase() === preset.toLowerCase();
-                  return (
-                    <button
-                      key={preset}
-                      type="button"
-                      onClick={() => {
-                        setActionTaken(preset);
-                        setErrorMessage(null);
-                      }}
-                      className={`px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors text-left cursor-pointer ${
-                        isActive
-                          ? 'bg-zinc-900 text-white border-zinc-900'
-                          : 'bg-zinc-50 text-zinc-700 border-zinc-200/90 hover:bg-zinc-100 hover:text-zinc-950'
-                      }`}
-                    >
-                      {preset}
-                    </button>
-                  );
-                })}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="bulk-action" className="block text-xs font-semibold text-zinc-800">
+                  {bulkMode === 'doctor'
+                    ? "Doctor's Prescription / Advice / Care *"
+                    : 'Care Provided *'}
+                </label>
+                {actionTaken.trim().length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setActionTaken('')}
+                    className="text-[11px] font-medium text-zinc-400 hover:text-zinc-800 transition-colors cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                )}
               </div>
               <SmartAutocompleteInput
                 id="bulk-action"
                 domain="action"
+                enableRichFormatting
+                showOnFocus
+                showDropdownChevron
+                multiValueSeparator=", "
+                customOptionKey="visit_action"
                 localSuggestions={BULK_QUICK_ACTIONS}
                 value={actionTaken}
                 onValueChange={(val) => {
                   setActionTaken(val);
                   setErrorMessage(null);
                 }}
-                placeholder="Or type care provided..."
-                className="w-full h-10 px-3 text-sm bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900"
+                placeholder="Type or select prescription / care provided (e.g. Steam inhalation, ORS, Rest)..."
+                className="w-full h-10 px-3.5 text-sm bg-white border border-zinc-200/90 rounded-xl focus:outline-none focus:border-zinc-900"
               />
             </div>
 
@@ -741,7 +1333,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                   <span className="tabular-nums">
                     Time &amp; Notes ({formatShiftPeriodLabel(effectiveShiftPeriod, true)} ·{' '}
                     {visitDatetime.replace('T', ' ')}
-                    {observations.trim() ? ' · Obs filled' : ''})
+                    {stripRichFormatting(observations).trim() ? ' · Obs filled' : ''})
                   </span>
                 </span>
                 {showOptionalDetails ? (
@@ -804,6 +1396,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                       <SmartAutocompleteInput
                         id="bulk-obs"
                         domain="observation"
+                        enableRichFormatting
                         value={observations}
                         onValueChange={setObservations}
                         placeholder="e.g. Afebrile, mild nasal congestion"
@@ -817,6 +1410,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                       <SmartAutocompleteInput
                         id="bulk-notes"
                         domain="notes"
+                        enableRichFormatting
                         value={notes}
                         onValueChange={setNotes}
                         placeholder="Optional batch note"
@@ -832,6 +1426,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                     <SmartAutocompleteInput
                       id="bulk-nurse"
                       domain="staff"
+                      enableRichFormatting
                       value={recordedBy}
                       onValueChange={setRecordedBy}
                       className="w-full h-10 px-3 text-xs bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900"
@@ -958,6 +1553,9 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                       }
                       onChange={(val) => {
                         setSelectedMedicineId(val);
+                        setContainerMode('open');
+                        setMarkContainerFinished(false);
+                        setInlinePackSizeInput('');
                         const chosen = medicines.find((m) => m.medicine_id === val);
                         if (chosen) {
                           setMedicineName(
@@ -969,9 +1567,41 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                             chosen.unit,
                             `${chosen.name} ${chosen.form_strength || ''}`
                           );
+                          const nextUnit = inferred || dosageUnit;
                           if (inferred) setDosageUnit(inferred);
                           setRoute(inferRouteFromInventory(chosen));
-                          if (!dosage) setDosage(medicineQty || '1');
+
+                          const cfg = resolveContainerConfig(chosen);
+                          if (cfg.isContainer) {
+                            setInlinePackUnit(cfg.packUnit);
+                            const def = getDefaultOpenContainerDose(cfg.packUnit);
+                            const parsedExisting = parseFractionalQuantity(dosage);
+                            if (parsedExisting !== null && parsedExisting > 0) {
+                              const conv = convertDoseToPackUnit(
+                                parsedExisting,
+                                nextUnit,
+                                cfg.packUnit
+                              );
+                              setMedicineQty(String(conv > 0 ? conv : def.amount));
+                            } else {
+                              setMedicineQty(def.amount);
+                              setDosage(def.amount);
+                              setDosageUnit(def.dosageUnit);
+                            }
+                          } else {
+                            const smart = computeSmartStockDeduction({
+                              medicine: chosen,
+                              dosage,
+                              dosageUnit: nextUnit,
+                            });
+                            setMedicineQty(smart.qtyString);
+                            if (!dosage.trim()) {
+                              setDosage(smart.recommendedDosage);
+                              if (!inferred) {
+                                setDosageUnit(smart.recommendedDosageUnit);
+                              }
+                            }
+                          }
                         }
                       }}
                       options={[
@@ -979,6 +1609,11 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                         ...medicines.map((m) => {
                           const st = getStockStatus(m.current_stock, m.min_stock_alert);
                           const ex = getExpiryStatus(m.expiry_date);
+                          const mCfg = resolveContainerConfig(m);
+                          const openSuffix =
+                            mCfg.isContainer && m.open_remaining && m.open_remaining > 0 && mCfg.packSize
+                              ? ` · Open ${m.open_remaining}/${mCfg.packSize} ${formatPackUnitLabel(mCfg.packUnit, m.open_remaining)}`
+                              : '';
                           const tags: string[] = [];
                           if (ex === 'expired') tags.push('EXPIRED');
                           else if (ex === 'expiring_soon') tags.push('EXP SOON');
@@ -987,7 +1622,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                           const tagSuffix = tags.length > 0 ? ` [${tags.join(' · ')}]` : '';
                           return {
                             value: m.medicine_id,
-                            label: `${m.name}${m.form_strength ? ` (${m.form_strength})` : ''} · Stock: ${m.current_stock} ${m.unit}${tagSuffix}`,
+                            label: `${m.name}${m.form_strength ? ` (${m.form_strength})` : ''} · Stock: ${m.current_stock} ${m.unit}${openSuffix}${tagSuffix}`,
                           };
                         }),
                       ]}
@@ -1027,33 +1662,196 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                   <SmartAutocompleteInput
                     id="bulk-med-name"
                     domain="medicine"
+                    enableRichFormatting
+                    showOnFocus
+                    showDropdownChevron
+                    customOptionKey="medicine_name"
+                    localSuggestions={BULK_MEDICINE_PRESETS.map((m) => m.name)}
                     value={medicineName}
                     onValueChange={setMedicineName}
-                    placeholder="e.g. Paracetamol 500mg, Cetirizine, ORS"
-                    className="w-full h-10 px-3 text-sm bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900"
+                    onSuggestionSelect={(chosen) => {
+                      const matchedPreset = BULK_MEDICINE_PRESETS.find(
+                        (p) => p.name.toLowerCase() === chosen.trim().toLowerCase()
+                      );
+                      if (matchedPreset && !dosage.trim()) {
+                        setDosage(matchedPreset.dosage);
+                        setDosageUnit(matchedPreset.unit);
+                        setRoute(matchedPreset.route);
+                      }
+                    }}
+                    placeholder="Type or select medicine (e.g. Paracetamol, Cetirizine, ORS)..."
+                    className="w-full h-10 px-3 text-sm bg-white border border-zinc-200/90 rounded-xl focus:outline-none focus:border-zinc-900"
                   />
                 </div>
 
-                {/* Qty per student + Fractional Presets */}
-                {selectedMedicineRecord && (
-                  <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200/90 space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <label htmlFor="bulk-med-qty" className="text-xs font-medium text-zinc-800">
-                        Stock qty per student ({selectedMedicineRecord.unit})
-                      </label>
-                      {isCountableMedicineUnit(selectedMedicineRecord.unit) && (
-                        <div className="flex items-center gap-1">
-                          {QUICK_QTY_PRESETS.map((p) => {
-                            const active = parseFractionalQuantity(medicineQty) === Number(p.qty);
+                {/* Qty per student + Threshold Open-Container or Direct Presets */}
+                {selectedMedicineRecord && smartStockMeta && (() => {
+                  const isOpenFlow = Boolean(containerConfig?.isContainer && containerMode === 'open');
+                  const cWord = getContainerWord(selectedMedicineRecord.unit);
+                  const activeChips = isOpenFlow
+                    ? getOpenContainerQuickChips(effectivePackUnit)
+                    : containerConfig?.isContainer && containerMode === 'whole'
+                      ? [
+                          { label: '0', qty: '0', title: 'No deduction' },
+                          { label: '1', qty: '1', title: `1 ${cWord} per student` },
+                          { label: '2', qty: '2', title: `2 ${getContainerWord(selectedMedicineRecord.unit, true)} per student` },
+                        ]
+                      : smartStockMeta.quickChips;
+
+                  return (
+                    <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200/90 space-y-2.5">
+                      {containerConfig?.isContainer && (
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div
+                            className="inline-flex items-center p-0.5 bg-white border border-zinc-200/90 rounded-lg"
+                            role="group"
+                            aria-label="Bulk container deduction mode"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setContainerMode('open');
+                                const def = getDefaultOpenContainerDose(effectivePackUnit);
+                                const parsedExisting = parseFractionalQuantity(dosage);
+                                if (parsedExisting !== null && parsedExisting > 0) {
+                                  const conv = convertDoseToPackUnit(
+                                    parsedExisting,
+                                    dosageUnit,
+                                    effectivePackUnit
+                                  );
+                                  setMedicineQty(String(conv > 0 ? conv : def.amount));
+                                } else {
+                                  setMedicineQty(def.amount);
+                                }
+                              }}
+                              className={`px-2 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                                containerMode === 'open'
+                                  ? 'bg-zinc-900 text-white'
+                                  : 'text-zinc-600 hover:text-zinc-900'
+                              }`}
+                            >
+                              By dose ({effectivePackUnit})
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setContainerMode('whole');
+                                setMarkContainerFinished(false);
+                                setMedicineQty('1');
+                              }}
+                              className={`px-2 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                                containerMode === 'whole'
+                                  ? 'bg-zinc-900 text-white'
+                                  : 'text-zinc-600 hover:text-zinc-900'
+                              }`}
+                            >
+                              Whole {cWord}
+                            </button>
+                          </div>
+
+                          {isOpenFlow && selectedMedicineRecord.current_stock > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setMarkContainerFinished((prev) => !prev)}
+                              className={`px-2 py-1 text-[11px] font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                                markContainerFinished
+                                  ? 'bg-rose-600 border-rose-600 text-white'
+                                  : 'bg-white border-zinc-200/90 text-zinc-700 hover:bg-zinc-100'
+                              }`}
+                            >
+                              {markContainerFinished
+                                ? `Will finish open ${cWord} (-1)`
+                                : `Mark ${cWord} finished (-1)`}
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      {isOpenFlow && containerConfig && !containerConfig.configured && (
+                        <div className="p-2.5 rounded-lg bg-white border border-amber-300/90 space-y-2">
+                          <p className="text-xs font-medium text-amber-950 leading-snug">
+                            Set {cWord} capacity once so open {effectivePackUnit} tracks automatically:
+                          </p>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {containerConfig.suggestedPacks.map((preset) => {
+                              const active =
+                                parsedInlinePackSize === preset.size &&
+                                inlinePackUnit === preset.unit;
+                              return (
+                                <button
+                                  key={preset.label}
+                                  type="button"
+                                  onClick={() => {
+                                    setInlinePackSizeInput(String(preset.size));
+                                    setInlinePackUnit(preset.unit);
+                                  }}
+                                  className={`px-2 py-1 text-[11px] font-medium tabular-nums rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                                    active
+                                      ? 'bg-zinc-900 border-zinc-900 text-white'
+                                      : 'bg-zinc-50 border-zinc-200/90 text-zinc-700 hover:bg-zinc-100'
+                                  }`}
+                                >
+                                  {preset.label}
+                                </button>
+                              );
+                            })}
+                            <div className="inline-flex items-center gap-1">
+                              <input
+                                type="number"
+                                min="1"
+                                max="50000"
+                                step="any"
+                                value={inlinePackSizeInput}
+                                onChange={(e) => setInlinePackSizeInput(e.target.value)}
+                                placeholder="Custom"
+                                aria-label="Custom container capacity"
+                                className="w-20 h-7 px-2 text-xs tabular-nums bg-white border border-zinc-300 rounded-md focus:outline-none focus:border-zinc-900"
+                              />
+                              <CustomSelect
+                                value={inlinePackUnit}
+                                onChange={(val) =>
+                                  setInlinePackUnit(val as ContainerPackUnit)
+                                }
+                                ariaLabel="Container tracking unit"
+                                size="sm"
+                                customOptionKey="medicine_container_unit"
+                                options={[
+                                  { value: 'ml', label: 'ml' },
+                                  { value: 'uses', label: 'uses' },
+                                  { value: 'drops', label: 'drops' },
+                                  { value: 'g', label: 'g' },
+                                ]}
+                                className="w-24"
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label htmlFor="bulk-med-qty" className="text-xs font-medium text-zinc-800">
+                          {isOpenFlow
+                            ? `Dose per student (${effectivePackUnit})`
+                            : `Stock qty per student (${selectedMedicineRecord.unit})`}
+                        </label>
+                        <div className="flex flex-wrap items-center gap-1">
+                          {activeChips.map((p) => {
+                            const active = parsedMedQtyPerStudent === Number(p.qty);
                             return (
                               <button
                                 key={p.label}
                                 type="button"
                                 onClick={() => {
                                   setMedicineQty(p.qty);
-                                  setDosage(p.dose);
+                                  if (p.dose !== undefined) {
+                                    setDosage(p.dose);
+                                  }
+                                  if (p.unit !== undefined) {
+                                    setDosageUnit(p.unit);
+                                  }
                                 }}
-                                className={`h-7 px-2 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                                title={p.title}
+                                className={`h-7 px-2 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
                                   active
                                     ? 'bg-zinc-900 text-white border-zinc-900'
                                     : 'bg-white text-zinc-700 border-zinc-200/90 hover:bg-zinc-100'
@@ -1064,50 +1862,119 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                             );
                           })}
                         </div>
-                      )}
-                    </div>
+                      </div>
 
-                    <div className="flex items-center gap-2">
-                      <input
-                        id="bulk-med-qty"
-                        type="text"
-                        inputMode="decimal"
-                        value={medicineQty}
-                        onChange={(e) => setMedicineQty(e.target.value)}
-                        placeholder="e.g. 0.5, 1/2, 1"
-                        className="w-28 h-9 px-3 text-sm tabular-nums bg-white border border-zinc-200/90 rounded-lg focus:outline-none focus:border-zinc-900"
-                      />
-                      <span className="text-xs text-zinc-700">
-                        {selectedIds.size > 0 ? (
-                          <>
-                            Total:{' '}
-                            <strong className="tabular-nums text-zinc-950">
-                              {totalMedToDeduct} {selectedMedicineRecord.unit}
-                            </strong>{' '}
-                            <span className="text-zinc-500 tabular-nums">
-                              (Stock: {selectedMedicineRecord.current_stock} →{' '}
-                              {Math.max(
-                                0,
-                                Number((selectedMedicineRecord.current_stock - totalMedToDeduct).toFixed(2))
-                              )}
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          id="bulk-med-qty"
+                          type="text"
+                          inputMode="decimal"
+                          value={medicineQty}
+                          onChange={(e) => setMedicineQty(e.target.value)}
+                          placeholder={isOpenFlow ? `e.g. 5 ${effectivePackUnit}` : 'e.g. 0.5, 1'}
+                          className="w-28 h-9 px-3 text-sm tabular-nums bg-white border border-zinc-200/90 rounded-lg focus:outline-none focus:border-zinc-900"
+                        />
+                        <span className="text-xs text-zinc-700">
+                          {isOpenFlow ? (
+                            bulkOpenContainerPreview && effectivePackSize ? (
+                              selectedIds.size > 0 ? (
+                                <span className="tabular-nums">
+                                  Total:{' '}
+                                  <strong className="text-zinc-950">
+                                    {totalMedToDeduct}{' '}
+                                    {formatPackUnitLabel(effectivePackUnit, totalMedToDeduct)}
+                                  </strong>{' '}
+                                  ·{' '}
+                                  {bulkOpenContainerPreview.containersDeducted > 0 ? (
+                                    <span className="font-medium text-amber-800">
+                                      Finishes {bulkOpenContainerPreview.containersDeducted}{' '}
+                                      {getContainerWord(
+                                        selectedMedicineRecord.unit,
+                                        bulkOpenContainerPreview.containersDeducted > 1
+                                      )}{' '}
+                                      (Stock: {selectedMedicineRecord.current_stock} →{' '}
+                                      {bulkOpenContainerPreview.nextStock})
+                                      {bulkOpenContainerPreview.nextOpenRemaining > 0
+                                        ? ` · Next open: ${bulkOpenContainerPreview.nextOpenRemaining}/${effectivePackSize} ${formatPackUnitLabel(effectivePackUnit, bulkOpenContainerPreview.nextOpenRemaining)}`
+                                        : ''}
+                                    </span>
+                                  ) : (
+                                    <span className="font-medium text-teal-800">
+                                      Open {cWord}: {bulkOpenContainerPreview.nextOpenRemaining}/
+                                      {effectivePackSize}{' '}
+                                      {formatPackUnitLabel(
+                                        effectivePackUnit,
+                                        bulkOpenContainerPreview.nextOpenRemaining
+                                      )}{' '}
+                                      left (Stock stays {selectedMedicineRecord.current_stock}{' '}
+                                      {selectedMedicineRecord.unit})
+                                    </span>
+                                  )}
+                                </span>
+                              ) : (
+                                <span className="text-zinc-500 tabular-nums">
+                                  Available: {selectedMedicineRecord.current_stock}{' '}
+                                  {selectedMedicineRecord.unit}
+                                  {selectedMedicineRecord.open_remaining
+                                    ? ` · Open: ${selectedMedicineRecord.open_remaining}/${effectivePackSize} ${formatPackUnitLabel(effectivePackUnit, selectedMedicineRecord.open_remaining)}`
+                                    : ` (${effectivePackSize} ${formatPackUnitLabel(effectivePackUnit, effectivePackSize)}/${cWord})`}
+                                </span>
                               )
+                            ) : (
+                              <span className="text-amber-800 font-medium">
+                                Set {cWord} capacity above to track open {effectivePackUnit} (0 deducted until set)
+                              </span>
+                            )
+                          ) : selectedIds.size > 0 ? (
+                            <>
+                              Total:{' '}
+                              <strong className="tabular-nums text-zinc-950">
+                                {totalMedToDeduct} {selectedMedicineRecord.unit}
+                              </strong>{' '}
+                              <span className="text-zinc-500 tabular-nums">
+                                (Stock: {selectedMedicineRecord.current_stock} →{' '}
+                                {Math.max(
+                                  0,
+                                  roundStockQty(selectedMedicineRecord.current_stock - totalMedToDeduct)
+                                )}
+                                )
+                              </span>
+                            </>
+                          ) : (
+                            <span className="text-zinc-500 tabular-nums">
+                              Available: {selectedMedicineRecord.current_stock} {selectedMedicineRecord.unit}
                             </span>
-                          </>
-                        ) : (
-                          <span className="text-zinc-500 tabular-nums">
-                            Available: {selectedMedicineRecord.current_stock} {selectedMedicineRecord.unit}
-                          </span>
-                        )}
-                      </span>
-                    </div>
+                          )}
+                        </span>
+                      </div>
 
-                    {selectedIds.size > 0 && totalMedToDeduct > selectedMedicineRecord.current_stock && (
-                      <p className="text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
-                        Note: Total needed ({totalMedToDeduct} {selectedMedicineRecord.unit}) exceeds current stock ({selectedMedicineRecord.current_stock}). Stock will go down to 0.
-                      </p>
-                    )}
-                  </div>
-                )}
+                      {!isOpenFlow && smartStockMeta.explanation && (
+                        <p
+                          data-testid="bulk-smart-stock-explanation"
+                          className="text-xs text-teal-900/90 leading-snug"
+                        >
+                          {smartStockMeta.explanation}
+                        </p>
+                      )}
+
+                      {isOpenFlow &&
+                        bulkOpenContainerPreview &&
+                        bulkOpenContainerPreview.shortfall > 0 && (
+                          <p className="text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                            Note: Total needed ({totalMedToDeduct} {effectivePackUnit}) exceeds all remaining stock. Stock will go down to 0.
+                          </p>
+                        )}
+
+                      {!isOpenFlow &&
+                        selectedIds.size > 0 &&
+                        totalMedToDeduct > selectedMedicineRecord.current_stock && (
+                          <p className="text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                            Note: Total needed ({totalMedToDeduct} {selectedMedicineRecord.unit}) exceeds current stock ({selectedMedicineRecord.current_stock}). Stock will go down to 0.
+                          </p>
+                        )}
+                    </div>
+                  );
+                })()}
 
                 <div className="grid grid-cols-3 gap-2.5">
                   <div>
@@ -1118,7 +1985,32 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                       id="bulk-dosage"
                       type="text"
                       value={dosage}
-                      onChange={(e) => setDosage(e.target.value)}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setDosage(val);
+                        if (selectedMedicineRecord) {
+                          if (containerConfig?.isContainer) {
+                            if (containerMode === 'open') {
+                              const parsed = parseFractionalQuantity(val);
+                              if (parsed !== null) {
+                                const conv = convertDoseToPackUnit(
+                                  parsed,
+                                  dosageUnit,
+                                  effectivePackUnit
+                                );
+                                setMedicineQty(String(conv));
+                              }
+                            }
+                          } else {
+                            const smart = computeSmartStockDeduction({
+                              medicine: selectedMedicineRecord,
+                              dosage: val,
+                              dosageUnit,
+                            });
+                            setMedicineQty(smart.qtyString);
+                          }
+                        }
+                      }}
                       placeholder="e.g. 1/2, 5"
                       className="w-full h-9 px-2.5 text-xs bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900"
                     />
@@ -1134,7 +2026,31 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                       variant="subtle"
                       className="w-full"
                       value={dosageUnit}
-                      onChange={setDosageUnit}
+                      onChange={(unitVal) => {
+                        setDosageUnit(unitVal);
+                        if (selectedMedicineRecord) {
+                          if (containerConfig?.isContainer) {
+                            if (containerMode === 'open') {
+                              const parsed = parseFractionalQuantity(dosage);
+                              if (parsed !== null) {
+                                const conv = convertDoseToPackUnit(
+                                  parsed,
+                                  unitVal,
+                                  effectivePackUnit
+                                );
+                                setMedicineQty(String(conv));
+                              }
+                            }
+                          } else {
+                            const smart = computeSmartStockDeduction({
+                              medicine: selectedMedicineRecord,
+                              dosage,
+                              dosageUnit: unitVal,
+                            });
+                            setMedicineQty(smart.qtyString);
+                          }
+                        }
+                      }}
                       options={[
                         { value: 'tablet', label: 'tablet' },
                         { value: 'ml', label: 'ml' },
@@ -1167,6 +2083,316 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                       ]}
                     />
                   </div>
+                </div>
+
+                {/* ADDITIONAL MEDICINES (2nd, 3rd, etc.) IN BULK VISIT */}
+                {extraMedicines.length > 0 && (
+                  <div className="space-y-3 pt-2 border-t border-zinc-200/80">
+                    {extraMedicines.map((extraMed, extraIdx) => {
+                      const extraMedRecord = extraMed.selectedMedicineId
+                        ? medicines.find((m) => m.medicine_id === extraMed.selectedMedicineId) ||
+                          null
+                        : null;
+                      const parsedExtraQty =
+                        parseFractionalQuantity(extraMed.medicineQty) ?? 0;
+                      const totalExtraDeduct =
+                        extraMedRecord && parsedExtraQty > 0
+                          ? roundStockQty(parsedExtraQty * selectedIds.size)
+                          : 0;
+
+                      return (
+                        <div
+                          key={extraMed.id}
+                          data-testid={`bulk-extra-medicine-card-${extraIdx}`}
+                          className="p-3 rounded-xl bg-zinc-50/80 border border-zinc-200/90 space-y-2.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-zinc-900">
+                              Medicine #{extraIdx + 2}
+                            </span>
+                            <button
+                              type="button"
+                              data-testid={`bulk-remove-extra-medicine-${extraIdx}`}
+                              onClick={() =>
+                                setExtraMedicines((prev) =>
+                                  prev.filter((item) => item.id !== extraMed.id)
+                                )
+                              }
+                              className="inline-flex items-center gap-1 text-xs font-medium text-zinc-500 hover:text-rose-700 transition-colors cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>Remove</span>
+                            </button>
+                          </div>
+
+                          {medicines.length > 0 && (
+                            <div className="grid grid-cols-12 sm:grid-cols-6 gap-2 items-start">
+                              <div className="col-span-8 sm:col-span-4">
+                                <CustomSelect
+                                  id={`bulk-extra-med-stock-${extraIdx}`}
+                                  ariaLabel={`Bulk medicine #${extraIdx + 2} stock deduction`}
+                                  size="sm"
+                                  value={extraMed.selectedMedicineId}
+                                  onChange={(medId) => {
+                                    const chosen = medicines.find(
+                                      (m) => m.medicine_id === medId
+                                    );
+                                    setExtraMedicines((prev) =>
+                                      prev.map((item) => {
+                                        if (item.id !== extraMed.id) return item;
+                                        if (!chosen) {
+                                          return { ...item, selectedMedicineId: '' };
+                                        }
+                                        const inferred = inferDosageUnitFromInventory(
+                                          chosen.unit,
+                                          `${chosen.name} ${chosen.form_strength || ''}`
+                                        );
+                                        const nextUnit = inferred || item.dosageUnit;
+                                        const nextRoute = inferRouteFromInventory(chosen);
+                                        const smart = computeSmartStockDeduction({
+                                          medicine: chosen,
+                                          dosage: item.dosage,
+                                          dosageUnit: nextUnit,
+                                        });
+                                        return {
+                                          ...item,
+                                          selectedMedicineId: medId,
+                                          medicineName: chosen.form_strength
+                                            ? `${chosen.name} (${chosen.form_strength})`
+                                            : chosen.name,
+                                          dosage: item.dosage.trim()
+                                            ? item.dosage
+                                            : smart.recommendedDosage,
+                                          dosageUnit: inferred || smart.recommendedDosageUnit,
+                                          route: nextRoute,
+                                          medicineQty: smart.qtyString,
+                                        };
+                                      })
+                                    );
+                                  }}
+                                  options={[
+                                    {
+                                      value: '',
+                                      label: 'Manual entry (no stock deduction)',
+                                    },
+                                    ...medicines.map((m) => ({
+                                      value: m.medicine_id,
+                                      label: `${m.name}${m.form_strength ? ` (${m.form_strength})` : ''} · Stock: ${m.current_stock} ${m.unit}`,
+                                    })),
+                                  ]}
+                                  className="w-full"
+                                />
+                              </div>
+                              <div className="col-span-4 sm:col-span-2">
+                                <input
+                                  type="text"
+                                  inputMode="decimal"
+                                  disabled={!extraMed.selectedMedicineId}
+                                  value={extraMed.selectedMedicineId ? extraMed.medicineQty : ''}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setExtraMedicines((prev) =>
+                                      prev.map((item) =>
+                                        item.id === extraMed.id
+                                          ? { ...item, medicineQty: val }
+                                          : item
+                                      )
+                                    );
+                                  }}
+                                  placeholder={
+                                    extraMed.selectedMedicineId ? 'Qty / student' : 'Qty (off)'
+                                  }
+                                  aria-label={`Quantity per student for medicine #${extraIdx + 2}`}
+                                  className="w-full h-9 px-2.5 text-xs tabular-nums bg-white border border-zinc-200/90 rounded-xl focus:outline-none focus:border-zinc-900 disabled:bg-zinc-100 disabled:text-zinc-400"
+                                />
+                                {extraMedRecord && selectedIds.size > 0 && (
+                                  <p className="mt-1 text-[11px] tabular-nums font-medium text-teal-800 truncate">
+                                    Total: -{totalExtraDeduct} {extraMedRecord.unit}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                          )}
+
+                          <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
+                            <div className="col-span-2 sm:col-span-3">
+                              <label
+                                htmlFor={`bulk-extra-med-name-${extraIdx}`}
+                                className="block text-xs font-medium text-zinc-700 mb-1"
+                              >
+                                Medicine Name *
+                              </label>
+                              <SmartAutocompleteInput
+                                id={`bulk-extra-med-name-${extraIdx}`}
+                                domain="medicine"
+                                enableRichFormatting
+                                showOnFocus
+                                showDropdownChevron
+                                customOptionKey="medicine_name"
+                                localSuggestions={BULK_MEDICINE_PRESETS.map((m) => m.name)}
+                                value={extraMed.medicineName}
+                                onValueChange={(val) =>
+                                  setExtraMedicines((prev) =>
+                                    prev.map((item) =>
+                                      item.id === extraMed.id
+                                        ? { ...item, medicineName: val }
+                                        : item
+                                    )
+                                  )
+                                }
+                                onSuggestionSelect={(chosen) => {
+                                  const matchedPreset = BULK_MEDICINE_PRESETS.find(
+                                    (p) => p.name.toLowerCase() === chosen.trim().toLowerCase()
+                                  );
+                                  if (matchedPreset) {
+                                    setExtraMedicines((prev) =>
+                                      prev.map((item) =>
+                                        item.id === extraMed.id && !item.dosage.trim()
+                                          ? {
+                                              ...item,
+                                              dosage: matchedPreset.dosage,
+                                              dosageUnit: matchedPreset.unit,
+                                              route: matchedPreset.route,
+                                            }
+                                          : item
+                                      )
+                                    );
+                                  }
+                                }}
+                                placeholder="Type or select medicine (e.g. ORS, Cetirizine)..."
+                                className="w-full h-9 px-3 text-xs bg-white border border-zinc-200/90 rounded-xl focus:outline-none focus:border-zinc-900"
+                              />
+                            </div>
+                            <div className="col-span-1 sm:col-span-1">
+                              <label
+                                htmlFor={`bulk-extra-med-dosage-${extraIdx}`}
+                                className="block text-xs font-medium text-zinc-700 mb-1"
+                              >
+                                Dosage
+                              </label>
+                              <input
+                                id={`bulk-extra-med-dosage-${extraIdx}`}
+                                type="text"
+                                value={extraMed.dosage}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setExtraMedicines((prev) =>
+                                    prev.map((item) => {
+                                      if (item.id !== extraMed.id) return item;
+                                      if (extraMedRecord) {
+                                        const smart = computeSmartStockDeduction({
+                                          medicine: extraMedRecord,
+                                          dosage: val,
+                                          dosageUnit: item.dosageUnit,
+                                        });
+                                        return {
+                                          ...item,
+                                          dosage: val,
+                                          medicineQty: smart.qtyString,
+                                        };
+                                      }
+                                      return { ...item, dosage: val };
+                                    })
+                                  );
+                                }}
+                                placeholder="5 or 200"
+                                className="w-full h-9 px-2.5 text-xs bg-white border border-zinc-200/90 rounded-xl focus:outline-none focus:border-zinc-900"
+                              />
+                            </div>
+                            <div className="col-span-1 sm:col-span-1">
+                              <label className="block text-xs font-medium text-zinc-700 mb-1">
+                                Unit
+                              </label>
+                              <CustomSelect
+                                id={`bulk-extra-med-unit-${extraIdx}`}
+                                ariaLabel={`Bulk medicine #${extraIdx + 2} unit`}
+                                size="sm"
+                                value={extraMed.dosageUnit}
+                                onChange={(unitVal) =>
+                                  setExtraMedicines((prev) =>
+                                    prev.map((item) => {
+                                      if (item.id !== extraMed.id) return item;
+                                      if (extraMedRecord) {
+                                        const smart = computeSmartStockDeduction({
+                                          medicine: extraMedRecord,
+                                          dosage: item.dosage,
+                                          dosageUnit: unitVal,
+                                        });
+                                        return {
+                                          ...item,
+                                          dosageUnit: unitVal,
+                                          medicineQty: smart.qtyString,
+                                        };
+                                      }
+                                      return { ...item, dosageUnit: unitVal };
+                                    })
+                                  )
+                                }
+                                options={[
+                                  { value: 'tablet', label: 'tablet' },
+                                  { value: 'ml', label: 'ml' },
+                                  { value: 'mg', label: 'mg' },
+                                  { value: 'g', label: 'g' },
+                                  { value: 'drops', label: 'drops' },
+                                  { value: 'application', label: 'application' },
+                                  { value: 'sachet', label: 'sachet' },
+                                ]}
+                                className="w-full"
+                              />
+                            </div>
+                            <div className="col-span-2 sm:col-span-1">
+                              <label className="block text-xs font-medium text-zinc-700 mb-1">
+                                Route
+                              </label>
+                              <CustomSelect
+                                id={`bulk-extra-med-route-${extraIdx}`}
+                                ariaLabel={`Bulk medicine #${extraIdx + 2} route`}
+                                size="sm"
+                                value={extraMed.route}
+                                onChange={(routeVal) =>
+                                  setExtraMedicines((prev) =>
+                                    prev.map((item) =>
+                                      item.id === extraMed.id
+                                        ? { ...item, route: routeVal }
+                                        : item
+                                    )
+                                  )
+                                }
+                                options={[
+                                  { value: 'Oral', label: 'Oral' },
+                                  { value: 'Topical / Cutaneous', label: 'Topical' },
+                                  { value: 'Inhalation / Steam', label: 'Inhalation' },
+                                  { value: 'Ophthalmic (Eye)', label: 'Eye Drops' },
+                                  { value: 'Otic (Ear)', label: 'Ear Drops' },
+                                ]}
+                                className="w-full"
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Add Another Medicine Button */}
+                <div className="pt-1 flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    data-testid="bulk-add-another-medicine-btn"
+                    onClick={() =>
+                      setExtraMedicines((prev) => [...prev, createEmptyBulkExtraMedicineDraft()])
+                    }
+                    className="h-8 px-3 rounded-lg text-xs font-semibold text-zinc-700 hover:text-zinc-950 bg-zinc-50 border border-zinc-200/90 hover:bg-zinc-100 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add Another Medicine</span>
+                  </button>
+                  {extraMedicines.length > 0 && (
+                    <span className="text-[11px] font-medium text-teal-800 tabular-nums">
+                      {1 + extraMedicines.length} medicines per student
+                    </span>
+                  )}
                 </div>
               </div>
             )}
@@ -1215,7 +2441,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                       -{totalItemToDeduct} {selectedItemRecord.unit}
                     </strong>{' '}
                     ({selectedItemRecord.current_stock} →{' '}
-                    {Math.max(0, Number((selectedItemRecord.current_stock - totalItemToDeduct).toFixed(2)))})
+                    {Math.max(0, roundStockQty(selectedItemRecord.current_stock - totalItemToDeduct))})
                   </p>
                 )}
               </div>
@@ -1424,11 +2650,11 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
               <strong className="text-zinc-950 tabular-nums">
                 {selectedIds.size} {selectedIds.size === 1 ? 'student' : 'students'}
               </strong>
-              {reason.trim() && (
+              {stripRichFormatting(reason).trim() && (
                 <>
                   <span className="text-zinc-300">·</span>
                   <span className="text-zinc-800 font-medium truncate max-w-[200px]">
-                    {reason.trim()}
+                    <FormattedClinicalText text={reason.trim()} />
                   </span>
                 </>
               )}
@@ -1446,17 +2672,29 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
 
         <button
           type="submit"
+          data-testid="bulk-visit-submit-btn"
           disabled={isSubmitting || selectedIds.size === 0}
           className="h-11 sm:h-10 px-5 text-xs sm:text-sm font-semibold text-white bg-zinc-900 hover:bg-zinc-800 active:bg-zinc-950 rounded-xl inline-flex items-center justify-center gap-2 disabled:opacity-50 transition-colors cursor-pointer shrink-0"
         >
           <Check className="w-4 h-4" />
           <span>
             {isSubmitting
-              ? `Saving ${selectedIds.size} Visits...`
+              ? bulkMode === 'doctor'
+                ? `Saving ${selectedIds.size} Doctor Consultations...`
+                : `Saving ${selectedIds.size} Visits...`
               : selectedIds.size > 0
-                ? `Save ${selectedIds.size} ${selectedIds.size === 1 ? 'Visit' : 'Visits'}`
-                : 'Save Bulk Visits'}
+                ? bulkMode === 'doctor'
+                  ? `Save ${selectedIds.size} Doctor ${selectedIds.size === 1 ? 'Visit' : 'Visits'}`
+                  : `Save ${selectedIds.size} ${selectedIds.size === 1 ? 'Visit' : 'Visits'}`
+                : bulkMode === 'doctor'
+                  ? 'Save Bulk Doctor Visits'
+                  : 'Save Bulk Visits'}
           </span>
+          {!isSubmitting && (
+            <kbd className="hidden sm:inline-block px-1.5 py-0.5 text-[10px] font-mono font-medium text-zinc-300 bg-zinc-800 border border-zinc-700 rounded-md">
+              Ctrl ↵
+            </kbd>
+          )}
         </button>
       </div>
     </form>

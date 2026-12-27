@@ -1,4 +1,4 @@
-export type AuthRole = 'nurse' | 'admin' | 'warden';
+export type AuthRole = 'nurse' | 'admin' | 'store';
 
 export interface AuthUser {
   username: string;
@@ -67,14 +67,18 @@ export function authenticateUser(
         ? 'Infirmary Administrator'
         : matchedByUsername.role === 'nurse'
           ? 'School Nurse'
-          : `${matchedByUsername.username} (Hostel Warden)`),
+          : matchedByUsername.role === 'store'
+            ? 'School Storekeeper'
+            : `${matchedByUsername.username} (Hostel Warden)`),
     badgeTitle:
       matchedByUsername.badge_title ||
       (matchedByUsername.role === 'admin'
         ? 'System Admin'
         : matchedByUsername.role === 'nurse'
           ? 'Infirmary Nurse'
-          : 'Hostel Warden'),
+          : matchedByUsername.role === 'store'
+            ? 'School Store'
+            : 'Hostel Warden'),
     loginTime: new Date().toISOString(),
   };
 }

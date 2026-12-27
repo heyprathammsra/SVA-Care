@@ -21,6 +21,9 @@ import { getTodayLocalDateString } from '../utils/seedData';
 import { CustomSelect } from './CustomSelect';
 import { ModalDialog } from './ModalDialog';
 import { SmartAutocompleteInput } from './SmartAutocomplete';
+import { HighlightedText } from './HighlightedText';
+import { FormattedClinicalText } from './FormattedClinicalText';
+import { stripRichFormatting } from '../utils/richText';
 
 interface DailyLogViewProps {
   students: StudentRecord[];
@@ -213,6 +216,32 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
     base.setDate(base.getDate() + deltaDays);
     setSelectedDate(toYmd(base));
   };
+
+  // Keyboard date stepping with [ and ] when not typing in an input
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const isEditable = Boolean(
+        target &&
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.tagName === 'SELECT' ||
+            target.isContentEditable)
+      );
+      if (isEditable) return;
+      if (e.key === '[') {
+        e.preventDefault();
+        stepSelectedDate(-1);
+      } else if (e.key === ']') {
+        e.preventDefault();
+        stepSelectedDate(1);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [selectedDate]);
+
   const [shiftFilter, setShiftFilter] = useState<'ALL' | VisitShiftPeriod>('ALL');
   const [query, setQuery] = useState<string>('');
   const [editingEntry, setEditingEntry] = useState<DailyLogEntry | null>(null);
@@ -259,10 +288,9 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
     setEditRecordedBy(v.recorded_by || '');
   };
 
-  const handleSaveEditVisit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingEntry || !onUpdateVisit) return;
-    if (!editReason.trim() || !editAction.trim()) {
+  const submitEditVisit = async () => {
+    if (!editingEntry || !onUpdateVisit || editSaving) return;
+    if (!stripRichFormatting(editReason).trim() || !stripRichFormatting(editAction).trim()) {
       setEditError('Please enter both Reason for Visit and Care Provided before saving.');
       return;
     }
@@ -298,6 +326,11 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
     }
   };
 
+  const handleSaveEditVisit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitEditVisit();
+  };
+
   const shiftCounts = entries.reduce(
     (acc, item) => {
       const sp = resolveVisitShiftPeriod(item.visit, settings);
@@ -320,9 +353,11 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
       student.full_name.toLowerCase().includes(q) ||
       student.roll_number.toLowerCase().includes(q) ||
       student.section.toLowerCase().includes(q) ||
-      visit.reason.toLowerCase().includes(q) ||
-      visit.action_taken.toLowerCase().includes(q) ||
-      visit.medicine_name.toLowerCase().includes(q)
+      stripRichFormatting(visit.reason).toLowerCase().includes(q) ||
+      stripRichFormatting(visit.action_taken).toLowerCase().includes(q) ||
+      stripRichFormatting(visit.medicine_name).toLowerCase().includes(q) ||
+      stripRichFormatting(visit.observations || '').toLowerCase().includes(q) ||
+      stripRichFormatting(visit.notes || '').toLowerCase().includes(q)
     );
   });
 
@@ -331,7 +366,7 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
   ).length;
 
   return (
-    <div className="max-w-4xl mx-auto space-y-4">
+    <div className="max-w-6xl mx-auto space-y-4">
       {/* Header & Date Selector */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex flex-col gap-0.5 min-w-0">
@@ -690,7 +725,7 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
               return (
                 <div
                   key={visit.visit_id}
-                  className="px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-start justify-between gap-3 hover:bg-zinc-50/70 transition-colors"
+                  className="density-row group px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-start justify-between gap-3 hover:bg-zinc-50/70 transition-colors"
                 >
                   <div className="flex items-start gap-3 min-w-0 flex-1">
                     <span className="w-6 h-6 rounded-md bg-zinc-100 text-zinc-500 tabular-nums text-xs font-medium flex items-center justify-center shrink-0 mt-0.5">
@@ -704,7 +739,10 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
                           onClick={() => onOpenStudentProfile(student.student_id)}
                           className="text-sm font-medium text-zinc-950 hover:text-teal-700 text-left transition-colors duration-75 cursor-pointer"
                         >
-                          {formatStudentName(student.full_name) || student.full_name}
+                          <HighlightedText
+                            text={formatStudentName(student.full_name) || student.full_name}
+                            query={query}
+                          />
                         </button>
                         <span className="text-xs text-zinc-400 tabular-nums">
                           {student.section} · #{student.roll_number}
@@ -718,25 +756,25 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
                       </div>
 
                       <p className="text-xs font-medium text-zinc-900">
-                        {visit.reason}
+                        <FormattedClinicalText text={visit.reason} query={query} />
                       </p>
 
                       {visit.observations && (
                         <p className="text-xs text-zinc-500">
-                          Observations: {visit.observations}
+                          Observations: <FormattedClinicalText text={visit.observations} query={query} />
                         </p>
                       )}
 
                       <p className="text-xs text-zinc-600 leading-relaxed">
-                        {visit.action_taken} ·{' '}
+                        <FormattedClinicalText text={visit.action_taken} query={query} /> ·{' '}
                         <span className="font-medium text-zinc-800">
-                          {formatMedicineDisplay(visit)}
+                          <FormattedClinicalText text={formatMedicineDisplay(visit)} query={query} />
                         </span>
                       </p>
 
                       {visit.notes && (
                         <p className="text-xs text-zinc-400 italic">
-                          Note: {visit.notes}
+                          Note: <FormattedClinicalText text={visit.notes} query={query} />
                         </p>
                       )}
                     </div>
@@ -819,6 +857,12 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
         <form
           id="daily-log-edit-visit-form"
           onSubmit={handleSaveEditVisit}
+          onKeyDown={(e) => {
+            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !editSaving) {
+              e.preventDefault();
+              void submitEditVisit();
+            }
+          }}
           className="space-y-4"
         >
           {editError && (
@@ -849,6 +893,7 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
               <SmartAutocompleteInput
                 id="edit-visit-recorded-by"
                 domain="staff"
+                enableRichFormatting
                 value={editRecordedBy}
                 onValueChange={setEditRecordedBy}
                 className="w-full h-10 px-3 text-xs bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900"
@@ -890,6 +935,7 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
             <SmartAutocompleteInput
               id="edit-visit-reason"
               domain="reason"
+              enableRichFormatting
               value={editReason}
               onValueChange={setEditReason}
               className="w-full h-10 px-3 text-xs bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900"
@@ -903,6 +949,7 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
             <SmartAutocompleteInput
               id="edit-visit-action"
               domain="action"
+              enableRichFormatting
               value={editAction}
               onValueChange={setEditAction}
               className="w-full h-10 px-3 text-xs bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900"
@@ -916,6 +963,7 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
             <SmartAutocompleteInput
               id="edit-visit-observations"
               domain="observation"
+              enableRichFormatting
               value={editObservations}
               onValueChange={setEditObservations}
               className="w-full h-10 px-3 text-xs bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900"
@@ -950,6 +998,7 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
                 <SmartAutocompleteInput
                   id="edit-visit-med-name"
                   domain="medicine"
+                  enableRichFormatting
                   value={editMedName}
                   onValueChange={setEditMedName}
                   className="w-full h-10 px-3 text-xs bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900"
@@ -1004,6 +1053,7 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
                 <SmartAutocompleteInput
                   id="edit-visit-route"
                   domain="route"
+                  enableRichFormatting
                   value={editRoute}
                   onValueChange={setEditRoute}
                   className="w-full h-10 px-3 text-xs bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900"
@@ -1019,6 +1069,7 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
             <SmartAutocompleteInput
               id="edit-visit-notes"
               domain="notes"
+              enableRichFormatting
               value={editNotes}
               onValueChange={setEditNotes}
               className="w-full h-10 px-3 text-xs bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900"

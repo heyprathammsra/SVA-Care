@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildSmartAutocompleteIndex,
+  computeSimilarSpellingScore,
   querySmartSuggestions,
 } from './smartAutocomplete';
 import { DEFAULT_INFIRMARY_SETTINGS, type NurseDatabase } from './nurseLogic';
@@ -240,3 +241,33 @@ test('smartAutocomplete hides ghost text once typed value already matches full e
   const exact = querySmartSuggestions(index, 'Calamine Lotion', 'medicine');
   assert.equal(exact.suggestions.some((s) => s.text === 'Calamine Lotion'), false);
 });
+
+test('computeSimilarSpellingScore matches typos and compound words while rejecting unrelated short words', () => {
+  assert.ok(computeSimilarSpellingScore('chiken', 'Chickenpox') > 0);
+  assert.ok(computeSimilarSpellingScore('parcetamol', 'Paracetamol Syrup') > 0);
+  assert.ok(computeSimilarSpellingScore('stomachache', 'Stomach Ache') > 0);
+  assert.equal(computeSimilarSpellingScore('secret', 'sachets'), 0);
+
+  const db = createSampleDb();
+  const index = buildSmartAutocompleteIndex(db);
+
+  const typoMed = querySmartSuggestions(index, 'parcetamol', 'medicine');
+  assert.equal(
+    typoMed.suggestions.some((s) => s.text.includes('Paracetamol')),
+    true
+  );
+
+  const typoReason = querySmartSuggestions(index, 'chiken', 'reason');
+  assert.equal(
+    typoReason.suggestions.some((s) => s.text === 'Chickenpox'),
+    true
+  );
+
+  const emptyFocus = querySmartSuggestions(index, '', 'reason', {
+    showOnEmpty: true,
+    localSuggestions: ['Cold', 'Cough'],
+  });
+  assert.ok(emptyFocus.suggestions.length >= 2);
+  assert.equal(emptyFocus.suggestions.some((s) => s.text === 'Cold'), true);
+});
+

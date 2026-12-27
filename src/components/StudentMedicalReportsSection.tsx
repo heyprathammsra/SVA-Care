@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import {
   getMedicalReportImages,
+  getAttachmentDisplayName,
   formatStudentName,
   type MedicalReportCategory,
   type MedicalReportRecord,
@@ -26,7 +27,13 @@ import {
 import { getTodayLocalDateString } from '../utils/seedData';
 import { CustomSelect } from './CustomSelect';
 import { ModalDialog } from './ModalDialog';
-import { DriveAttachmentImage as ReportImageDisplay } from './DriveAttachmentImage';
+import {
+  DriveAttachmentImage as ReportImageDisplay,
+  ClinicalAttachmentViewer,
+  CLINICAL_FILE_ACCEPT,
+  isSupportedClinicalUploadFile,
+  prepareClinicalUploadFile,
+} from './DriveAttachmentImage';
 import { SmartAutocompleteInput, SmartAutocompleteTextarea } from './SmartAutocomplete';
 
 export interface MedicalReportActionResult {
@@ -46,65 +53,9 @@ const REPORT_CATEGORIES: MedicalReportCategory[] = [
 
 const MAX_REPORT_PHOTOS = 10;
 
-function isSafeImageSrc(url: string | undefined): boolean {
-  if (!url) return false;
-  const trimmed = url.trim();
-  return (
-    /^https:\/\/[^\s]+$/i.test(trimmed) ||
-    /^blob:/i.test(trimmed) ||
-    /^data:image\/(jpeg|jpg|png|webp);base64,/i.test(trimmed)
-  );
-}
-
 function isSafeExternalLink(url: string | undefined): boolean {
   if (!url) return false;
   return /^https:\/\/[^\s]+$/i.test(url.trim());
-}
-
-/**
- * Compresses an uploaded medical report photo in the browser to a crisp JPEG data URL
- * (max 1400px longest side, quality 0.80) so lab numbers & handwriting stay readable
- * while keeping uploads fast and reliable.
- */
-async function compressMedicalReportImage(
-  file: File
-): Promise<{ dataUrl: string; sizeKb: number }> {
-  const objectUrl = URL.createObjectURL(file);
-  try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('Could not read the selected image file.'));
-      el.src = objectUrl;
-    });
-    const maxDim = 1400;
-    let width = img.naturalWidth || img.width;
-    let height = img.naturalHeight || img.height;
-    if (width > maxDim || height > maxDim) {
-      if (width >= height) {
-        height = Math.round((height * maxDim) / width);
-        width = maxDim;
-      } else {
-        width = Math.round((width * maxDim) / height);
-        height = maxDim;
-      }
-    }
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, width);
-    canvas.height = Math.max(1, height);
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      throw new Error('Unable to process image preview.');
-    }
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
-    const approxBytes = Math.round((dataUrl.length * 3) / 4);
-    return { dataUrl, sizeKb: Math.max(1, Math.round(approxBytes / 1024)) };
-  } finally {
-    URL.revokeObjectURL(objectUrl);
-  }
 }
 
 function formatReadableDate(dateStr: string | undefined): string {
@@ -221,6 +172,8 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
         image_url: img.image_url,
         image_data_url: img.image_data_url,
         label: img.label,
+        mime_type: img.mime_type,
+        file_name: img.file_name,
       }))
     );
     setFormError('');
@@ -235,40 +188,42 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
 
     const remainingSlots = MAX_REPORT_PHOTOS - draftImages.length;
     if (remainingSlots <= 0) {
-      setFormError(`Maximum ${MAX_REPORT_PHOTOS} images allowed per medical report.`);
+      setFormError(`Maximum ${MAX_REPORT_PHOTOS} files allowed per medical report.`);
       return;
     }
 
-    const imageFiles = files.filter((f) => f.type.startsWith('image/'));
-    if (imageFiles.length === 0) {
-      setFormError('Please select valid photo files (JPG, PNG, or WebP).');
+    const validFiles = files.filter((f) => isSupportedClinicalUploadFile(f));
+    if (validFiles.length === 0) {
+      setFormError('Please select valid files (JPG, PNG, WebP, PDF, or Word .doc / .docx).');
       return;
     }
 
-    const filesToProcess = imageFiles.slice(0, remainingSlots);
-    const skippedCount = imageFiles.length - filesToProcess.length;
+    const filesToProcess = validFiles.slice(0, remainingSlots);
+    const skippedCount = validFiles.length - filesToProcess.length;
     setFormError('');
     setCompressing(true);
 
     try {
       const processed: DraftPhotoItem[] = [];
       for (const file of filesToProcess) {
-        const res = await compressMedicalReportImage(file);
+        const res = await prepareClinicalUploadFile(file, 1400, 0.8);
         processed.push({
           image_data_url: res.dataUrl,
           sizeKb: res.sizeKb,
-          label: file.name.replace(/\.[^.]+$/, '').slice(0, 60) || undefined,
+          mime_type: res.mimeType,
+          file_name: res.fileName,
+          label: res.label,
         });
       }
       setDraftImages((prev) => [...prev, ...processed]);
       if (skippedCount > 0) {
         setFormError(
-          `Attached ${filesToProcess.length} photo(s). Maximum ${MAX_REPORT_PHOTOS} pages per report (${skippedCount} extra skipped).`
+          `Attached ${filesToProcess.length} file(s). Maximum ${MAX_REPORT_PHOTOS} files per report (${skippedCount} extra skipped).`
         );
       }
     } catch (err) {
       setFormError(
-        err instanceof Error ? err.message : 'Unable to process the selected report photo.'
+        err instanceof Error ? err.message : 'Unable to process the selected report file.'
       );
     } finally {
       setCompressing(false);
@@ -282,7 +237,7 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
       return;
     }
     if (draftImages.length === 0) {
-      setFormError('Please upload at least one image of the medical report.');
+      setFormError('Please attach at least one report photo, PDF, or Word document.');
       return;
     }
 
@@ -290,11 +245,13 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
     setSaving(true);
     try {
       const cleanedImages: OpdImageAttachment[] = draftImages.map(
-        ({ drive_file_id, image_url, image_data_url, label }) => ({
+        ({ drive_file_id, image_url, image_data_url, label, mime_type, file_name }) => ({
           drive_file_id,
           image_url,
           image_data_url,
           label,
+          mime_type,
+          file_name,
         })
       );
       const firstImg = cleanedImages[0];
@@ -469,7 +426,7 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
                           ·
                         </span>
                         <span className="tabular-nums">
-                          {pageCount} {pageCount === 1 ? 'image' : 'images'}
+                          {pageCount} {pageCount === 1 ? 'file' : 'files'}
                         </span>
                       </div>
                       {(report.hospital_or_lab || report.doctor_name) && (
@@ -539,7 +496,7 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
               {(saving || compressing) && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               <span>
                 {compressing
-                  ? 'Compressing photos...'
+                  ? 'Processing files...'
                   : saving
                     ? 'Saving & archiving...'
                     : editingReport
@@ -664,11 +621,11 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
             />
           </div>
 
-          {/* Photo Attachments */}
+          {/* Report File Attachments (Images, PDF, Word) */}
           <div className="space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-zinc-700">
-                Report Photos ({draftImages.length}/{MAX_REPORT_PHOTOS}) *
+                Report Files — Photos, PDF or Word ({draftImages.length}/{MAX_REPORT_PHOTOS}) *
               </span>
               {draftImages.length > 0 && draftImages.length < MAX_REPORT_PHOTOS && (
                 <button
@@ -677,7 +634,7 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
                   className="text-xs font-medium text-teal-700 hover:text-teal-800 inline-flex items-center gap-1 cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  Add More Pages
+                  Add More Files
                 </button>
               )}
             </div>
@@ -685,7 +642,7 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/*"
+              accept={CLINICAL_FILE_ACCEPT}
               multiple
               onChange={handleSelectFiles}
               className="hidden"
@@ -700,45 +657,48 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
               >
                 <Upload className="w-5 h-5 text-zinc-500" />
                 <span className="text-xs font-semibold text-zinc-800">
-                  Tap to take photo or select report images
+                  Tap to select photos, PDF, or Word documents
                 </span>
                 <span className="text-[11px] text-zinc-500">
-                  Supports up to {MAX_REPORT_PHOTOS} pages per report (auto-compressed &amp; saved to Google Drive)
+                  Supports JPG, PNG, WebP, PDF, and Word (.doc, .docx) up to {MAX_REPORT_PHOTOS} files per report (saved to Google Drive)
                 </span>
               </button>
             ) : (
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                {draftImages.map((img, idx) => (
-                  <div
-                    key={`${img.drive_file_id || img.image_url || 'draft'}-${idx}`}
-                    className="relative rounded-xl border border-zinc-200/90 bg-zinc-50 overflow-hidden"
-                  >
-                    <div className="aspect-[4/3] w-full bg-white overflow-hidden">
-                      <ReportImageDisplay
-                        attachment={img}
-                        authToken={authToken}
-                        alt={`Report page ${idx + 1}`}
-                        className="w-full h-full object-cover"
-                      />
+                {draftImages.map((img, idx) => {
+                  const displayName = getAttachmentDisplayName(img, idx);
+                  return (
+                    <div
+                      key={`${img.drive_file_id || img.image_url || 'draft'}-${idx}`}
+                      className="relative rounded-xl border border-zinc-200/90 bg-zinc-50 overflow-hidden"
+                    >
+                      <div className="aspect-[4/3] w-full bg-white overflow-hidden">
+                        <ReportImageDisplay
+                          attachment={img}
+                          authToken={authToken}
+                          alt={displayName}
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+                      <div className="px-2 py-1.5 flex items-center justify-between gap-1 text-[11px] text-zinc-600 bg-white border-t border-zinc-100">
+                        <span className="truncate font-medium tabular-nums" title={displayName}>
+                          {displayName}
+                          {img.sizeKb ? ` · ${img.sizeKb} KB` : ''}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDraftImages((prev) => prev.filter((_, pIdx) => pIdx !== idx))
+                          }
+                          aria-label={`Remove attachment ${idx + 1}`}
+                          className="p-0.5 text-zinc-400 hover:text-red-600 rounded cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
-                    <div className="px-2 py-1.5 flex items-center justify-between gap-1 text-[11px] text-zinc-600 bg-white border-t border-zinc-100">
-                      <span className="truncate font-medium tabular-nums">
-                        Page {idx + 1}
-                        {img.sizeKb ? ` · ${img.sizeKb} KB` : ''}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setDraftImages((prev) => prev.filter((_, pIdx) => pIdx !== idx))
-                        }
-                        aria-label={`Remove page ${idx + 1}`}
-                        className="p-0.5 text-zinc-400 hover:text-red-600 rounded cursor-pointer"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -963,12 +923,11 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
                             )}
                           </div>
                           <div className="flex items-center justify-center p-2 bg-zinc-50 min-h-[200px]">
-                            <ReportImageDisplay
+                            <ClinicalAttachmentViewer
                               attachment={img}
                               authToken={authToken}
-                              alt={`${viewerReport.report_title} page ${idx + 1}`}
-                              className="max-h-[52vh] w-auto object-contain rounded"
-                              fallbackIconClassName="w-8 h-8 text-zinc-400"
+                              alt={`${viewerReport.report_title} file ${idx + 1}`}
+                              imageClassName="max-h-[52vh] w-auto object-contain rounded"
                             />
                           </div>
                         </div>
@@ -977,14 +936,13 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
                   </div>
                 ) : (
                   <>
-                    <div className="rounded-xl overflow-hidden border border-zinc-200/90 bg-zinc-900/5 flex items-center justify-center min-h-[240px] max-h-[58vh]">
+                    <div className="rounded-xl overflow-hidden border border-zinc-200/90 bg-zinc-900/5 flex items-center justify-center min-h-[240px] max-h-[62vh]">
                       {activeImg ? (
-                        <ReportImageDisplay
+                        <ClinicalAttachmentViewer
                           attachment={activeImg}
                           authToken={authToken}
-                          alt={`${viewerReport.report_title} page ${safeIdx + 1}`}
-                          className="max-h-[56vh] w-auto object-contain"
-                          fallbackIconClassName="w-8 h-8 text-zinc-400"
+                          alt={`${viewerReport.report_title} file ${safeIdx + 1}`}
+                          imageClassName="max-h-[56vh] w-auto object-contain"
                         />
                       ) : (
                         <div className="py-12 text-center text-zinc-400 text-xs flex flex-col items-center gap-2">
