@@ -358,14 +358,14 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
               width: `${menuCoords.width}px`,
               maxHeight: `${menuCoords.maxHeight}px`,
             }}
-            className={`z-[120] flex flex-col bg-white border border-zinc-200 rounded-xl shadow-[0_12px_32px_-8px_rgba(15,23,42,0.16)] overflow-hidden ${
+            className={`z-[120] flex flex-col bg-white border border-slate-200/80 rounded-[18px] shadow-[0_18px_42px_-12px_rgba(15,23,42,0.16)] overflow-hidden ${
               menuCoords.top !== undefined ? 'dropdown-enter-down' : 'dropdown-enter-up'
             }`}
           >
             {showSearchInput && (
-              <div className="p-1.5 border-b border-zinc-100 bg-zinc-50/60 shrink-0">
+              <div className="p-2 border-b border-slate-100 bg-[#F8FAFB] shrink-0">
                 <div className="relative flex items-center">
-                  <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 pointer-events-none" />
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 pointer-events-none" />
                   <input
                     ref={searchInputRef}
                     type="text"
@@ -378,13 +378,13 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
                     placeholder={
                       canCreateCustom ? 'Type to search or add new...' : 'Filter options...'
                     }
-                    className="w-full h-8 pl-8 pr-2.5 text-xs bg-white border border-zinc-200/90 rounded-lg text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900"
+                    className="spotlight-search-input w-full h-9 sm:h-8 pl-8 pr-2.5 text-xs bg-white border border-slate-200/80 rounded-xl text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#2E8B63]"
                   />
                 </div>
               </div>
             )}
 
-            <div className="overflow-y-auto overscroll-contain no-scrollbar p-1 space-y-0.5">
+            <div className="overflow-y-auto overscroll-contain no-scrollbar p-1.5 space-y-0.5">
               {filteredOptions.map((opt, idx) => {
                 const isSelected = opt.value === value;
                 const isHighlighted = idx === highlightedIndex;
@@ -396,23 +396,23 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
                     aria-selected={isSelected}
                     onMouseEnter={() => setHighlightedIndex(idx)}
                     onClick={() => handleSelect(opt.value)}
-                    className={`w-full px-3 py-2 rounded-lg text-left text-xs flex items-center justify-between gap-2 transition-colors duration-150 cursor-pointer ${
+                    className={`w-full px-3 py-2 rounded-xl text-left text-xs flex items-center justify-between gap-2 transition-colors duration-150 cursor-pointer ${
                       isSelected
-                        ? 'bg-zinc-100 text-zinc-950 font-semibold'
+                        ? 'bg-[#ECF8F1] text-[#14593C] font-semibold'
                         : isHighlighted
-                          ? 'bg-zinc-50 text-zinc-900 font-medium'
-                          : 'text-zinc-700 hover:bg-zinc-50'
+                          ? 'bg-[#F4F7F9] text-slate-900 font-medium'
+                          : 'text-slate-700 hover:bg-[#F4F7F9]'
                     }`}
                   >
                     <div className="min-w-0 flex-1">
                       <span className="block truncate">{opt.label}</span>
                       {opt.sublabel && (
-                        <span className="block text-xs text-zinc-400 truncate mt-0.5">
+                        <span className="block text-xs text-slate-500 truncate mt-0.5">
                           {opt.sublabel}
                         </span>
                       )}
                     </div>
-                    {isSelected && <Check className="w-3.5 h-3.5 text-zinc-900 shrink-0" />}
+                    {isSelected && <Check className="w-3.5 h-3.5 text-[#2E8B63] shrink-0" />}
                   </button>
                 );
               })}
@@ -424,10 +424,10 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
                   aria-selected={highlightedIndex === filteredOptions.length}
                   onMouseEnter={() => setHighlightedIndex(filteredOptions.length)}
                   onClick={handleAddAndUseCustom}
-                  className={`w-full px-3 py-2 rounded-lg text-left text-xs flex items-center justify-between gap-2 transition-colors duration-150 cursor-pointer border-t border-zinc-100 mt-0.5 ${
+                  className={`w-full px-3 py-2 rounded-xl text-left text-xs flex items-center justify-between gap-2 transition-colors duration-150 cursor-pointer border-t border-slate-100 mt-0.5 ${
                     highlightedIndex === filteredOptions.length
-                      ? 'bg-zinc-900 text-white font-semibold'
-                      : 'text-zinc-900 bg-zinc-50/80 hover:bg-zinc-100 font-medium'
+                      ? 'bg-[#E4F5EC] text-[#14593C] font-semibold'
+                      : 'text-slate-800 bg-[#F8FAFB] hover:bg-[#ECF8F1] font-medium'
                   }`}
                 >
                   <span className="flex items-center gap-1.5 min-w-0 truncate">
@@ -435,10 +435,10 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
                     <span className="truncate">Add &amp; use &ldquo;{trimmedQuery}&rdquo;</span>
                   </span>
                   <span
-                    className={`text-[10px] shrink-0 ${
+                    className={`text-xs shrink-0 ${
                       highlightedIndex === filteredOptions.length
-                        ? 'text-zinc-300'
-                        : 'text-zinc-400'
+                        ? 'text-[#2E8B63]'
+                        : 'text-slate-500'
                     }`}
                   >
                     Save option
@@ -447,7 +447,7 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
               )}
 
               {filteredOptions.length === 0 && !showAddCustomRow && (
-                <div className="px-3 py-2.5 text-xs text-zinc-400 text-center">
+                <div className="px-3 py-2.5 text-xs text-slate-500 text-center">
                   No matching options
                 </div>
               )}
@@ -470,11 +470,11 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
         aria-controls={listboxId}
         onClick={handleToggle}
         onKeyDown={handleKeyDown}
-        className={`w-full ${heightClasses} ${surfaceClasses} border font-medium text-zinc-800 flex items-center justify-between gap-2 transition-colors duration-150 focus:outline-none focus:bg-white focus:border-zinc-900 focus:ring-2 focus:ring-zinc-900/10 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer select-none no-press`}
+        className={`w-full ${heightClasses} ${surfaceClasses} border font-medium text-slate-800 flex items-center justify-between gap-2 transition-colors duration-150 focus:outline-none focus:bg-white focus:border-[#2E8B63] focus:ring-2 focus:ring-[#2E8B63]/12 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer select-none no-press`}
       >
         <span
           className={`flex items-center gap-1.5 min-w-0 truncate text-left ${
-            selectedOption ? 'text-zinc-900' : 'text-zinc-400'
+            selectedOption ? 'text-slate-900' : 'text-slate-500'
           }`}
         >
           {leadingIcon && <span className="shrink-0 flex items-center">{leadingIcon}</span>}
@@ -483,8 +483,8 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
           </span>
         </span>
         <ChevronDown
-          className={`w-3.5 h-3.5 text-zinc-400 shrink-0 transition-transform duration-150 ease-out ${
-            isOpen ? 'rotate-180 text-zinc-800' : ''
+          className={`w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform duration-150 ease-out ${
+            isOpen ? 'rotate-180 text-slate-800' : ''
           }`}
         />
       </button>

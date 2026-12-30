@@ -1,4 +1,5 @@
 import { stripRichFormatting } from './richText.ts';
+import { computeSimilarSpellingScore } from './fuzzySearch.ts';
 
 export interface StudentRecord {
   student_id: string;
@@ -1120,6 +1121,7 @@ export function searchStudents(
       const grLower = (student.gr_number || '').trim().toLowerCase();
       const textCombined = `${nameLower} ${sectionLower} ${rollLower} ${rollNumeric} ${grLower} ${idLower}`;
 
+      let fuzzyTokenBonus = 0;
       const matchesAll = tokens.every((tok) => {
         if (/^\d{1,2}$/.test(tok)) {
           const tokNum = String(parseInt(tok, 10));
@@ -1130,11 +1132,20 @@ export function searchStudents(
             (grLower !== '' && grLower === tok)
           );
         }
-        return textCombined.includes(tok);
+        if (textCombined.includes(tok)) return true;
+        const sim = Math.max(
+          computeSimilarSpellingScore(tok, nameLower),
+          computeSimilarSpellingScore(tok, sectionLower)
+        );
+        if (sim > 0) {
+          fuzzyTokenBonus += Math.round(sim * 0.45);
+          return true;
+        }
+        return false;
       });
       if (!matchesAll) return null;
 
-      let score = 0;
+      let score = fuzzyTokenBonus;
       const qNum = /^\d{1,2}$/.test(q) ? String(parseInt(q, 10)) : '';
       if (grLower && grLower === q) score += 220;
       else if (grLower && grLower.startsWith(q)) score += 120;
@@ -2671,9 +2682,10 @@ export function normalizeSheetSyncPayload(
   const normalizedRemoteUsers: AppUserRecord[] = [];
   const seenUsernames = new Set<string>();
 
-  rawUsers.forEach((row: any) => {
-    const rawUsername = String(row?.username || '').trim();
-    const rawPass = String(row?.password || '').trim();
+  rawUsers.forEach((rawRow) => {
+    const row = (rawRow && typeof rawRow === 'object' ? rawRow : {}) as Record<string, unknown>;
+    const rawUsername = String(row.username || '').trim();
+    const rawPass = String(row.password || '').trim();
     if (!rawUsername || isPlaceholderSheetPassword(rawPass)) return;
     const lowerUser = rawUsername.toLowerCase();
     if (seenUsernames.has(lowerUser)) return;

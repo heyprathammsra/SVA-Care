@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { matchesFuzzySearch } from '../utils/fuzzySearch';
 import {
   Lock,
   Plus,
@@ -9,6 +10,7 @@ import {
   EyeOff,
   AlertCircle,
   CheckCircle2,
+  X,
 } from 'lucide-react';
 import {
   formatStudentName,
@@ -18,6 +20,7 @@ import {
 } from '../utils/nurseLogic';
 import { getTodayLocalDateString } from '../utils/seedData';
 import { CustomSelect } from './CustomSelect';
+import { DateTimePicker } from './DateTimePicker';
 import { ModalDialog } from './ModalDialog';
 import type { ProgramsActionResult } from './ProgramsWorkspaceView';
 import { SmartAutocompleteInput, SmartAutocompleteTextarea } from './SmartAutocomplete';
@@ -115,13 +118,7 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
       if (selectedClass !== 'ALL' && sec !== selectedClass) return false;
       if (onlyIrregular && !log.irregular_flag) return false;
       if (!q) return true;
-      return (
-        name.toLowerCase().includes(q) ||
-        sec.toLowerCase().includes(q) ||
-        roll.toLowerCase().includes(q) ||
-        (log.flow_or_pain_notes || '').toLowerCase().includes(q) ||
-        (log.private_notes || '').toLowerCase().includes(q)
-      );
+      return matchesFuzzySearch(q, [name, sec, roll, log.flow_or_pain_notes, log.private_notes]);
     });
   }, [sortedLogs, studentById, selectedClass, onlyIrregular, searchQuery]);
 
@@ -166,6 +163,10 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
     e.preventDefault();
     if (!studentId) {
       setFeedback({ type: 'error', text: 'Please select a student.' });
+      return;
+    }
+    if (cycleEndDate.trim() && cycleStartDate && cycleEndDate.trim() < cycleStartDate) {
+      setFeedback({ type: 'error', text: 'Cycle end date cannot be before the start date.' });
       return;
     }
     setBusy(true);
@@ -216,11 +217,7 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
       .filter((s) => (pickerClass === 'ALL' ? true : s.section === pickerClass))
       .filter((s) => {
         if (!q) return true;
-        return (
-          s.full_name.toLowerCase().includes(q) ||
-          s.section.toLowerCase().includes(q) ||
-          s.roll_number.toLowerCase().includes(q)
-        );
+        return matchesFuzzySearch(q, [s.full_name, s.section, s.roll_number]);
       })
       .slice(0, 25);
   }, [students, pickerClass, pickerQuery]);
@@ -233,13 +230,13 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
           <Lock className="w-4 h-4 text-zinc-600 shrink-0 mt-0.5" />
           <div className="text-xs text-zinc-700 leading-relaxed">
             <span className="font-semibold text-zinc-950">Restricted to Nurse &amp; Admin only.</span>{' '}
-            Hidden from School Store accounts and excluded from default shared exports.
+            Excluded from default shared exports.
           </div>
         </div>
         <button
           type="button"
           onClick={() => setDiscreetMask((v) => !v)}
-          className={`self-start sm:self-center h-8 px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+          className={`self-start sm:self-center h-9 sm:h-8 px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
             discreetMask
               ? 'bg-zinc-900 text-white border-zinc-900'
               : 'bg-white text-zinc-700 border-zinc-200/90 hover:bg-zinc-100'
@@ -252,24 +249,25 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
 
       {feedback && (
         <div
+          role={feedback.type === 'error' ? 'alert' : 'status'}
           className={`px-4 py-3 rounded-xl border text-xs font-medium flex items-center justify-between gap-3 ${
             feedback.type === 'success'
               ? 'bg-emerald-50/80 border-emerald-200 text-emerald-900'
               : 'bg-rose-50/90 border-rose-200 text-rose-900'
           }`}
         >
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-start gap-2 min-w-0">
             {feedback.type === 'success' ? (
-              <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+              <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
             ) : (
-              <AlertCircle className="w-4 h-4 text-rose-700 shrink-0" />
+              <AlertCircle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
             )}
-            <span className="truncate">{feedback.text}</span>
+            <span className="leading-snug">{feedback.text}</span>
           </div>
           <button
             type="button"
             onClick={() => setFeedback(null)}
-            className="text-xs font-medium opacity-70 hover:opacity-100 cursor-pointer shrink-0"
+            className="h-8 px-2 text-xs font-medium text-current opacity-80 hover:opacity-100 rounded-lg cursor-pointer shrink-0"
           >
             Dismiss
           </button>
@@ -290,7 +288,7 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
           <div className="text-xs font-medium text-zinc-500 whitespace-nowrap truncate">
             Irregular Flagged
           </div>
-          <div className="mt-1 text-xl sm:text-2xl font-semibold tracking-tight text-amber-700 font-display tabular-nums leading-none">
+          <div className="mt-1 text-xl sm:text-2xl font-semibold tracking-tight text-slate-900 font-display tabular-nums leading-none">
             {metrics.irregularCount}
           </div>
         </div>
@@ -298,7 +296,7 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
           <div className="text-xs font-medium text-zinc-500 whitespace-nowrap truncate">
             Pads Issued
           </div>
-          <div className="mt-1 text-xl sm:text-2xl font-semibold tracking-tight text-teal-800 font-display tabular-nums leading-none">
+          <div className="mt-1 text-xl sm:text-2xl font-semibold tracking-tight text-zinc-950 font-display tabular-nums leading-none">
             {metrics.totalPads}
           </div>
         </div>
@@ -308,14 +306,25 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2 flex-1">
           <div className="relative flex-1 min-w-[200px]">
-            <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
+              aria-label="Search menstrual care entries"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search student, class, notes..."
-              className="w-full h-10 pl-9 pr-3 rounded-xl border border-zinc-200/90 bg-white text-sm text-zinc-950 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900"
+              className={`w-full h-10 pl-9 ${searchQuery ? 'pr-9' : 'pr-3'} rounded-xl border border-zinc-200/90 bg-white text-sm text-zinc-950 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900`}
             />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="Clear search"
+                className="absolute right-1 top-1/2 -translate-y-1/2 w-8 h-8 flex items-center justify-center rounded-lg text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
           <div className="w-36 shrink-0">
             <CustomSelect
@@ -418,7 +427,7 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
                       {log.pads_issued && log.pads_issued > 0 ? (
                         <>
                           <span aria-hidden="true" className="text-zinc-300">·</span>
-                          <span className="font-medium text-teal-800 tabular-nums">
+                          <span className="font-medium text-zinc-900 tabular-nums">
                             {log.pads_issued} {log.pads_issued === 1 ? 'pad' : 'pads'} issued
                             {log.item_name ? ` (${log.item_name})` : ''}
                           </span>
@@ -429,7 +438,7 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
                     {(log.flow_or_pain_notes || log.private_notes) && (
                       <div className="text-xs text-zinc-600 leading-relaxed">
                         {discreetMask ? (
-                          <span className="italic text-zinc-400">
+                          <span className="italic text-zinc-500">
                             Clinical notes hidden while Discreet Mask is active
                           </span>
                         ) : (
@@ -448,7 +457,7 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
                     <button
                       type="button"
                       onClick={() => openEditModal(log)}
-                      className="h-8 px-3 text-xs font-medium text-zinc-700 bg-white hover:bg-zinc-50 border border-zinc-200/90 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                      className="h-9 sm:h-8 px-3 text-xs font-medium text-zinc-700 bg-white hover:bg-zinc-50 border border-zinc-200/90 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <Pencil className="w-3.5 h-3.5" />
                       <span>Edit</span>
@@ -457,7 +466,7 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
                       type="button"
                       onClick={() => setDeleteTarget(log)}
                       aria-label="Delete menstrual log entry"
-                      className="h-8 w-8 text-zinc-400 hover:text-rose-600 hover:bg-rose-50 border border-transparent hover:border-rose-200 rounded-lg inline-flex items-center justify-center cursor-pointer transition-colors"
+                      className="h-9 w-9 sm:h-8 sm:w-8 text-zinc-500 hover:text-rose-600 hover:bg-rose-50 border border-transparent hover:border-rose-200 rounded-lg inline-flex items-center justify-center cursor-pointer transition-colors"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -505,7 +514,7 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
               </label>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mb-2">
                 <div className="relative sm:col-span-2">
-                  <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
                     value={pickerQuery}
@@ -550,23 +559,25 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
               <label className="block text-xs font-medium text-zinc-700 mb-1.5">
                 Cycle Start Date *
               </label>
-              <input
-                type="date"
-                required
+              <DateTimePicker
+                mode="date"
+                ariaLabel="Cycle Start Date"
                 value={cycleStartDate}
-                onChange={(e) => setCycleStartDate(e.target.value)}
-                className="w-full h-10 px-3 rounded-xl border border-zinc-200/90 bg-zinc-50/70 text-sm text-zinc-950 focus:bg-white focus:outline-none focus:border-zinc-900"
+                onChange={setCycleStartDate}
+                required
               />
             </div>
             <div>
               <label className="block text-xs font-medium text-zinc-700 mb-1.5">
                 Cycle End Date (Optional)
               </label>
-              <input
-                type="date"
+              <DateTimePicker
+                mode="date"
+                ariaLabel="Cycle End Date"
                 value={cycleEndDate}
-                onChange={(e) => setCycleEndDate(e.target.value)}
-                className="w-full h-10 px-3 rounded-xl border border-zinc-200/90 bg-zinc-50/70 text-sm text-zinc-950 focus:bg-white focus:outline-none focus:border-zinc-900"
+                onChange={setCycleEndDate}
+                clearable
+                placeholder="Optional"
               />
             </div>
           </div>
@@ -600,7 +611,7 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
                       key={chip.value}
                       type="button"
                       onClick={() => setPadsIssued(chip.value)}
-                      className={`h-7 px-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer tabular-nums whitespace-nowrap ${
+                      className={`h-8 sm:h-7 px-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer tabular-nums whitespace-nowrap ${
                         isSelected
                           ? 'bg-zinc-900 text-white border border-zinc-900'
                           : 'bg-zinc-100/90 text-zinc-700 border border-zinc-200/80 hover:bg-zinc-200/70'
@@ -668,7 +679,7 @@ export const MenstrualHealthTab: React.FC<MenstrualHealthTabProps> = ({
                         return `${clean}; ${preset}`;
                       });
                     }}
-                    className={`h-7 px-2.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                    className={`h-8 sm:h-7 px-2.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                       isSelected
                         ? 'bg-zinc-900 text-white border border-zinc-900 font-semibold'
                         : 'bg-zinc-100/80 text-zinc-700 border border-zinc-200/80 hover:bg-zinc-200/70 hover:text-zinc-950'

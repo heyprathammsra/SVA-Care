@@ -5,6 +5,7 @@ import {
   type MedicineInventoryRecord,
   type StudentRecord,
 } from './nurseLogic';
+import { matchesFuzzySearch } from './fuzzySearch.ts';
 
 export type CommandPaletteCategory =
   | 'Recent Students'
@@ -377,8 +378,8 @@ export function buildCommandPaletteItems({
       id: 'nav-exports',
       category: 'Pages & Features',
       title: 'Exports & Google Sheets',
-      subtitle: 'Download monthly/all-time PDF & encrypted Excel',
-      description: 'Export registers as PDF or password-protected Excel workbooks and manage live Google Sheets sync.',
+      subtitle: 'Download monthly/all-time PDF & Excel sheets',
+      description: 'Export registers as PDF or Excel workbooks and manage live Google Sheets sync.',
       iconKey: 'exports',
       keywords: 'export exports excel pdf backup google sheets download sync',
       action: { kind: 'screen', screen: 'sheets-setup' },
@@ -616,8 +617,7 @@ export function filterAuditEvents(
       return false;
     }
     if (!q) return true;
-    const hay = `${meta.label} ${ev.actor} ${ev.detail} ${ev.ipMasked}`.toLowerCase();
-    return hay.includes(q);
+    return matchesFuzzySearch(q, [meta.label, ev.actor, ev.detail, ev.ipMasked]);
   });
 }
 

@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useRef } from 'react';
+import { matchesFuzzySearch } from '../utils/fuzzySearch';
 import {
   Stethoscope,
   Building2,
@@ -62,6 +63,7 @@ import {
 } from '../utils/pdfExport';
 import { getTodayLocalDateString, getNowLocalDatetimeString } from '../utils/seedData';
 import { CustomSelect } from './CustomSelect';
+import { DateTimePicker } from './DateTimePicker';
 import { ModalDialog } from './ModalDialog';
 import { AnnualCheckupTab } from './AnnualCheckupTab';
 import { MenstrualHealthTab } from './MenstrualHealthTab';
@@ -117,6 +119,7 @@ interface ProgramsWorkspaceViewProps {
     month?: string | null
   ) => Promise<ProgramsActionResult>;
   onDownloadMenstrualPdf?: (month?: string | null) => Promise<ProgramsActionResult>;
+  onOpenPrincipalReport?: (month: string) => void;
   onSelectStudent?: (student: StudentRecord) => void;
   onOpenBulkDoctorVisit?: (doctorVisitId?: string) => void;
   initialTab?: ProgramsTab;
@@ -180,11 +183,7 @@ const StudentPickerField: React.FC<StudentPickerFieldProps> = ({
       .filter((s) => (classFilter === 'ALL' ? true : s.section === classFilter))
       .filter((s) => {
         if (!q) return true;
-        return (
-          s.full_name.toLowerCase().includes(q) ||
-          s.section.toLowerCase().includes(q) ||
-          s.roll_number.toLowerCase().includes(q)
-        );
+        return matchesFuzzySearch(q, [s.full_name, s.section, s.roll_number]);
       })
       .slice(0, 30);
   }, [students, classFilter, query]);
@@ -226,15 +225,25 @@ const StudentPickerField: React.FC<StudentPickerFieldProps> = ({
       </label>
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mb-2">
         <div className="relative sm:col-span-2">
-          <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             disabled={disabled}
             placeholder="Search student name or roll no..."
-            className="w-full h-9 pl-8 pr-3 rounded-xl border border-zinc-200/90 bg-zinc-50/70 focus:bg-white text-sm text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 transition-colors"
+            className="w-full h-10 sm:h-9 pl-8 pr-8 rounded-xl border border-zinc-200/90 bg-zinc-50/70 focus:bg-white text-sm text-zinc-900 placeholder:text-zinc-500 focus:outline-none focus:border-zinc-900 transition-colors"
           />
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery('')}
+              aria-label="Clear student search"
+              className="absolute right-1.5 top-1/2 -translate-y-1/2 w-7 h-7 flex items-center justify-center rounded-md text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/60 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
         <CustomSelect
           value={classFilter}
@@ -248,7 +257,7 @@ const StudentPickerField: React.FC<StudentPickerFieldProps> = ({
       </div>
       <div className="max-h-36 overflow-y-auto rounded-xl border border-zinc-200/90 bg-zinc-50/50 divide-y divide-zinc-100">
         {filtered.length === 0 ? (
-          <div className="px-3 py-4 text-center text-xs text-zinc-400">
+          <div className="px-3 py-4 text-center text-xs text-zinc-500">
             No matching students found.
           </div>
         ) : (
@@ -304,6 +313,7 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
   onDeleteMenstrualLog,
   onDownloadExcelSheet,
   onDownloadMenstrualPdf,
+  onOpenPrincipalReport,
   onSelectStudent,
   onOpenBulkDoctorVisit,
   initialTab = 'hub',
@@ -551,25 +561,27 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
   }, [doctorVisitCases]);
 
   const filteredDoctorVisits = useMemo(() => {
-    const q = docSearch.trim().toLowerCase();
+    const q = docSearch.trim();
     if (!q) return sortedDoctorVisits;
     return sortedDoctorVisits.filter((sess) => {
       if (
-        sess.doctor_name.toLowerCase().includes(q) ||
-        (sess.specialization || '').toLowerCase().includes(q) ||
-        (sess.campus_notes || '').toLowerCase().includes(q) ||
-        (sess.visit_date || '').includes(q)
+        matchesFuzzySearch(q, [
+          sess.doctor_name,
+          sess.specialization,
+          sess.campus_notes,
+          sess.visit_date,
+        ])
       ) {
         return true;
       }
       const sessCases = casesBySessionId.get(sess.doctor_visit_id) || [];
       return sessCases.some((c) => {
         const stu = studentById.get(c.student_id);
-        return (
-          (c.student_name || stu?.full_name || '').toLowerCase().includes(q) ||
-          c.complaint.toLowerCase().includes(q) ||
-          (c.prescription_or_advice || '').toLowerCase().includes(q)
-        );
+        return matchesFuzzySearch(q, [
+          c.student_name || stu?.full_name,
+          c.complaint,
+          c.prescription_or_advice,
+        ]);
       });
     });
   }, [sortedDoctorVisits, docSearch, casesBySessionId, studentById]);
@@ -596,14 +608,14 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
       if (opdStatusFilter !== 'ALL' && o.status !== opdStatusFilter) return false;
       if (!q) return true;
       const stu = studentById.get(o.student_id);
-      return (
-        (o.student_name || stu?.full_name || '').toLowerCase().includes(q) ||
-        (o.section || stu?.section || '').toLowerCase().includes(q) ||
-        o.hospital_or_clinic.toLowerCase().includes(q) ||
-        (o.doctor_name || '').toLowerCase().includes(q) ||
-        o.reason.toLowerCase().includes(q) ||
-        (o.diagnosis_and_advice || '').toLowerCase().includes(q)
-      );
+      return matchesFuzzySearch(q, [
+        o.student_name || stu?.full_name,
+        o.section || stu?.section,
+        o.hospital_or_clinic,
+        o.doctor_name,
+        o.reason,
+        o.diagnosis_and_advice,
+      ]);
     });
   }, [sortedOpdRecords, opdSearch, opdStatusFilter, studentById]);
 
@@ -641,25 +653,24 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
   }, [campScreenings]);
 
   const filteredCamps = useMemo(() => {
-    const q = campSearch.trim().toLowerCase();
+    const q = campSearch.trim();
     if (!q) return sortedCamps;
     return sortedCamps.filter((camp) => {
       if (
-        camp.camp_title.toLowerCase().includes(q) ||
-        camp.camp_type.toLowerCase().includes(q) ||
-        (camp.organizer || '').toLowerCase().includes(q) ||
-        (camp.doctor_team || '').toLowerCase().includes(q) ||
-        (camp.camp_date || '').includes(q)
+        matchesFuzzySearch(q, [
+          camp.camp_title,
+          camp.camp_type,
+          camp.organizer,
+          camp.doctor_team,
+          camp.camp_date,
+        ])
       ) {
         return true;
       }
       const list = screeningsByCampId.get(camp.camp_id) || [];
       return list.some((sc) => {
         const stu = studentById.get(sc.student_id);
-        return (
-          (sc.student_name || stu?.full_name || '').toLowerCase().includes(q) ||
-          sc.findings.toLowerCase().includes(q)
-        );
+        return matchesFuzzySearch(q, [sc.student_name || stu?.full_name, sc.findings]);
       });
     });
   }, [sortedCamps, campSearch, screeningsByCampId, studentById]);
@@ -1165,7 +1176,7 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
             <h1 className="text-xl sm:text-2xl font-semibold text-zinc-950 font-display tracking-tight truncate">
               {activeTab === 'hub' ? 'Health Programs' : MODULE_META[activeTab].title}
             </h1>
-            <span className="hidden md:inline text-xs text-zinc-400 truncate">
+            <span className="hidden md:inline text-xs text-zinc-500 truncate">
               {activeTab === 'hub'
                 ? 'Doctor visits, hospital referrals, camps & yearly checkups'
                 : MODULE_META[activeTab].subtitle}
@@ -1182,8 +1193,6 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
                 const isBusyExcel = meta.excelTab
                   ? exportingProgramKey === `xlsx:${meta.excelTab}`
                   : false;
-                const isLockedPdf = meta.sheetTab === 'Menstrual Log';
-                const isLockedExcel = meta.excelTab === 'Menstrual Log';
                 return (
                   <>
                     {(meta.sheetTab || (meta.excelTab && onDownloadExcelSheet)) && (
@@ -1202,17 +1211,13 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
                         type="button"
                         disabled={exportingProgramKey !== null}
                         onClick={() => void handleDownloadProgramPdf(meta.sheetTab!)}
-                        title={
-                          isLockedPdf
-                            ? `Download password-protected Menstrual Log PDF${activeExportMonthLabel ? ` (${activeExportMonthLabel})` : ''}`
-                            : `Download ${meta.sheetTab} as PDF${activeExportMonthLabel ? ` (${activeExportMonthLabel})` : ''}`
-                        }
-                        className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-white hover:bg-zinc-50 border border-zinc-200/90 text-zinc-700 text-xs font-medium transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 cursor-pointer"
+                        title={`Download ${meta.sheetTab} as PDF${activeExportMonthLabel ? ` (${activeExportMonthLabel})` : ''}`}
+                        className="inline-flex items-center gap-1.5 h-9 sm:h-8 px-2.5 rounded-lg bg-white hover:bg-zinc-50 border border-zinc-200/90 text-zinc-700 text-xs font-medium transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 cursor-pointer"
                       >
                         {isBusyPdf ? (
                           <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                         ) : (
-                          <FileText className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                          <FileText className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
                         )}
                         <span>PDF</span>
                       </button>
@@ -1223,17 +1228,13 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
                         type="button"
                         disabled={exportingProgramKey !== null}
                         onClick={() => void handleDownloadProgramExcel(meta.excelTab!)}
-                        title={
-                          isLockedExcel
-                            ? `Download password-protected ${meta.excelTab} Excel (.xlsx)`
-                            : `Download ${meta.excelTab} Excel (.xlsx)`
-                        }
-                        className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-white hover:bg-zinc-50 border border-zinc-200/90 text-zinc-700 text-xs font-medium transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 cursor-pointer"
+                        title={`Download ${meta.excelTab} Excel (.xlsx)`}
+                        className="inline-flex items-center gap-1.5 h-9 sm:h-8 px-2.5 rounded-lg bg-white hover:bg-zinc-50 border border-zinc-200/90 text-zinc-700 text-xs font-medium transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 cursor-pointer"
                       >
                         {isBusyExcel ? (
                           <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                         ) : (
-                          <Download className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                          <Download className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
                         )}
                         <span>Excel</span>
                       </button>
@@ -1289,8 +1290,8 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
                 <span>{t.label}</span>
                 {t.count !== null && (
                   <span
-                    className={`tabular-nums text-[11px] ${
-                      active ? 'text-zinc-900 font-semibold' : 'text-zinc-400'
+                    className={`tabular-nums text-xs ${
+                      active ? 'text-zinc-900 font-semibold' : 'text-zinc-500'
                     }`}
                   >
                     {t.count}
@@ -1305,24 +1306,26 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
       {/* Inline Feedback Banner */}
       {banner && (
         <div
-          className={`banner-enter flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl border text-xs font-medium ${
+          role={banner.type === 'error' ? 'alert' : 'status'}
+          aria-live={banner.type === 'error' ? 'assertive' : 'polite'}
+          className={`banner-enter flex items-start sm:items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl border text-xs font-medium ${
             banner.type === 'success'
               ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
               : 'bg-rose-50 border-rose-200 text-rose-900'
           }`}
         >
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-start sm:items-center gap-2 min-w-0">
             {banner.type === 'success' ? (
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5 sm:mt-0" />
             ) : (
-              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5 sm:mt-0" />
             )}
-            <span className="truncate">{banner.text}</span>
+            <span className="leading-snug break-words">{banner.text}</span>
           </div>
           <button
             type="button"
             onClick={() => setBanner(null)}
-            className="p-1 rounded-lg hover:bg-black/5 shrink-0 cursor-pointer"
+            className="w-8 h-8 sm:w-7 sm:h-7 flex items-center justify-center rounded-lg hover:bg-black/5 shrink-0 cursor-pointer"
             aria-label="Dismiss message"
           >
             <X className="w-3.5 h-3.5" />
@@ -1401,34 +1404,39 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
                   key={card.id}
                   type="button"
                   onClick={() => setActiveTab(card.id)}
-                  className="card-interactive group text-left bg-white border border-zinc-200/80 hover:border-zinc-300 hover:shadow-[0_2px_10px_-3px_rgba(15,23,42,0.08)] rounded-2xl p-4 flex flex-col justify-between gap-3.5 cursor-pointer"
+                  className="card-interactive group text-left bg-white border border-slate-200/80 hover:border-slate-300/90 hover:shadow-[0_10px_28px_-14px_rgba(15,23,42,0.12)] rounded-[20px] p-5 flex flex-col justify-between gap-4 cursor-pointer"
                 >
-                  <div className="space-y-2.5">
+                  <div className="space-y-3">
                     <div className="flex items-center justify-between gap-2">
-                      <div className="w-8 h-8 rounded-lg bg-zinc-100 text-zinc-700 group-hover:bg-zinc-900 group-hover:text-white flex items-center justify-center transition-colors duration-150">
+                      <div className="w-9 h-9 rounded-xl bg-[#F2F5F7] text-slate-700 group-hover:bg-[#E4F5EC] group-hover:text-[#14593C] flex items-center justify-center transition-colors duration-150">
                         <Icon className="w-4 h-4" />
                       </div>
-                      <ArrowRight className="w-3.5 h-3.5 text-zinc-300 group-hover:text-zinc-700 group-hover:translate-x-0.5 transition-all duration-150" />
+                      <span
+                        aria-hidden="true"
+                        className="w-8 h-8 rounded-full bg-[#F4F7F9] border border-slate-200/60 text-slate-500 group-hover:bg-[#E4F5EC] group-hover:border-[#B0DEC5] group-hover:text-[#14593C] flex items-center justify-center transition-all duration-150"
+                      >
+                        <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform duration-150" />
+                      </span>
                     </div>
                     <div>
-                      <h2 className="text-sm font-semibold text-zinc-950 font-display">
+                      <h2 className="text-[15px] font-semibold text-slate-900 font-display tracking-tight">
                         {card.title}
                       </h2>
-                      <p className="text-xs text-zinc-500 mt-0.5 leading-relaxed">
+                      <p className="text-xs text-slate-500 mt-1 leading-relaxed">
                         {card.description}
                       </p>
                     </div>
                   </div>
 
-                  <div className="pt-2.5 border-t border-zinc-100 flex items-center justify-between gap-2 text-xs">
+                  <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2 text-xs">
                     <span
-                      className={`tabular-nums font-medium ${
-                        card.accent ? 'text-amber-700' : 'text-zinc-900'
+                      className={`font-mono tabular-nums font-medium ${
+                        card.accent ? 'text-[#14593C]' : 'text-slate-900'
                       }`}
                     >
                       {card.statPrimary}
                     </span>
-                    <span className="text-zinc-400 truncate">{card.statSecondary}</span>
+                    <span className="text-slate-500 truncate">{card.statSecondary}</span>
                   </div>
                 </button>
               );
@@ -1436,14 +1444,14 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
           </div>
 
           {/* Direct Program Registers Download Strip */}
-          <section className="bg-white border border-zinc-200/80 rounded-2xl overflow-hidden">
+          <section className="bg-white border border-slate-200/80 rounded-[20px] overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03),0_10px_24px_-18px_rgba(15,23,42,0.08)]">
             <div className="px-4 py-3 border-b border-zinc-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div className="flex items-baseline gap-2">
                 <h2 className="text-sm font-semibold text-zinc-950 font-display">
                   Program Registers
                 </h2>
                 {activeExportMonthLabel && (
-                  <span className="text-xs text-zinc-400 tabular-nums">
+                  <span className="text-xs text-zinc-500 tabular-nums">
                     · {activeExportMonthLabel}
                   </span>
                 )}
@@ -1481,8 +1489,6 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
                 const isBusyExcel = item.excelTab
                   ? exportingProgramKey === `xlsx:${item.excelTab}`
                   : false;
-                const isLockedPdf = item.sheetTab === 'Menstrual Log';
-                const isLockedExcel = item.excelTab === 'Menstrual Log';
                 return (
                   <div
                     key={item.key}
@@ -1497,17 +1503,13 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
                           type="button"
                           disabled={exportingProgramKey !== null}
                           onClick={() => void handleDownloadProgramPdf(item.sheetTab!)}
-                          title={
-                            isLockedPdf
-                              ? 'Download password-protected Menstrual Log PDF (.pdf)'
-                              : `Download ${item.label} PDF (.pdf)`
-                          }
-                          className="h-7 px-2 text-xs font-medium text-zinc-600 hover:text-zinc-950 hover:bg-zinc-100 rounded-lg inline-flex items-center gap-1 transition-colors disabled:opacity-60 cursor-pointer"
+                          title={`Download ${item.label} PDF (.pdf)`}
+                          className="h-8 sm:h-7 px-2 text-xs font-medium text-zinc-600 hover:text-zinc-950 hover:bg-zinc-100 rounded-lg inline-flex items-center gap-1 transition-colors disabled:opacity-60 cursor-pointer"
                         >
                           {isBusyPdf ? (
                             <Loader2 className="w-3 h-3 animate-spin" />
                           ) : (
-                            <FileText className="w-3 h-3 text-zinc-400" />
+                            <FileText className="w-3 h-3 text-zinc-500" />
                           )}
                           <span>PDF</span>
                         </button>
@@ -1517,17 +1519,13 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
                           type="button"
                           disabled={exportingProgramKey !== null}
                           onClick={() => void handleDownloadProgramExcel(item.excelTab!)}
-                          title={
-                            isLockedExcel
-                              ? 'Download password-protected Menstrual Log Excel (.xlsx)'
-                              : `Download ${item.label} Excel (.xlsx)`
-                          }
-                          className="h-7 px-2 text-xs font-medium text-zinc-600 hover:text-zinc-950 hover:bg-zinc-100 rounded-lg inline-flex items-center gap-1 transition-colors disabled:opacity-60 cursor-pointer"
+                          title={`Download ${item.label} Excel (.xlsx)`}
+                          className="h-8 sm:h-7 px-2 text-xs font-medium text-zinc-600 hover:text-zinc-950 hover:bg-zinc-100 rounded-lg inline-flex items-center gap-1 transition-colors disabled:opacity-60 cursor-pointer"
                         >
                           {isBusyExcel ? (
                             <Loader2 className="w-3 h-3 animate-spin text-zinc-500" />
                           ) : (
-                            <Download className="w-3 h-3 text-zinc-400" />
+                            <Download className="w-3 h-3 text-zinc-500" />
                           )}
                           <span>Excel</span>
                         </button>
@@ -1549,14 +1547,24 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
           {/* Unified Search + Inline Stats Bar */}
           <div className="bg-white rounded-2xl border border-zinc-200/80 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
             <div className="relative flex-1 max-w-md">
-              <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={docSearch}
                 onChange={(e) => setDocSearch(e.target.value)}
                 placeholder="Search doctor, student, complaint, or advice..."
-                className="w-full h-8 pl-8 pr-3 rounded-lg border border-zinc-200/90 bg-zinc-50/50 focus:bg-white text-xs text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 transition-colors"
+                className="w-full h-9 sm:h-8 pl-8 pr-8 rounded-lg border border-zinc-200/90 bg-zinc-50/50 focus:bg-white text-xs text-zinc-900 placeholder:text-zinc-500 focus:outline-none focus:border-zinc-900 transition-colors"
               />
+              {docSearch && (
+                <button
+                  type="button"
+                  onClick={() => setDocSearch('')}
+                  aria-label="Clear doctor visits search"
+                  className="absolute right-1 top-1/2 -translate-y-1/2 w-7 h-7 sm:w-6 sm:h-6 flex items-center justify-center rounded-md text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/60 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-3 text-xs tabular-nums text-zinc-500">
               <span>
@@ -1564,7 +1572,7 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
               </span>
               <span className="text-zinc-300">·</span>
               <span>
-                Seen: <strong className="font-semibold text-teal-800">{doctorVisitCases.length}</strong>
+                Seen: <strong className="font-semibold text-zinc-950">{doctorVisitCases.length}</strong>
               </span>
               {doctorFollowUpCount > 0 && (
                 <>
@@ -1651,16 +1659,16 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
                           </div>
                           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-zinc-500 mt-1">
                             <span className="inline-flex items-center gap-1 tabular-nums">
-                              <Calendar className="w-3.5 h-3.5 text-zinc-400" />
+                              <Calendar className="w-3.5 h-3.5 text-zinc-500" />
                               {formatReadableDate(sess.visit_date)}
                             </span>
                             {sess.session_time && (
                               <span className="inline-flex items-center gap-1 tabular-nums">
-                                <Clock className="w-3.5 h-3.5 text-zinc-400" />
+                                <Clock className="w-3.5 h-3.5 text-zinc-500" />
                                 {sess.session_time}
                               </span>
                             )}
-                            <span className="font-semibold text-teal-800 tabular-nums">
+                            <span className="font-semibold text-zinc-900 tabular-nums">
                               {cases.length} {cases.length === 1 ? 'student' : 'students'}
                             </span>
                             {followUps > 0 && (
@@ -1719,7 +1727,7 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
                                   : undefined,
                             })
                           }
-                          className="p-2 rounded-lg text-zinc-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                          className="w-9 h-9 sm:w-8 sm:h-8 flex items-center justify-center rounded-lg text-zinc-500 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
                           title="Delete session"
                           aria-label="Delete doctor session"
                         >
@@ -1733,7 +1741,7 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
                               [sess.doctor_visit_id]: !expanded,
                             }))
                           }
-                          className="p-2 rounded-lg text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 cursor-pointer"
+                          className="w-9 h-9 sm:w-8 sm:h-8 flex items-center justify-center rounded-lg text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 cursor-pointer"
                           aria-label={expanded ? 'Collapse session' : 'Expand session'}
                         >
                           {expanded ? (
@@ -1811,7 +1819,7 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
                                     <button
                                       type="button"
                                       onClick={() => openEditDocCase(c)}
-                                      className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 cursor-pointer"
+                                      className="w-9 h-9 sm:w-8 sm:h-8 flex items-center justify-center rounded-lg text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 cursor-pointer"
                                       aria-label="Edit consultation"
                                     >
                                       <Pencil className="w-3.5 h-3.5" />
@@ -1825,7 +1833,7 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
                                           label: `${name} — ${c.complaint}`,
                                         })
                                       }
-                                      className="p-1.5 rounded-lg text-zinc-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                      className="w-9 h-9 sm:w-8 sm:h-8 flex items-center justify-center rounded-lg text-zinc-500 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
                                       aria-label="Delete consultation"
                                     >
                                       <Trash2 className="w-3.5 h-3.5" />
@@ -1854,14 +1862,24 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
           {/* Unified Search + Status Filter Toolbar */}
           <div className="bg-white rounded-2xl border border-zinc-200/80 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
             <div className="relative flex-1 max-w-md">
-              <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={opdSearch}
                 onChange={(e) => setOpdSearch(e.target.value)}
                 placeholder="Search student, hospital, doctor, or diagnosis..."
-                className="w-full h-8 pl-8 pr-3 rounded-lg border border-zinc-200/90 bg-zinc-50/50 focus:bg-white text-xs text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 transition-colors"
+                className="w-full h-9 sm:h-8 pl-8 pr-8 rounded-lg border border-zinc-200/90 bg-zinc-50/50 focus:bg-white text-xs text-zinc-900 placeholder:text-zinc-500 focus:outline-none focus:border-zinc-900 transition-colors"
               />
+              {opdSearch && (
+                <button
+                  type="button"
+                  onClick={() => setOpdSearch('')}
+                  aria-label="Clear OPD search"
+                  className="absolute right-1 top-1/2 -translate-y-1/2 w-7 h-7 sm:w-6 sm:h-6 flex items-center justify-center rounded-md text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/60 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -1885,7 +1903,7 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
                 })}
               </div>
               {opdSlipsCount > 0 && (
-                <span className="text-xs text-teal-800 font-medium tabular-nums hidden md:inline">
+                <span className="text-xs text-zinc-700 font-medium tabular-nums hidden md:inline">
                   · {opdSlipsCount} slip{opdSlipsCount === 1 ? '' : 's'}
                 </span>
               )}
@@ -1934,7 +1952,7 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
                   o.status === 'Returned'
                     ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
                     : o.status === 'Follow-up'
-                      ? 'bg-blue-50 text-blue-800 border-blue-200'
+                      ? 'bg-zinc-100 text-zinc-800 border-zinc-200'
                       : 'bg-amber-50 text-amber-800 border-amber-200';
 
                 return (
@@ -1954,7 +1972,7 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
                               {sec} · #{roll}
                             </span>
                           </div>
-                          <div className="text-xs font-semibold text-teal-800 mt-0.5">
+                          <div className="text-xs font-semibold text-zinc-900 mt-0.5">
                             {o.hospital_or_clinic}
                             {o.doctor_name ? ` · ${o.doctor_name}` : ''}
                           </div>
@@ -1992,7 +2010,7 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
                           </div>
                         )}
                         {o.follow_up_date && (
-                          <div className="text-xs font-medium text-blue-800">
+                          <div className="text-xs font-medium text-zinc-700">
                             Follow-up Date:{' '}
                             <span className="tabular-nums">
                               {formatReadableDate(o.follow_up_date)}
@@ -2015,7 +2033,7 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
                             }}
                             className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-zinc-100 hover:bg-zinc-200/80 text-zinc-800 text-xs font-medium cursor-pointer whitespace-nowrap"
                           >
-                            <Eye className="w-3.5 h-3.5 text-teal-700" />
+                            <Eye className="w-3.5 h-3.5 text-zinc-600" />
                             <span>
                               {photoCount === 1
                                 ? 'View OPD Slip'
@@ -2023,7 +2041,7 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
                             </span>
                           </button>
                         ) : (
-                          <span className="text-xs text-zinc-400 inline-flex items-center gap-1">
+                          <span className="text-xs text-zinc-500 inline-flex items-center gap-1">
                             <FileText className="w-3.5 h-3.5" />
                             No files attached
                           </span>
@@ -2033,7 +2051,7 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
                             href={driveHref}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:text-teal-900 whitespace-nowrap"
+                            className="inline-flex items-center gap-1 text-xs font-medium text-zinc-700 hover:text-zinc-950 whitespace-nowrap"
                           >
                             <ExternalLink className="w-3 h-3" />
                             <span>Drive</span>
@@ -2060,7 +2078,7 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
                               label: `${name} — ${o.hospital_or_clinic}`,
                             })
                           }
-                          className="p-2 rounded-lg text-zinc-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                          className="w-9 h-9 sm:w-8 sm:h-8 flex items-center justify-center rounded-lg text-zinc-500 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
                           title="Delete OPD record"
                           aria-label="Delete OPD record"
                         >
@@ -2084,14 +2102,24 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
           {/* Unified Search + Inline Stats Bar */}
           <div className="bg-white rounded-2xl border border-zinc-200/80 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
             <div className="relative flex-1 max-w-md">
-              <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={campSearch}
                 onChange={(e) => setCampSearch(e.target.value)}
                 placeholder="Search camp title, type, organizer, or student..."
-                className="w-full h-8 pl-8 pr-3 rounded-lg border border-zinc-200/90 bg-zinc-50/50 focus:bg-white text-xs text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 transition-colors"
+                className="w-full h-9 sm:h-8 pl-8 pr-8 rounded-lg border border-zinc-200/90 bg-zinc-50/50 focus:bg-white text-xs text-zinc-900 placeholder:text-zinc-500 focus:outline-none focus:border-zinc-900 transition-colors"
               />
+              {campSearch && (
+                <button
+                  type="button"
+                  onClick={() => setCampSearch('')}
+                  aria-label="Clear camps search"
+                  className="absolute right-1 top-1/2 -translate-y-1/2 w-7 h-7 sm:w-6 sm:h-6 flex items-center justify-center rounded-md text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/60 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-3 text-xs tabular-nums text-zinc-500">
               <span>
@@ -2099,7 +2127,7 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
               </span>
               <span className="text-zinc-300">·</span>
               <span>
-                Screened: <strong className="font-semibold text-teal-800">{campScreenings.length}</strong>
+                Screened: <strong className="font-semibold text-zinc-950">{campScreenings.length}</strong>
               </span>
               {campReferralsCount > 0 && (
                 <>
@@ -2173,14 +2201,14 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
                           </div>
                           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-zinc-500 mt-1">
                             <span className="inline-flex items-center gap-1 tabular-nums">
-                              <Calendar className="w-3.5 h-3.5 text-zinc-400" />
+                              <Calendar className="w-3.5 h-3.5 text-zinc-500" />
                               {formatReadableDate(camp.camp_date)}
                             </span>
                             {camp.organizer && <span>{camp.organizer}</span>}
                             {camp.target_classes && (
                               <span className="text-zinc-600">Classes: {camp.target_classes}</span>
                             )}
-                            <span className="font-semibold text-teal-800 tabular-nums">
+                            <span className="font-semibold text-zinc-900 tabular-nums">
                               {allScreenings.length} screened
                             </span>
                             {referralCount > 0 && (
@@ -2233,7 +2261,7 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
                                   : undefined,
                             })
                           }
-                          className="p-2 rounded-lg text-zinc-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                          className="w-9 h-9 sm:w-8 sm:h-8 flex items-center justify-center rounded-lg text-zinc-500 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
                           title="Delete camp"
                           aria-label="Delete medical camp"
                         >
@@ -2244,7 +2272,7 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
                           onClick={() =>
                             setExpandedCampIds((prev) => ({ ...prev, [camp.camp_id]: !expanded }))
                           }
-                          className="p-2 rounded-lg text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 cursor-pointer"
+                          className="w-9 h-9 sm:w-8 sm:h-8 flex items-center justify-center rounded-lg text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 cursor-pointer"
                           aria-label={expanded ? 'Collapse camp' : 'Expand camp'}
                         >
                           {expanded ? (
@@ -2352,7 +2380,7 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
                                     <button
                                       type="button"
                                       onClick={() => openEditScreening(sc)}
-                                      className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 cursor-pointer"
+                                      className="w-9 h-9 sm:w-8 sm:h-8 flex items-center justify-center rounded-lg text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 cursor-pointer"
                                       aria-label="Edit screening"
                                     >
                                       <Pencil className="w-3.5 h-3.5" />
@@ -2366,7 +2394,7 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
                                           label: `${name} — ${sc.findings}`,
                                         })
                                       }
-                                      className="p-1.5 rounded-lg text-zinc-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                      className="w-9 h-9 sm:w-8 sm:h-8 flex items-center justify-center rounded-lg text-zinc-500 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
                                       aria-label="Delete screening"
                                     >
                                       <Trash2 className="w-3.5 h-3.5" />
@@ -2428,6 +2456,9 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
           doctorVisitCases={doctorVisitCases}
           opdRecords={opdRecords}
           onSelectStudent={onSelectStudent}
+          onOpenPrincipalReport={
+            onOpenPrincipalReport ? () => onOpenPrincipalReport(exportMonth) : undefined
+          }
         />
       )}
       </div>
@@ -2447,12 +2478,12 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
               <label className="block text-xs font-medium text-zinc-700 mb-1">
                 Visit Date *
               </label>
-              <input
-                type="date"
+              <DateTimePicker
+                mode="date"
+                ariaLabel="Visit Date"
                 value={docVisitDate}
-                onChange={(e) => setDocVisitDate(e.target.value)}
+                onChange={setDocVisitDate}
                 required
-                className="w-full h-10 px-3 rounded-xl border border-zinc-200/90 bg-zinc-50/70 focus:bg-white text-sm tabular-nums text-zinc-900 focus:outline-none focus:border-zinc-900 transition-colors"
               />
             </div>
             <div>
@@ -2668,12 +2699,12 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
               <label className="block text-xs font-medium text-zinc-700 mb-1">
                 Referral Date & Time *
               </label>
-              <input
-                type="datetime-local"
+              <DateTimePicker
+                mode="datetime"
+                ariaLabel="Referral Date & Time"
                 value={opdDateTime}
-                onChange={(e) => setOpdDateTime(e.target.value)}
+                onChange={setOpdDateTime}
                 required
-                className="w-full h-10 px-3 rounded-xl border border-zinc-200/90 bg-zinc-50/70 focus:bg-white text-sm tabular-nums text-zinc-900 focus:outline-none focus:border-zinc-900 transition-colors"
               />
             </div>
           </div>
@@ -2733,11 +2764,13 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
               <label className="block text-xs font-medium text-zinc-700 mb-1">
                 Follow-up Date
               </label>
-              <input
-                type="date"
+              <DateTimePicker
+                mode="date"
+                ariaLabel="Follow-up Date"
                 value={opdFollowUpDate}
-                onChange={(e) => setOpdFollowUpDate(e.target.value)}
-                className="w-full h-10 px-3 rounded-xl border border-zinc-200/90 bg-zinc-50/70 focus:bg-white text-sm tabular-nums text-zinc-900 focus:outline-none focus:border-zinc-900 transition-colors"
+                onChange={setOpdFollowUpDate}
+                clearable
+                placeholder="Optional"
               />
             </div>
           </div>
@@ -2838,7 +2871,7 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
                     disabled={opdImageCompressing}
                     className="py-2.5 px-3 rounded-xl border border-dashed border-zinc-300 bg-zinc-50/70 hover:bg-zinc-100/80 hover:border-zinc-400 transition-colors flex items-center justify-center gap-1.5 text-xs font-semibold text-zinc-700 cursor-pointer disabled:opacity-50"
                   >
-                    <Camera className="w-4 h-4 text-teal-700 shrink-0" />
+                    <Camera className="w-4 h-4 text-zinc-700 shrink-0" />
                     <span>{opdImageCompressing ? 'Processing...' : 'Take Photo'}</span>
                   </button>
                   <button
@@ -2847,7 +2880,7 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
                     disabled={opdImageCompressing}
                     className="py-2.5 px-3 rounded-xl border border-dashed border-zinc-300 bg-zinc-50/70 hover:bg-zinc-100/80 hover:border-zinc-400 transition-colors flex items-center justify-center gap-1.5 text-xs font-semibold text-zinc-700 cursor-pointer disabled:opacity-50"
                   >
-                    <FileText className="w-4 h-4 text-teal-700 shrink-0" />
+                    <FileText className="w-4 h-4 text-zinc-700 shrink-0" />
                     <span>
                       {opdImageCompressing
                         ? 'Processing...'
@@ -2857,7 +2890,7 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
                     </span>
                   </button>
                 </div>
-                <p className="text-[11px] text-zinc-500">
+                <p className="text-xs text-zinc-500">
                   Accepts JPG, PNG, WebP, PDF, and Word (.doc, .docx) files up to 5.5 MB each — saved to Google Drive.
                 </p>
               </div>
@@ -3078,12 +3111,12 @@ export const ProgramsWorkspaceView: React.FC<ProgramsWorkspaceViewProps> = ({
               <label className="block text-xs font-medium text-zinc-700 mb-1">
                 Camp Date *
               </label>
-              <input
-                type="date"
+              <DateTimePicker
+                mode="date"
+                ariaLabel="Camp Date"
                 value={campDate}
-                onChange={(e) => setCampDate(e.target.value)}
+                onChange={setCampDate}
                 required
-                className="w-full h-10 px-3 rounded-xl border border-zinc-200/90 bg-zinc-50/70 focus:bg-white text-sm tabular-nums text-zinc-900 focus:outline-none focus:border-zinc-900 transition-colors"
               />
             </div>
           </div>

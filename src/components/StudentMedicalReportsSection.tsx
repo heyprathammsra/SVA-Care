@@ -26,6 +26,7 @@ import {
 } from '../utils/nurseLogic';
 import { getTodayLocalDateString } from '../utils/seedData';
 import { CustomSelect } from './CustomSelect';
+import { DateTimePicker } from './DateTimePicker';
 import { ModalDialog } from './ModalDialog';
 import {
   DriveAttachmentImage as ReportImageDisplay,
@@ -118,6 +119,7 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
   const [viewerMode, setViewerMode] = useState<'single' | 'all'>('single');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
 
   const studentReports = useMemo(() => {
     return reports
@@ -142,8 +144,31 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
     setCategoryFilter('All');
     setViewerReportId(null);
     setConfirmDeleteId(null);
+    setDeleteError('');
     setModalOpen(false);
   }, [student.student_id]);
+
+  // Keyboard arrow stepping inside multi-page report viewer
+  useEffect(() => {
+    if (!viewerReport || viewerMode !== 'single') return;
+    const allImgs = getMedicalReportImages(viewerReport);
+    if (allImgs.length <= 1) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
+        return;
+      }
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        setViewerPageIndex((prev) => (prev <= 0 ? allImgs.length - 1 : prev - 1));
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        setViewerPageIndex((prev) => (prev >= allImgs.length - 1 ? 0 : prev + 1));
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [viewerReport, viewerMode]);
 
   const openCreateModal = () => {
     setEditingReport(null);
@@ -236,6 +261,10 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
       setFormError('Please enter a report title (e.g., CBC Blood Test, Dental Checkup).');
       return;
     }
+    if (!reportDate.trim()) {
+      setFormError('Please select a report date.');
+      return;
+    }
     if (draftImages.length === 0) {
       setFormError('Please attach at least one report photo, PDF, or Word document.');
       return;
@@ -286,14 +315,22 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
 
   const handleConfirmDelete = async (reportId: string) => {
     setDeleting(true);
+    setDeleteError('');
     try {
       const res = await onDeleteMedicalReport(reportId);
       if (res.ok) {
         setConfirmDeleteId(null);
+        setDeleteError('');
         if (viewerReportId === reportId) {
           setViewerReportId(null);
         }
+      } else {
+        setDeleteError(res.message || 'Unable to delete medical report. Please try again.');
       }
+    } catch (err) {
+      setDeleteError(
+        err instanceof Error ? err.message : 'Unable to delete medical report. Please try again.'
+      );
     } finally {
       setDeleting(false);
     }
@@ -304,6 +341,7 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
     setViewerPageIndex(startIdx);
     setViewerMode('single');
     setConfirmDeleteId(null);
+    setDeleteError('');
   };
 
   const displayStudentName = formatStudentName(student.full_name) || student.full_name;
@@ -313,7 +351,7 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
       <div className="bg-white border border-zinc-200/80 rounded-2xl p-5 sm:p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-zinc-100">
           <div className="flex items-center gap-2">
-            <FileText className="w-4 h-4 text-teal-700" />
+            <FileText className="w-4 h-4 text-zinc-700" />
             <h2 className="text-base font-semibold text-zinc-950 font-display">
               Medical Reports ({studentReports.length})
             </h2>
@@ -321,7 +359,7 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
           <button
             type="button"
             onClick={openCreateModal}
-            className="text-xs font-medium text-teal-700 hover:text-teal-800 flex items-center gap-1 cursor-pointer"
+            className="h-9 sm:h-8 px-2.5 sm:px-2 -mr-1.5 text-xs font-medium text-zinc-700 hover:text-zinc-950 hover:bg-zinc-100 rounded-lg flex items-center gap-1 transition-colors cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             Upload Report
@@ -405,7 +443,7 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
                         className="w-full h-full object-cover"
                       />
                       {pageCount > 1 && (
-                        <span className="absolute bottom-0.5 right-0.5 px-1 text-[10px] font-semibold tabular-nums bg-zinc-900/80 text-white rounded">
+                        <span className="absolute bottom-0.5 right-0.5 px-1 text-[11px] font-semibold tabular-nums bg-zinc-900/80 text-white rounded leading-tight">
                           +{pageCount - 1}
                         </span>
                       )}
@@ -413,7 +451,7 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
 
                     {/* Report Summary */}
                     <div className="min-w-0 flex-1 space-y-0.5">
-                      <p className="text-xs sm:text-sm font-semibold text-zinc-900 group-hover:text-teal-700 transition-colors truncate">
+                      <p className="text-xs sm:text-sm font-semibold text-zinc-900 group-hover:text-zinc-700 transition-colors truncate">
                         {report.report_title}
                       </p>
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-zinc-500">
@@ -454,7 +492,7 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
                       }}
                       title="Edit report details or photos"
                       aria-label={`Edit ${report.report_title}`}
-                      className="p-1.5 text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 rounded-lg transition-colors cursor-pointer"
+                      className="w-9 h-9 sm:w-8 sm:h-8 flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 rounded-lg transition-colors cursor-pointer"
                     >
                       <Pencil className="w-3.5 h-3.5" />
                     </button>
@@ -475,7 +513,7 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
         title={editingReport ? 'Edit Medical Report' : 'Upload Medical Report'}
         titleId="medical-report-form-title"
         subtitle={`${displayStudentName} · ${student.section} · Roll #${student.roll_number}`}
-        icon={<FileText className="w-4 h-4 text-teal-700" />}
+        icon={<FileText className="w-4 h-4 text-zinc-700" />}
         maxWidthClass="max-w-lg"
         footer={
           <>
@@ -507,9 +545,9 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
           </>
         }
       >
-        <form id="student-medical-report-form" onSubmit={handleSubmitReport} className="space-y-4">
+        <form id="student-medical-report-form" noValidate onSubmit={handleSubmitReport} className="space-y-4">
           {formError && (
-            <div className="px-3 py-2 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">
+            <div className="px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
               {formError}
             </div>
           )}
@@ -539,12 +577,13 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
               >
                 Report Date *
               </label>
-              <input
+              <DateTimePicker
                 id="medical-report-date"
-                type="date"
+                mode="date"
+                ariaLabel="Report Date"
                 value={reportDate}
-                onChange={(e) => setReportDate(e.target.value)}
-                className="w-full h-10 px-3 text-sm tabular-nums bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900"
+                onChange={setReportDate}
+                required
               />
             </div>
 
@@ -631,7 +670,7 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="text-xs font-medium text-teal-700 hover:text-teal-800 inline-flex items-center gap-1 cursor-pointer"
+                  className="text-xs font-medium text-zinc-700 hover:text-zinc-950 inline-flex items-center gap-1 cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   Add More Files
@@ -659,7 +698,7 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
                 <span className="text-xs font-semibold text-zinc-800">
                   Tap to select photos, PDF, or Word documents
                 </span>
-                <span className="text-[11px] text-zinc-500">
+                <span className="text-xs text-zinc-500">
                   Supports JPG, PNG, WebP, PDF, and Word (.doc, .docx) up to {MAX_REPORT_PHOTOS} files per report (saved to Google Drive)
                 </span>
               </button>
@@ -680,7 +719,7 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
                           className="w-full h-full object-cover"
                         />
                       </div>
-                      <div className="px-2 py-1.5 flex items-center justify-between gap-1 text-[11px] text-zinc-600 bg-white border-t border-zinc-100">
+                      <div className="px-2 py-1.5 flex items-center justify-between gap-1 text-xs text-zinc-600 bg-white border-t border-zinc-100">
                         <span className="truncate font-medium tabular-nums" title={displayName}>
                           {displayName}
                           {img.sizeKb ? ` · ${img.sizeKb} KB` : ''}
@@ -691,7 +730,7 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
                             setDraftImages((prev) => prev.filter((_, pIdx) => pIdx !== idx))
                           }
                           aria-label={`Remove attachment ${idx + 1}`}
-                          className="p-0.5 text-zinc-400 hover:text-red-600 rounded cursor-pointer"
+                          className="w-7 h-7 sm:w-6 sm:h-6 shrink-0 flex items-center justify-center text-zinc-500 hover:text-rose-600 hover:bg-rose-50 rounded-md cursor-pointer transition-colors"
                         >
                           <X className="w-3.5 h-3.5" />
                         </button>
@@ -711,6 +750,7 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
         onClose={() => {
           setViewerReportId(null);
           setConfirmDeleteId(null);
+          setDeleteError('');
         }}
         title={viewerReport?.report_title || 'Medical Report'}
         titleId="medical-report-viewer-title"
@@ -719,33 +759,43 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
             ? `${displayStudentName} · ${viewerReport.category} · ${formatReadableDate(viewerReport.report_date)}`
             : undefined
         }
-        icon={<FileText className="w-4 h-4 text-teal-700" />}
+        icon={<FileText className="w-4 h-4 text-zinc-700" />}
         maxWidthClass="max-w-2xl"
         footer={
           viewerReport ? (
             confirmDeleteId === viewerReport.report_id ? (
-              <div className="w-full flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-medium text-red-700">
-                  Delete this medical report permanently?
-                </span>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={deleting}
-                    onClick={() => setConfirmDeleteId(null)}
-                    className="h-9 px-3 text-xs font-medium text-zinc-600 bg-white border border-zinc-200 rounded-xl hover:bg-zinc-50 cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    disabled={deleting}
-                    onClick={() => void handleConfirmDelete(viewerReport.report_id)}
-                    className="h-9 px-3.5 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-xl inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-                  >
-                    {deleting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                    Confirm Delete
-                  </button>
+              <div className="w-full space-y-2">
+                {deleteError && (
+                  <p role="alert" className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-1.5">
+                    {deleteError}
+                  </p>
+                )}
+                <div className="w-full flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-rose-700">
+                    Delete this medical report permanently?
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={deleting}
+                      onClick={() => {
+                        setConfirmDeleteId(null);
+                        setDeleteError('');
+                      }}
+                      className="h-9 px-3 text-xs font-medium text-zinc-600 bg-white border border-zinc-200 rounded-xl hover:bg-zinc-50 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deleting}
+                      onClick={() => void handleConfirmDelete(viewerReport.report_id)}
+                      className="h-9 px-3.5 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-xl inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                    >
+                      {deleting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                      Confirm Delete
+                    </button>
+                  </div>
                 </div>
               </div>
             ) : (
@@ -766,7 +816,7 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
                   <button
                     type="button"
                     onClick={() => setConfirmDeleteId(viewerReport.report_id)}
-                    className="h-9 px-3 text-xs font-medium text-red-600 bg-white border border-zinc-200/90 hover:bg-red-50 rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+                    className="h-9 px-3 text-xs font-medium text-rose-600 bg-white border border-zinc-200/90 hover:bg-rose-50 rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                     Delete
@@ -800,19 +850,19 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
                 {/* Metadata Strip */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 p-3 rounded-xl bg-zinc-50 border border-zinc-200/70 text-xs">
                   <div className="flex items-center gap-2 text-zinc-700">
-                    <Calendar className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                    <Calendar className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
                     <span className="tabular-nums font-medium">
                       {formatReadableDate(viewerReport.report_date)}
                     </span>
                   </div>
                   <div className="flex items-center gap-2 text-zinc-700 truncate">
-                    <Building2 className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                    <Building2 className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
                     <span className="truncate">
                       {viewerReport.hospital_or_lab || 'Lab / clinic not specified'}
                     </span>
                   </div>
                   <div className="flex items-center gap-2 text-zinc-700 truncate">
-                    <Stethoscope className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                    <Stethoscope className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
                     <span className="truncate">
                       {viewerReport.doctor_name ? `Dr. ${viewerReport.doctor_name}` : 'Doctor not listed'}
                     </span>
@@ -838,7 +888,7 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
                         <button
                           type="button"
                           onClick={() => setViewerMode('single')}
-                          className={`px-2 py-0.5 text-[11px] rounded-md transition-colors cursor-pointer ${
+                          className={`h-8 sm:h-7 px-2.5 text-xs rounded-md transition-colors cursor-pointer ${
                             viewerMode === 'single'
                               ? 'bg-white text-zinc-900 shadow-2xs'
                               : 'text-zinc-500 hover:text-zinc-900'
@@ -849,7 +899,7 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
                         <button
                           type="button"
                           onClick={() => setViewerMode('all')}
-                          className={`px-2 py-0.5 text-[11px] rounded-md transition-colors cursor-pointer ${
+                          className={`h-8 sm:h-7 px-2.5 text-xs rounded-md transition-colors cursor-pointer ${
                             viewerMode === 'all'
                               ? 'bg-white text-zinc-900 shadow-2xs'
                               : 'text-zinc-500 hover:text-zinc-900'
@@ -905,7 +955,7 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
                           key={`${img.drive_file_id || img.image_url || 'all-page'}-${idx}`}
                           className="rounded-xl overflow-hidden border border-zinc-200/90 bg-zinc-900/5"
                         >
-                          <div className="px-3 py-1.5 bg-white border-b border-zinc-100 flex items-center justify-between text-[11px] font-medium text-zinc-600 tabular-nums">
+                          <div className="px-3 py-1.5 bg-white border-b border-zinc-100 flex items-center justify-between text-xs font-medium text-zinc-600 tabular-nums">
                             <span>
                               Page {idx + 1} of {allImgs.length}
                               {img.label ? ` · ${img.label}` : ''}
@@ -915,7 +965,7 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
                                 href={pageDriveLink}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 text-teal-700 hover:text-teal-800"
+                                className="inline-flex items-center gap-1 text-zinc-700 hover:text-zinc-950"
                               >
                                 <ExternalLink className="w-3 h-3" />
                                 Drive
@@ -945,7 +995,7 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
                           imageClassName="max-h-[56vh] w-auto object-contain"
                         />
                       ) : (
-                        <div className="py-12 text-center text-zinc-400 text-xs flex flex-col items-center gap-2">
+                        <div className="py-12 text-center text-zinc-500 text-xs flex flex-col items-center gap-2">
                           <ImageIcon className="w-8 h-8" />
                           <span>Preview unavailable</span>
                         </div>
@@ -961,6 +1011,8 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
                             <button
                               key={`${img.drive_file_id || img.image_url || 'thumb'}-${idx}`}
                               type="button"
+                              aria-label={`View page ${idx + 1} of ${allImgs.length}`}
+                              aria-pressed={isCurrent}
                               onClick={() => setViewerPageIndex(idx)}
                               className={`relative w-14 h-14 rounded-lg overflow-hidden border-2 shrink-0 cursor-pointer transition-all ${
                                 isCurrent
@@ -974,7 +1026,7 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
                                 alt={`Thumbnail ${idx + 1}`}
                                 className="w-full h-full object-cover bg-white"
                               />
-                              <span className="absolute bottom-0.5 right-0.5 px-1 text-[10px] font-semibold tabular-nums bg-zinc-900/75 text-white rounded">
+                              <span className="absolute bottom-0.5 right-0.5 px-1 text-[11px] font-semibold tabular-nums bg-zinc-900/75 text-white rounded leading-tight">
                                 {idx + 1}
                               </span>
                             </button>
@@ -1002,7 +1054,7 @@ export const StudentMedicalReportsSection: React.FC<StudentMedicalReportsSection
                       Saved locally (pending Google Drive sync)
                     </span>
                   )}
-                  <span className="text-zinc-400">
+                  <span className="text-zinc-500">
                     Uploaded by {viewerReport.recorded_by || 'School Nurse'}
                   </span>
                 </div>

@@ -30,6 +30,9 @@ import {
   downloadPrintReportPdf,
   type PrintReportConfig,
 } from '../utils/pdfExport';
+import { downloadPrincipalReportDocx } from '../utils/principalReportDocx';
+import { downloadBursarStockReportExcel } from '../utils/bursarStockReportExcel';
+import { formatBursarQty, paginateBursarReportSheets } from '../utils/bursarStockReport';
 import { FormattedClinicalText } from './FormattedClinicalText';
 import { stripRichFormatting } from '../utils/richText';
 
@@ -399,6 +402,12 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
     if (config.type === 'student-history') {
       return `Health Record — ${formatStudentName(config.student.full_name) || config.student.full_name}`;
     }
+    if (config.type === 'monthly-principal-report') {
+      return `Health and Infirmary Log — ${config.report.monthLabel}`;
+    }
+    if (config.type === 'monthly-bursar-stock-report') {
+      return `Monthly Stock Report — ${config.report.monthLabel}`;
+    }
     return `Visit Slip — ${formatStudentName(config.student.full_name) || config.student.full_name}`;
   }, [config]);
 
@@ -477,6 +486,9 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
     }
   };
 
+  const [isDownloadingWord, setIsDownloadingWord] = useState(false);
+  const [isDownloadingExcel, setIsDownloadingExcel] = useState(false);
+
   const handleDownloadPdf = async () => {
     try {
       await downloadPrintReportPdf(config, staffName);
@@ -486,6 +498,38 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
         message: 'Could not generate PDF. Please try Print or Copy.',
         type: 'warn',
       });
+    }
+  };
+
+  const handleDownloadWord = async () => {
+    if (config.type !== 'monthly-principal-report' || isDownloadingWord) return;
+    setIsDownloadingWord(true);
+    try {
+      await downloadPrincipalReportDocx(config.report, todayIso);
+    } catch (err) {
+      console.error('Word Download error:', err);
+      setNotification({
+        message: 'Could not generate Word file. Please try Download PDF.',
+        type: 'warn',
+      });
+    } finally {
+      setIsDownloadingWord(false);
+    }
+  };
+
+  const handleDownloadExcel = async () => {
+    if (config.type !== 'monthly-bursar-stock-report' || isDownloadingExcel) return;
+    setIsDownloadingExcel(true);
+    try {
+      await downloadBursarStockReportExcel(config.report);
+    } catch (err) {
+      console.error('Excel Download error:', err);
+      setNotification({
+        message: 'Could not generate Excel file. Please try Download PDF.',
+        type: 'warn',
+      });
+    } finally {
+      setIsDownloadingExcel(false);
     }
   };
 
@@ -531,12 +575,12 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
           <h1 className="text-[17px] font-bold tracking-tight text-zinc-950 font-display leading-tight">
             {SCHOOL_NAME}
           </h1>
-          <p className="text-[11px] text-zinc-600 mt-0.5 font-medium">
+          <p className="text-[12px] text-zinc-600 mt-0.5 font-medium">
             School Infirmary &amp; Student Health
           </p>
         </div>
       </div>
-      <div className="text-right text-[11px] font-mono tabular-nums text-zinc-600 shrink-0">
+      <div className="text-right text-[12px] font-mono tabular-nums text-zinc-600 shrink-0">
         <div className="font-semibold text-zinc-950">Official Health Record</div>
         <div>Generated: {todayIso}</div>
       </div>
@@ -545,7 +589,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
 
   // Compact Running Header (Page 2+)
   const renderRunningHeader = (subtitle: string) => (
-    <div className="border-b border-zinc-300 pb-2 mb-3 flex items-center justify-between gap-4 text-[11px] shrink-0">
+    <div className="border-b border-zinc-300 pb-2 mb-3 flex items-center justify-between gap-4 text-[12px] shrink-0">
       <div className="font-bold text-zinc-950 font-display truncate">
         {SCHOOL_NAME} <span className="font-normal text-zinc-500">· {subtitle}</span>
       </div>
@@ -560,11 +604,11 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
         <h2 className="text-[13px] font-semibold text-zinc-950 font-display tracking-tight">
           Daily Student Infirmary Log
         </h2>
-        <p className="text-[10.5px] text-zinc-500">
+        <p className="text-[12px] text-zinc-500">
           Chronological infirmary attendance register
         </p>
       </div>
-      <div className="flex items-center gap-4 text-[11px] font-mono tabular-nums shrink-0">
+      <div className="flex items-center gap-4 text-[12px] font-mono tabular-nums shrink-0">
         <div>
           <span className="text-zinc-500">Date: </span>
           <strong className="text-zinc-950">{date}</strong>
@@ -591,7 +635,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
   );
 
   const renderDailyLogTableHead = () => (
-    <tr className="bg-[#F5F5F6] border-t border-zinc-300 border-b-[1.5px] border-b-zinc-900 text-zinc-950 text-[10px] tracking-[0.01em]">
+    <tr className="bg-[#F5F5F6] border-t border-zinc-300 border-b-[1.5px] border-b-zinc-900 text-zinc-950 text-[12px] tracking-[0.01em]">
       <th className="py-2 px-1.5 font-semibold text-center whitespace-nowrap">#</th>
       <th className="py-2 px-1.5 font-semibold text-left whitespace-nowrap">Time</th>
       <th className="py-2 px-2 font-semibold text-left">Student Name</th>
@@ -631,7 +675,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
             <FormattedClinicalText text={entry.visit.reason || '—'} />
           </div>
           {obsText && (
-            <div className="text-[9.5px] text-zinc-500 mt-0.5 leading-[1.35]">
+            <div className="text-[12px] text-zinc-500 mt-0.5 leading-[1.35]">
               Obs: <FormattedClinicalText text={obsText} />
             </div>
           )}
@@ -643,13 +687,13 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
                 <FormattedClinicalText text={actionText} />
               </div>
               {noteText && (
-                <div className="text-[9.5px] text-zinc-500 mt-0.5 leading-[1.35]">
+                <div className="text-[12px] text-zinc-500 mt-0.5 leading-[1.35]">
                   Note: <FormattedClinicalText text={noteText} />
                 </div>
               )}
             </>
           ) : noteText ? (
-            <div className="text-[10px] text-zinc-600">
+            <div className="text-[12px] text-zinc-600">
               <FormattedClinicalText text={noteText} />
             </div>
           ) : (
@@ -674,7 +718,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
   );
 
   const renderStudentHistoryTableHead = () => (
-    <tr className="bg-[#F5F5F6] border-t border-zinc-300 border-b-[1.5px] border-b-zinc-900 text-zinc-950 text-[10px] tracking-[0.01em]">
+    <tr className="bg-[#F5F5F6] border-t border-zinc-300 border-b-[1.5px] border-b-zinc-900 text-zinc-950 text-[12px] tracking-[0.01em]">
       <th className="py-2 px-2 font-semibold text-left whitespace-nowrap">Date &amp; Time</th>
       <th className="py-2 px-2 font-semibold text-left">Reason &amp; Observations</th>
       <th className="py-2 px-2 font-semibold text-left">Action Taken / Resolution</th>
@@ -702,7 +746,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
             <FormattedClinicalText text={v.reason || '—'} />
           </div>
           {obsText && (
-            <div className="text-[9.5px] text-zinc-500 mt-0.5 leading-[1.35]">
+            <div className="text-[12px] text-zinc-500 mt-0.5 leading-[1.35]">
               Obs: <FormattedClinicalText text={obsText} />
             </div>
           )}
@@ -714,13 +758,13 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
                 <FormattedClinicalText text={actionText} />
               </div>
               {noteText && (
-                <div className="text-[9.5px] text-zinc-500 mt-0.5 leading-[1.35]">
+                <div className="text-[12px] text-zinc-500 mt-0.5 leading-[1.35]">
                   Note: <FormattedClinicalText text={noteText} />
                 </div>
               )}
             </>
           ) : noteText ? (
-            <div className="text-[10px] text-zinc-600">
+            <div className="text-[12px] text-zinc-600">
               <FormattedClinicalText text={noteText} />
             </div>
           ) : (
@@ -735,17 +779,23 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
   };
 
   // Official Sign-off Block (Last Page Only)
-  const renderSignatures = () => (
-    <div className="mt-6 pt-10 grid grid-cols-3 gap-8 text-xs shrink-0">
+  const renderSignatures = (includeBursar = true) => (
+    <div
+      className={`mt-6 pt-10 grid ${
+        includeBursar ? 'grid-cols-3 gap-8' : 'grid-cols-2 gap-24'
+      } text-xs shrink-0`}
+    >
       <div>
         <div className="border-b border-zinc-400 w-full mb-1.5"></div>
         <p className="font-semibold text-zinc-900">Nurse</p>
-        {staffName && <p className="text-zinc-500 text-[10.5px] mt-0.5">{staffName}</p>}
+        {staffName && <p className="text-zinc-500 text-[12px] mt-0.5">{staffName}</p>}
       </div>
-      <div>
-        <div className="border-b border-zinc-400 w-full mb-1.5"></div>
-        <p className="font-semibold text-zinc-900">Bursar</p>
-      </div>
+      {includeBursar && (
+        <div>
+          <div className="border-b border-zinc-400 w-full mb-1.5"></div>
+          <p className="font-semibold text-zinc-900">Bursar</p>
+        </div>
+      )}
       <div>
         <div className="border-b border-zinc-400 w-full mb-1.5"></div>
         <p className="font-semibold text-zinc-900">Principal</p>
@@ -755,7 +805,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
 
   // Page Footer
   const renderPageFooter = (pageNum: number, pageCount: number) => (
-    <div className="mt-auto pt-2.5 border-t border-zinc-200 flex items-center justify-between text-[10px] font-mono tabular-nums text-zinc-500 shrink-0">
+    <div className="mt-auto pt-2.5 border-t border-zinc-200 flex items-center justify-between text-[12px] font-mono tabular-nums text-zinc-500 shrink-0">
       <span>{SCHOOL_NAME} · Confidential Student Health Record</span>
       <span>
         Page {pageNum} of {pageCount} · Official Infirmary Record
@@ -841,26 +891,26 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
                       ? `Student Health History (${config.startDate || 'Start'} to ${config.endDate || 'Present'})`
                       : 'Student Health & Infirmary History'}
                   </h2>
-                  <span className="text-[11px] font-mono tabular-nums text-zinc-600">
+                  <span className="text-[12px] font-mono tabular-nums text-zinc-600">
                     Total Visits: <strong className="text-zinc-950">{config.visits.length}</strong>
                   </span>
                 </div>
                 <div className="grid grid-cols-3 gap-3 text-xs">
                   <div>
-                    <span className="text-zinc-500 block text-[11px]">Student Name</span>
+                    <span className="text-zinc-500 block text-[12px]">Student Name</span>
                     <span className="font-bold text-zinc-900">
                       {formatStudentName(config.student.full_name) || config.student.full_name}
                     </span>
                   </div>
                   <div>
-                    <span className="text-zinc-500 block text-[11px]">Class &amp; Roll Number</span>
+                    <span className="text-zinc-500 block text-[12px]">Class &amp; Roll Number</span>
                     <span className="font-mono tabular-nums font-medium text-zinc-800">
                       {config.student.section} · Roll #{config.student.roll_number}
                       {config.student.gr_number ? ` · GR ${config.student.gr_number}` : ''}
                     </span>
                   </div>
                   <div>
-                    <span className="text-zinc-500 block text-[11px]">Latest Height / Weight</span>
+                    <span className="text-zinc-500 block text-[12px]">Latest Height / Weight</span>
                     <span className="font-mono tabular-nums font-medium text-zinc-800">
                       {formatMeasurementWithBmi(config.latestMeasurement)}
                     </span>
@@ -888,7 +938,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
                 )}
           </div>
 
-          <table className="w-full table-fixed text-left border-collapse text-[10.5px] leading-[1.4]">
+          <table className="w-full table-fixed text-left border-collapse text-[12px] leading-[1.4]">
             {config.type === 'daily-log'
               ? renderDailyLogColGroup()
               : renderStudentHistoryColGroup()}
@@ -983,6 +1033,30 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
                 <span>{copied ? 'Copied' : 'Copy'}</span>
               </button>
 
+              {config.type === 'monthly-principal-report' && (
+                <button
+                  type="button"
+                  disabled={isDownloadingWord}
+                  onClick={() => void handleDownloadWord()}
+                  className="h-8 px-3 text-xs font-medium text-zinc-700 bg-white border border-zinc-200/90 hover:bg-zinc-50 rounded-xl transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+                >
+                  <Download className="w-3.5 h-3.5 text-zinc-500" />
+                  <span>{isDownloadingWord ? 'Building Word...' : 'Download Word'}</span>
+                </button>
+              )}
+
+              {config.type === 'monthly-bursar-stock-report' && (
+                <button
+                  type="button"
+                  disabled={isDownloadingExcel}
+                  onClick={() => void handleDownloadExcel()}
+                  className="h-8 px-3 text-xs font-medium text-zinc-700 bg-white border border-zinc-200/90 hover:bg-zinc-50 rounded-xl transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+                >
+                  <Download className="w-3.5 h-3.5 text-zinc-500" />
+                  <span>{isDownloadingExcel ? 'Building Excel...' : 'Download Excel'}</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={handleDownloadPdf}
@@ -1063,7 +1137,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
                     No student visits recorded for {config.date}.
                   </div>
                 ) : page.items.length > 0 ? (
-                  <table className="w-full table-fixed text-left border-collapse text-[10.5px] leading-[1.4]">
+                  <table className="w-full table-fixed text-left border-collapse text-[12px] leading-[1.4]">
                     {renderDailyLogColGroup()}
                     <thead>{renderDailyLogTableHead()}</thead>
                     <tbody>
@@ -1095,20 +1169,20 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
                             ? `Student Health History (${config.startDate || 'Start'} to ${config.endDate || 'Present'})`
                             : 'Student Health & Infirmary History'}
                         </h2>
-                        <span className="text-[11px] font-mono tabular-nums text-zinc-600">
+                        <span className="text-[12px] font-mono tabular-nums text-zinc-600">
                           Total Visits: <strong className="text-zinc-950">{config.visits.length}</strong>
                         </span>
                       </div>
 
                       <div className="grid grid-cols-3 gap-3 text-xs">
                         <div>
-                          <span className="text-zinc-500 block text-[11px]">Student Name</span>
+                          <span className="text-zinc-500 block text-[12px]">Student Name</span>
                           <span className="font-bold text-zinc-900">
                             {formatStudentName(config.student.full_name) || config.student.full_name}
                           </span>
                         </div>
                         <div>
-                          <span className="text-zinc-500 block text-[11px]">
+                          <span className="text-zinc-500 block text-[12px]">
                             Class &amp; Roll Number
                           </span>
                           <span className="font-mono tabular-nums font-medium text-zinc-800">
@@ -1117,7 +1191,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
                           </span>
                         </div>
                         <div>
-                          <span className="text-zinc-500 block text-[11px]">
+                          <span className="text-zinc-500 block text-[12px]">
                             Latest Height / Weight
                           </span>
                           <span className="font-mono tabular-nums font-medium text-zinc-800">
@@ -1151,7 +1225,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
                     No visits recorded for this student in the selected period.
                   </div>
                 ) : page.items.length > 0 ? (
-                  <table className="w-full table-fixed text-left border-collapse text-[10.5px] leading-[1.4]">
+                  <table className="w-full table-fixed text-left border-collapse text-[12px] leading-[1.4]">
                     {renderStudentHistoryColGroup()}
                     <thead>{renderStudentHistoryTableHead()}</thead>
                     <tbody>
@@ -1166,7 +1240,358 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
             )
           )}
 
-        {/* REPORT TYPE 3: SINGLE VISIT SLIP */}
+        {/* REPORT TYPE 3: MONTHLY PRINCIPAL REPORT — HEALTH AND INFIRMARY LOG */}
+        {config.type === 'monthly-principal-report' &&
+          (() => {
+            const r = config.report;
+            return renderA4Sheet(
+              0,
+              1,
+              <>
+                {renderFullLetterhead()}
+
+                {/* Minimal Title */}
+                <div className="mt-7 mb-8 pb-3 border-b border-zinc-300 flex items-baseline justify-between gap-4 shrink-0">
+                  <h2 className="text-[19px] font-semibold text-zinc-900 font-display tracking-[-0.015em] leading-none">
+                    Health and Infirmary Log
+                  </h2>
+                  <span className="text-[12px] font-normal text-zinc-500 tabular-nums leading-none shrink-0">
+                    {r.monthLabel}
+                  </span>
+                </div>
+
+                {/* Part 1: Minimal Summary Table (Hairline Horizontal Rules Only) */}
+                <div className="mb-10 shrink-0">
+                  <table className="w-full table-fixed border-collapse bg-white">
+                    <colgroup>
+                      <col style={{ width: '46%' }} />
+                      <col style={{ width: '18%' }} />
+                      <col style={{ width: '18%' }} />
+                      <col style={{ width: '18%' }} />
+                    </colgroup>
+                    <thead>
+                      <tr className="border-b border-zinc-300 text-zinc-600 text-[12px]">
+                        <th className="py-2.5 pr-4 font-medium text-left align-bottom">
+                          Medical Parameter
+                        </th>
+                        <th className="py-2.5 px-2 font-medium text-right align-bottom">
+                          <span className="block leading-snug text-zinc-500 font-normal">
+                            Current Month Count
+                          </span>
+                          <span className="block text-zinc-900 font-medium mt-0.5">
+                            {r.monthName}
+                          </span>
+                        </th>
+                        <th className="py-2.5 px-2 font-medium text-right align-bottom">
+                          <span className="block leading-snug text-zinc-500 font-normal">
+                            Previous Month Count
+                          </span>
+                          <span className="block text-zinc-900 font-medium mt-0.5">
+                            {r.previousMonthName}
+                          </span>
+                        </th>
+                        <th className="py-2.5 pl-2 font-medium text-right align-bottom">
+                          <span className="block leading-snug text-zinc-500 font-normal">
+                            Action Taken /
+                          </span>
+                          <span className="block text-zinc-900 font-medium mt-0.5">
+                            Hospital Referrals
+                          </span>
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {r.rows.map((row) => (
+                        <tr
+                          key={row.key}
+                          className="border-b border-zinc-200 text-zinc-900"
+                        >
+                          <td className="py-3.5 pr-4 font-medium text-[13px] text-zinc-800">
+                            {row.parameter}
+                          </td>
+                          <td className="py-3.5 px-2 text-right text-[14px] font-semibold text-zinc-950 tabular-nums">
+                            {row.currentCount}
+                          </td>
+                          <td className="py-3.5 px-2 text-right text-[14px] font-normal text-zinc-500 tabular-nums">
+                            {row.previousCount}
+                          </td>
+                          <td
+                            className={`py-3.5 pl-2 text-right text-[14px] tabular-nums ${
+                              row.referralCount > 0
+                                ? 'font-medium text-zinc-900'
+                                : 'font-normal text-zinc-500'
+                            }`}
+                          >
+                            {row.referralCount}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Part 2: Minimal Common Illnesses / Cases Reported */}
+                <div className="mb-6 shrink-0">
+                  <div className="pb-2 mb-5 border-b border-zinc-300 flex items-baseline justify-between gap-4">
+                    <h3 className="text-[13px] font-semibold text-zinc-900">
+                      Common Illnesses / Cases Reported
+                    </h3>
+                    <span className="text-[12px] font-normal text-zinc-500">
+                      {r.monthName}
+                    </span>
+                  </div>
+
+                  <div className="space-y-6">
+                    {r.rows.map((row) => (
+                      <div key={`cases-${row.key}`}>
+                        <div className="flex items-baseline justify-between gap-3 pb-1.5 mb-1 border-b border-zinc-200">
+                          <span className="text-[12px] font-medium text-zinc-800">
+                            {row.parameter}
+                          </span>
+                          {row.cases.length === 0 && (
+                            <span className="text-[12px] font-normal text-zinc-500 tabular-nums">
+                              0
+                            </span>
+                          )}
+                        </div>
+
+                        {row.cases.length > 0 && (
+                          <div className="grid grid-cols-2 gap-x-12">
+                            {row.cases.map((c) => (
+                              <div
+                                key={c.label}
+                                className="flex items-baseline justify-between gap-3 py-1.5 border-b border-zinc-100 text-[12px]"
+                              >
+                                <span className="text-zinc-700 break-words">{c.label}</span>
+                                <span className="font-medium text-zinc-900 tabular-nums shrink-0">
+                                  {c.count}
+                                </span>
+                              </div>
+                            ))}
+                            {row.otherCasesCount > 0 && (
+                              <div className="flex items-baseline justify-between gap-3 py-1.5 border-b border-zinc-100 text-[12px] text-zinc-500">
+                                <span>Other</span>
+                                <span className="font-medium text-zinc-700 tabular-nums shrink-0">
+                                  {row.otherCasesCount}
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {renderPageFooter(1, 1)}
+              </>
+            );
+          })()}
+
+        {/* REPORT TYPE 3B: MONTHLY BURSAR STOCK REPORT */}
+        {config.type === 'monthly-bursar-stock-report' &&
+          (() => {
+            const r = config.report;
+            const comicFont = {
+              fontFamily: '"Comic Sans MS", "Comic Neue", "Chalkboard SE", cursive, sans-serif',
+            };
+            const sheets = paginateBursarReportSheets(r);
+
+            return sheets.map((sheet, sheetIdx) =>
+              renderA4Sheet(
+                sheetIdx,
+                sheets.length,
+                <div className="flex flex-col flex-1 min-h-0 [print-color-adjust:exact]" style={comicFont}>
+                  {/* Gold Title Banner */}
+                  {sheet.showBanner ? (
+                    <div className="bg-[#FFC000] px-4 py-2.5 text-center shrink-0">
+                      <h2 className="text-[18px] font-bold text-[#16365D] tracking-[0.01em] leading-tight">
+                        MONTHLY STOCK REPORT – {r.monthLabelUpper}
+                      </h2>
+                      <p className="text-[12px] text-[#16365D] mt-0.5 leading-tight">
+                        {SCHOOL_NAME} | School Infirmary &amp; Student Health
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="border-b border-[#AAB6C3] pb-1.5 mb-2 flex items-baseline justify-between gap-4 shrink-0">
+                      <span className="text-[12px] font-bold text-[#16365D]">
+                        MONTHLY STOCK REPORT – {r.monthLabelUpper} (Continued)
+                      </span>
+                      <span className="text-[12px] text-[#16365D]">
+                        Page {sheetIdx + 1} of {sheets.length}
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Main 7-Column Navy-Header Stock Table */}
+                  {(sheet.rows.length > 0 || sheet.showEmptyState) && (
+                    <div className={sheet.showBanner ? 'mt-4 shrink-0' : 'mt-2 shrink-0'}>
+                      <table className="w-full table-fixed border-collapse border border-[#AAB6C3] bg-white">
+                        <colgroup>
+                          <col style={{ width: '7%' }} />
+                          <col style={{ width: '23%' }} />
+                          <col style={{ width: '20%' }} />
+                          <col style={{ width: '17%' }} />
+                          <col style={{ width: '11%' }} />
+                          <col style={{ width: '8%' }} />
+                          <col style={{ width: '14%' }} />
+                        </colgroup>
+                        <thead>
+                          <tr className="bg-[#002060] text-white text-[12px] leading-[1.25]">
+                            <th className="py-2 px-1 border border-[#AAB6C3] font-bold text-center align-middle">
+                              S. No.
+                            </th>
+                            <th className="py-2 px-2 border border-[#AAB6C3] font-bold text-left align-middle">
+                              Medicine Name
+                            </th>
+                            <th className="py-2 px-1 border border-[#AAB6C3] font-bold text-center align-middle">
+                              Balance Stock of {r.previousMonthName}
+                            </th>
+                            <th className="py-2 px-1 border border-[#AAB6C3] font-bold text-center align-middle">
+                              Received in {r.monthName}
+                            </th>
+                            <th className="py-2 px-1 border border-[#AAB6C3] font-bold text-center align-middle">
+                              Total Stock
+                            </th>
+                            <th className="py-2 px-1 border border-[#AAB6C3] font-bold text-center align-middle">
+                              Issued
+                            </th>
+                            <th className="py-2 px-1.5 border border-[#AAB6C3] font-bold text-center align-middle">
+                              Balance
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {sheet.showEmptyState ? (
+                            <tr>
+                              <td
+                                colSpan={7}
+                                className="py-6 px-3 border border-[#AAB6C3] text-center text-[12px] italic text-zinc-500"
+                              >
+                                No medicine stock records available for this month.
+                              </td>
+                            </tr>
+                          ) : (
+                            sheet.rows.map((row, idx) => (
+                              <tr
+                                key={row.medicineId}
+                                className={`${idx % 2 === 1 ? 'bg-[#F6F8FA]' : 'bg-white'} text-zinc-900 text-[12px] leading-[1.25]`}
+                              >
+                                <td className="py-1.5 px-1 border border-[#AAB6C3] text-center tabular-nums">
+                                  {row.serialNo}
+                                </td>
+                                <td className="py-1.5 px-2 border border-[#AAB6C3] text-left break-words">
+                                  {row.medicineName}
+                                </td>
+                                <td className="py-1.5 px-1 border border-[#AAB6C3] text-center tabular-nums">
+                                  {formatBursarQty(row.openingBalance)}
+                                </td>
+                                <td className="py-1.5 px-1 border border-[#AAB6C3] text-center tabular-nums">
+                                  {formatBursarQty(row.receivedInMonth)}
+                                </td>
+                                <td className="py-1.5 px-1 border border-[#AAB6C3] text-center tabular-nums">
+                                  {formatBursarQty(row.totalStock)}
+                                </td>
+                                <td className="py-1.5 px-1 border border-[#AAB6C3] text-center tabular-nums">
+                                  {formatBursarQty(row.issuedInMonth, true)}
+                                </td>
+                                <td className="py-1.5 px-1.5 border border-[#AAB6C3] text-right tabular-nums whitespace-nowrap">
+                                  {row.balanceDisplay}
+                                </td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {/* Sign-Off Row: Nurse | Bursar | Principal */}
+                  {sheet.showSignOff && (
+                    <div className="mt-8 grid grid-cols-3 gap-14 shrink-0">
+                      <div>
+                        <div className="border-t border-[#16365D] pt-1">
+                          <span className="text-[12px] font-bold text-[#16365D]">Nurse</span>
+                        </div>
+                      </div>
+                      <div>
+                        <div className="border-t border-[#16365D] pt-1">
+                          <span className="text-[12px] font-bold text-[#16365D]">Bursar</span>
+                        </div>
+                      </div>
+                      <div>
+                        <div className="border-t border-[#16365D] pt-1">
+                          <span className="text-[12px] font-bold text-[#16365D]">Principal</span>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Bottom Student-Specific / Personal Medicines Sub-Table */}
+                  {sheet.studentMedicines.length > 0 && (
+                    <div className={sheet.showSignOff ? 'mt-5 shrink-0' : 'mt-2 shrink-0'}>
+                      <table className="w-[92%] table-fixed border-collapse border border-[#AAB6C3] bg-white">
+                        <colgroup>
+                          <col style={{ width: '32%' }} />
+                          <col style={{ width: '22%' }} />
+                          <col style={{ width: '20%' }} />
+                          <col style={{ width: '13%' }} />
+                          <col style={{ width: '13%' }} />
+                        </colgroup>
+                        {sheet.showStudentHeader && (
+                          <thead>
+                            <tr className="bg-[#002060] text-white text-[12px] leading-[1.25]">
+                              <th className="py-1.5 px-2 border border-[#AAB6C3] font-bold text-left">
+                                Medicine Name
+                              </th>
+                              <th className="py-1.5 px-2 border border-[#AAB6C3] font-bold text-left">
+                                Student Name
+                              </th>
+                              <th className="py-1.5 px-1 border border-[#AAB6C3] font-bold text-center">
+                                Received in {r.monthName}
+                              </th>
+                              <th className="py-1.5 px-1 border border-[#AAB6C3] font-bold text-center">
+                                Issued
+                              </th>
+                              <th className="py-1.5 px-1 border border-[#AAB6C3] font-bold text-center">
+                                Balance
+                              </th>
+                            </tr>
+                          </thead>
+                        )}
+                        <tbody>
+                          {sheet.studentMedicines.map((sm, idx) => (
+                            <tr
+                              key={sm.medicineId}
+                              className={`${idx % 2 === 1 ? 'bg-[#F6F8FA]' : 'bg-white'} text-zinc-900 text-[12px] leading-[1.25]`}
+                            >
+                              <td className="py-1.5 px-2 border border-[#AAB6C3] text-left break-words">
+                                {sm.medicineName}
+                              </td>
+                              <td className="py-1.5 px-2 border border-[#AAB6C3] text-left break-words">
+                                {sm.studentName}
+                              </td>
+                              <td className="py-1.5 px-1 border border-[#AAB6C3] text-center tabular-nums">
+                                {formatBursarQty(sm.receivedInMonth)}
+                              </td>
+                              <td className="py-1.5 px-1 border border-[#AAB6C3] text-center tabular-nums">
+                                {formatBursarQty(sm.issuedInMonth)}
+                              </td>
+                              <td className="py-1.5 px-1 border border-[#AAB6C3] text-center tabular-nums">
+                                {formatBursarQty(sm.balance)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              )
+            );
+          })()}
+
+        {/* REPORT TYPE 4: SINGLE VISIT SLIP */}
         {config.type === 'single-visit' &&
           renderA4Sheet(
             0,
@@ -1193,13 +1618,13 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
                 <div className="border-y border-zinc-200 divide-y divide-zinc-200 text-xs">
                   <div className="grid grid-cols-2 divide-x divide-zinc-200">
                     <div className="p-3">
-                      <span className="text-zinc-500 block text-[11px]">Student Full Name</span>
+                      <span className="text-zinc-500 block text-[12px]">Student Full Name</span>
                       <span className="font-bold text-sm text-zinc-900">
                         {formatStudentName(config.student.full_name) || config.student.full_name}
                       </span>
                     </div>
                     <div className="p-3">
-                      <span className="text-zinc-500 block text-[11px]">
+                      <span className="text-zinc-500 block text-[12px]">
                         Class &amp; Roll Number
                       </span>
                       <span className="font-mono font-bold text-sm text-zinc-900">
@@ -1209,7 +1634,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
                   </div>
 
                   <div className="p-3">
-                    <span className="text-zinc-500 block text-[11px] mb-0.5">
+                    <span className="text-zinc-500 block text-[12px] mb-0.5">
                       Reason for Visit / Health Concern
                     </span>
                     <p className="font-bold text-zinc-900 text-sm">
@@ -1218,7 +1643,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
                   </div>
 
                   <div className="p-3">
-                    <span className="text-zinc-500 block text-[11px] mb-0.5">
+                    <span className="text-zinc-500 block text-[12px] mb-0.5">
                       Clinical Observations
                     </span>
                     <p className="text-zinc-800">
@@ -1231,7 +1656,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
                   </div>
 
                   <div className="p-3">
-                    <span className="text-zinc-500 block text-[11px] mb-0.5">
+                    <span className="text-zinc-500 block text-[12px] mb-0.5">
                       Care Provided / Action Taken
                     </span>
                     <p className="text-zinc-900 font-semibold">
@@ -1240,7 +1665,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
                   </div>
 
                   <div className="p-3">
-                    <span className="text-zinc-500 block text-[11px] mb-0.5">
+                    <span className="text-zinc-500 block text-[12px] mb-0.5">
                       Medication Administered
                     </span>
                     <p className="font-bold text-zinc-900">
@@ -1250,7 +1675,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ config, onClos
 
                   {config.visit.notes && (
                     <div className="p-3">
-                      <span className="text-zinc-500 block text-[11px] mb-0.5">
+                      <span className="text-zinc-500 block text-[12px] mb-0.5">
                         Additional Clinical Notes
                       </span>
                       <p className="text-zinc-700">
@@ -1318,6 +1743,48 @@ function generateTextSummary(
       `Total Visits: ${config.visits.length}\n\n` +
       `${list || 'No visits recorded.'}\n`
     );
+  }
+
+  if (config.type === 'monthly-principal-report') {
+    const r = config.report;
+    const rowsText = r.rows
+      .map((row) => {
+        const casesLines = row.cases.map((c) => `    ${c.label}: ${c.count}`);
+        if (row.otherCasesCount > 0) {
+          casesLines.push(`    Other: ${row.otherCasesCount}`);
+        }
+        const casesBlock = casesLines.length > 0 ? casesLines.join('\n') : '    0';
+        return (
+          `${row.parameter}\n` +
+          `  Current Month Count (${r.monthName}): ${row.currentCount}\n` +
+          `  Previous Month Count (${r.previousMonthName}): ${row.previousCount}\n` +
+          `  Common Illnesses / Cases Reported:\n${casesBlock}\n` +
+          `  Action Taken / Hospital Referrals: ${row.referralCount}`
+        );
+      })
+      .join('\n\n');
+    return `${header}HEALTH AND INFIRMARY LOG\nMonth: ${r.monthLabel}\n\n${rowsText}\n`;
+  }
+
+  if (config.type === 'monthly-bursar-stock-report') {
+    const r = config.report;
+    const rowsText = r.rows
+      .map(
+        (row) =>
+          `${row.serialNo}. ${row.medicineName} | Open: ${formatBursarQty(row.openingBalance)} | Recv: ${formatBursarQty(row.receivedInMonth)} | Total: ${formatBursarQty(row.totalStock)} | Issued: ${formatBursarQty(row.issuedInMonth, true)} | Balance: ${row.balanceDisplay}`
+      )
+      .join('\n');
+    const studentBlock =
+      r.studentMedicines.length > 0
+        ? `\nStudent Medicines:\n` +
+          r.studentMedicines
+            .map(
+              (sm) =>
+                `  ${sm.medicineName} (${sm.studentName}) | Recv: ${formatBursarQty(sm.receivedInMonth)} | Issued: ${formatBursarQty(sm.issuedInMonth)} | Balance: ${formatBursarQty(sm.balance)}`
+            )
+            .join('\n')
+        : '';
+    return `${header}MONTHLY STOCK REPORT – ${r.monthLabelUpper}\n\n${rowsText || 'No medicine stock records available.'}\n${studentBlock}\n`;
   }
 
   // Single visit

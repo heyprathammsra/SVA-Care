@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
+import { matchesFuzzySearch } from '../utils/fuzzySearch';
 import { Printer, Search, ArrowRight, Pencil, Check, X, Plus, ChevronLeft, ChevronRight, Calendar } from 'lucide-react';
 import {
   formatTimeFromDatetime,
@@ -19,11 +20,13 @@ import {
 } from '../utils/nurseLogic';
 import { getTodayLocalDateString } from '../utils/seedData';
 import { CustomSelect } from './CustomSelect';
+import { DateTimePicker } from './DateTimePicker';
 import { ModalDialog } from './ModalDialog';
 import { SmartAutocompleteInput } from './SmartAutocomplete';
 import { HighlightedText } from './HighlightedText';
 import { FormattedClinicalText } from './FormattedClinicalText';
 import { stripRichFormatting } from '../utils/richText';
+import { DateBadge } from './DateBadge';
 
 interface DailyLogViewProps {
   students: StudentRecord[];
@@ -109,7 +112,7 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
 
   useEffect(() => {
     if (!calendarOpen) return;
-    const handleOutside = (e: MouseEvent) => {
+    const handleOutside = (e: PointerEvent) => {
       if (calendarPopoverRef.current && !calendarPopoverRef.current.contains(e.target as Node)) {
         setCalendarOpen(false);
       }
@@ -117,10 +120,10 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setCalendarOpen(false);
     };
-    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('pointerdown', handleOutside);
     document.addEventListener('keydown', handleKey);
     return () => {
-      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('pointerdown', handleOutside);
       document.removeEventListener('keydown', handleKey);
     };
   }, [calendarOpen]);
@@ -217,10 +220,11 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
     setSelectedDate(toYmd(base));
   };
 
-  // Keyboard date stepping with [ and ] when not typing in an input
+  // Keyboard date stepping with [ and ] when not typing in an input or inside an open dialog
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (document.querySelector('[role="dialog"]')) return;
       const target = e.target as HTMLElement | null;
       const isEditable = Boolean(
         target &&
@@ -233,14 +237,14 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
       if (e.key === '[') {
         e.preventDefault();
         stepSelectedDate(-1);
-      } else if (e.key === ']') {
+      } else if (e.key === ']' && selectedDate < todayDate) {
         e.preventDefault();
         stepSelectedDate(1);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [selectedDate]);
+  }, [selectedDate, todayDate]);
 
   const [shiftFilter, setShiftFilter] = useState<'ALL' | VisitShiftPeriod>('ALL');
   const [query, setQuery] = useState<string>('');
@@ -292,6 +296,10 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
     if (!editingEntry || !onUpdateVisit || editSaving) return;
     if (!stripRichFormatting(editReason).trim() || !stripRichFormatting(editAction).trim()) {
       setEditError('Please enter both Reason for Visit and Care Provided before saving.');
+      return;
+    }
+    if (editMedStatus === 'given' && !stripRichFormatting(editMedName).trim()) {
+      setEditError('Please enter a Medicine Name when Medicine Status is set to Medicine Given.');
       return;
     }
     setEditError(null);
@@ -347,18 +355,18 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
     if (shiftFilter !== 'ALL' && resolveVisitShiftPeriod(visit, settings) !== shiftFilter) {
       return false;
     }
-    const q = query.trim().toLowerCase();
+    const q = query.trim();
     if (!q) return true;
-    return (
-      student.full_name.toLowerCase().includes(q) ||
-      student.roll_number.toLowerCase().includes(q) ||
-      student.section.toLowerCase().includes(q) ||
-      stripRichFormatting(visit.reason).toLowerCase().includes(q) ||
-      stripRichFormatting(visit.action_taken).toLowerCase().includes(q) ||
-      stripRichFormatting(visit.medicine_name).toLowerCase().includes(q) ||
-      stripRichFormatting(visit.observations || '').toLowerCase().includes(q) ||
-      stripRichFormatting(visit.notes || '').toLowerCase().includes(q)
-    );
+    return matchesFuzzySearch(q, [
+      student.full_name,
+      student.roll_number,
+      student.section,
+      stripRichFormatting(visit.reason),
+      stripRichFormatting(visit.action_taken),
+      stripRichFormatting(visit.medicine_name),
+      stripRichFormatting(visit.observations || ''),
+      stripRichFormatting(visit.notes || ''),
+    ]);
   });
 
   const medicineGivenCount = filteredEntries.filter(
@@ -368,29 +376,36 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
   return (
     <div className="max-w-6xl mx-auto space-y-4">
       {/* Header & Date Selector */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex flex-col gap-0.5 min-w-0">
-          <h1 className="text-xl sm:text-2xl font-semibold text-zinc-950 font-display tracking-tight">
-            Daily Visit Log
-          </h1>
-          <p className="text-xs text-zinc-500 tabular-nums">
-            <span data-testid="daily-log-count" className="font-semibold text-zinc-800">
-              {filteredEntries.length} {filteredEntries.length === 1 ? 'visit' : 'visits'}
-            </span>{' '}
-            on <span className="font-medium text-zinc-700">{formattedSelectedDate.full}</span> ·{' '}
-            <span>{medicineGivenCount} with medicine</span>
-          </p>
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex items-center gap-3.5 min-w-0">
+          <DateBadge
+            date={selectedDate}
+            tone={selectedDate === todayDate ? 'green' : 'default'}
+            size="md"
+          />
+          <div className="flex flex-col gap-0.5 min-w-0">
+            <h1 className="text-xl sm:text-2xl font-semibold text-slate-900 font-display tracking-tight">
+              Daily Visit Log
+            </h1>
+            <p className="text-xs text-slate-500 tabular-nums">
+              <span data-testid="daily-log-count" className="font-semibold text-slate-800">
+                {filteredEntries.length} {filteredEntries.length === 1 ? 'visit' : 'visits'}
+              </span>{' '}
+              on <span className="font-medium text-slate-700">{formattedSelectedDate.full}</span> ·{' '}
+              <span>{medicineGivenCount} with medicine</span>
+            </p>
+          </div>
         </div>
 
-        <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 sm:gap-2 shrink-0">
-          <div ref={calendarPopoverRef} className="relative shrink-0">
-            <div className="inline-flex items-center bg-white border border-zinc-200/90 rounded-xl shadow-2xs overflow-hidden">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2 shrink-0 w-full sm:w-auto">
+          <div ref={calendarPopoverRef} className="relative shrink-0 w-full sm:w-auto">
+            <div className="flex sm:inline-flex w-full sm:w-auto items-center bg-white border border-zinc-200/90 rounded-xl shadow-2xs overflow-hidden">
               <button
                 type="button"
                 onClick={() => stepSelectedDate(-1)}
                 aria-label="Previous day"
                 title="Previous day"
-                className="h-8 w-8 flex items-center justify-center text-zinc-500 hover:text-zinc-950 hover:bg-zinc-50 active:bg-zinc-100 border-r border-zinc-200/80 transition-colors duration-75 shrink-0 cursor-pointer"
+                className="h-10 w-10 sm:h-8 sm:w-8 flex items-center justify-center text-zinc-500 hover:text-zinc-950 hover:bg-zinc-50 active:bg-zinc-100 border-r border-zinc-200/80 transition-colors duration-75 shrink-0 cursor-pointer"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
@@ -401,7 +416,7 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
                 onClick={() => setCalendarOpen((prev) => !prev)}
                 aria-label="Filter visits by date"
                 aria-expanded={calendarOpen}
-                className="h-8 px-2.5 sm:px-3 flex items-center justify-center gap-1.5 text-xs font-semibold tabular-nums text-zinc-900 hover:bg-zinc-50 active:bg-zinc-100 transition-colors duration-75 whitespace-nowrap cursor-pointer"
+                className="h-10 sm:h-8 flex-1 sm:flex-none px-2.5 sm:px-3 flex items-center justify-center gap-1.5 text-xs font-semibold tabular-nums text-zinc-900 hover:bg-zinc-50 active:bg-zinc-100 transition-colors duration-75 whitespace-nowrap cursor-pointer"
               >
                 <Calendar className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
                 <span className="sm:hidden">{formattedSelectedDate.mobile}</span>
@@ -414,7 +429,7 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
                 disabled={selectedDate >= todayDate}
                 aria-label="Next day"
                 title={selectedDate >= todayDate ? 'Already on today' : 'Next day'}
-                className="h-8 w-8 flex items-center justify-center text-zinc-500 hover:text-zinc-950 hover:bg-zinc-50 active:bg-zinc-100 disabled:opacity-35 disabled:pointer-events-none border-l border-zinc-200/80 transition-colors duration-75 shrink-0 cursor-pointer"
+                className="h-10 w-10 sm:h-8 sm:w-8 flex items-center justify-center text-zinc-500 hover:text-zinc-950 hover:bg-zinc-50 active:bg-zinc-100 disabled:opacity-35 disabled:pointer-events-none border-l border-zinc-200/80 transition-colors duration-75 shrink-0 cursor-pointer"
               >
                 <ChevronRight className="w-4 h-4" />
               </button>
@@ -424,7 +439,7 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
               <div
                 role="dialog"
                 aria-label="Select visit log date"
-                className="absolute left-0 sm:left-auto sm:right-0 mt-1.5 w-72 bg-white border border-zinc-200/90 rounded-2xl shadow-xl p-3 z-50"
+                className="dropdown-enter-down absolute left-0 sm:left-auto sm:right-0 mt-1.5 w-72 max-w-[calc(100vw-2rem)] bg-white border border-zinc-200/90 rounded-2xl shadow-[0_14px_36px_-12px_rgba(0,0,0,0.16)] p-3.5 z-50"
               >
                 {/* Quick Shortcuts */}
                 <div className="flex items-center gap-1.5 pb-2.5 mb-2.5 border-b border-zinc-100">
@@ -434,7 +449,7 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
                       setSelectedDate(todayDate);
                       setCalendarOpen(false);
                     }}
-                    className={`flex-1 h-7 px-2.5 text-[11px] font-semibold rounded-lg border transition-colors cursor-pointer ${
+                    className={`flex-1 h-8 sm:h-7 px-2.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
                       selectedDate === todayDate
                         ? 'bg-zinc-900 text-white border-zinc-900'
                         : 'bg-zinc-50 text-zinc-700 border-zinc-200/80 hover:bg-zinc-100'
@@ -448,7 +463,7 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
                       setSelectedDate(yesterdayDate);
                       setCalendarOpen(false);
                     }}
-                    className={`flex-1 h-7 px-2.5 text-[11px] font-semibold rounded-lg border transition-colors cursor-pointer ${
+                    className={`flex-1 h-8 sm:h-7 px-2.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
                       selectedDate === yesterdayDate
                         ? 'bg-zinc-900 text-white border-zinc-900'
                         : 'bg-zinc-50 text-zinc-700 border-zinc-200/80 hover:bg-zinc-100'
@@ -487,7 +502,7 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
                 {/* Weekday Headers */}
                 <div className="grid grid-cols-7 gap-0.5 text-center mb-1">
                   {['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'].map((wd) => (
-                    <div key={wd} className="text-[10px] font-semibold text-zinc-400 py-1">
+                    <div key={wd} className="text-xs font-semibold text-zinc-500 py-1">
                       {wd}
                     </div>
                   ))}
@@ -519,7 +534,7 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
                           isSelected
                             ? 'bg-zinc-900 text-white font-semibold'
                             : isToday
-                              ? 'bg-zinc-100 text-zinc-950 font-semibold hover:bg-zinc-200/70'
+                              ? 'bg-zinc-100 text-zinc-900 font-semibold hover:bg-zinc-200'
                               : count > 0
                                 ? 'text-zinc-900 font-medium hover:bg-zinc-100'
                                 : 'text-zinc-500 hover:bg-zinc-50'
@@ -529,7 +544,7 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
                         {count > 0 && (
                           <span
                             className={`w-1 h-1 rounded-full mt-0.5 ${
-                              isSelected ? 'bg-emerald-300' : 'bg-emerald-600'
+                              isSelected ? 'bg-white' : 'bg-zinc-900'
                             }`}
                           />
                         )}
@@ -539,9 +554,9 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
                 </div>
 
                 {/* Legend */}
-                <div className="mt-2.5 pt-2 border-t border-zinc-100 flex items-center justify-between text-[11px] text-zinc-500">
+                <div className="mt-2.5 pt-2 border-t border-zinc-100 flex items-center justify-between text-xs text-zinc-500">
                   <span className="inline-flex items-center gap-1.5">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-600" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-zinc-900" />
                     Days with visits
                   </span>
                   <span className="font-medium text-zinc-700 tabular-nums">
@@ -562,58 +577,60 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
             )}
           </div>
 
-          {selectedDate !== todayDate && (
+          <div className="flex items-center gap-2 w-full sm:w-auto">
+            {selectedDate !== todayDate && (
+              <button
+                type="button"
+                onClick={() => setSelectedDate(todayDate)}
+                className="h-9 sm:h-8 flex-1 sm:flex-none px-2.5 text-xs font-medium text-zinc-600 hover:text-zinc-950 bg-white border border-zinc-200/90 rounded-xl hover:bg-zinc-50 transition-colors duration-75 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Today
+              </button>
+            )}
+
             <button
               type="button"
-              onClick={() => setSelectedDate(todayDate)}
-              className="h-8 px-2.5 text-xs font-medium text-zinc-600 hover:text-zinc-950 bg-white border border-zinc-200/90 rounded-xl hover:bg-zinc-50 transition-colors duration-75 whitespace-nowrap shrink-0 cursor-pointer"
+              onClick={onStartNewVisit}
+              className="h-9 sm:h-8 flex-1 sm:flex-none px-2.5 sm:px-3 text-xs font-medium text-zinc-700 bg-white border border-zinc-200/90 rounded-xl hover:bg-zinc-50 transition-colors duration-75 flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Today
+              <Plus className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Log Visit</span>
+              <span className="sm:hidden">Visit</span>
             </button>
-          )}
 
-          <button
-            type="button"
-            onClick={onStartNewVisit}
-            className="h-8 px-2.5 sm:px-3 text-xs font-medium text-zinc-700 bg-white border border-zinc-200/90 rounded-xl hover:bg-zinc-50 transition-colors duration-75 flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Log Visit</span>
-            <span className="sm:hidden">Visit</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onOpenPrintPreview(selectedDate, filteredEntries)}
-            className="h-8 px-3 text-xs font-semibold text-white bg-zinc-900 rounded-xl hover:bg-zinc-800 transition-colors duration-75 flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Print Log</span>
-            <span className="sm:hidden">Print</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => onOpenPrintPreview(selectedDate, filteredEntries)}
+              className="h-9 sm:h-8 flex-1 sm:flex-none px-3 text-xs font-semibold text-[#14593C] bg-[#E4F5EC] border border-[#B0DEC5] rounded-xl hover:bg-[#D2EEDF] hover:text-[#0F462F] transition-colors duration-150 flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Print Log</span>
+              <span className="sm:hidden">Print</span>
+            </button>
+          </div>
         </div>
       </div>
 
       {/* Unified Single-Surface Daily Log Card */}
-      <div className="bg-white border border-zinc-200/80 rounded-2xl overflow-hidden">
+      <div className="bg-white border border-slate-200/80 rounded-[20px] overflow-hidden shadow-[0_1px_3px_rgba(15,23,42,0.03),0_12px_30px_-22px_rgba(15,23,42,0.09)]">
         {/* Integrated Toolbar Strip: Search + Shift Tabs + Class Filter */}
-        <div className="px-3.5 py-2.5 border-b border-zinc-200/80 bg-zinc-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div className="px-3.5 py-2.5 border-b border-slate-100 bg-[#F8FAFB] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div className="relative flex-1">
-            <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               aria-label="Search within daily log"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search student, symptom, or medicine..."
-              className={`w-full h-8 pl-8.5 ${query ? 'pr-8' : 'pr-3'} text-xs bg-white border border-zinc-200/90 rounded-lg focus:outline-none focus:border-zinc-900 transition-colors`}
+              className={`w-full h-9 sm:h-8 pl-8.5 ${query ? 'pr-9' : 'pr-3'} text-xs bg-white border border-slate-200/80 rounded-xl focus:outline-none focus:border-[#2E8B63] transition-colors`}
             />
             {query && (
               <button
                 type="button"
                 onClick={() => setQuery('')}
                 aria-label="Clear log filter"
-                className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-zinc-400 hover:text-zinc-700 cursor-pointer"
+                className="absolute right-0.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-900 hover:bg-[#F2F5F7] cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -624,7 +641,7 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
             <div
               role="group"
               aria-label="Filter visits by shift"
-              className="grid grid-cols-3 sm:inline-flex items-center gap-0.5 p-0.5 bg-zinc-200/70 rounded-lg w-full sm:w-auto shrink-0"
+              className="grid grid-cols-3 sm:inline-flex items-center gap-0.5 p-0.5 bg-[#EEF2F5] rounded-xl w-full sm:w-auto shrink-0"
             >
               {(
                 [
@@ -637,7 +654,7 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
                   key={opt.key}
                   type="button"
                   onClick={() => setShiftFilter(opt.key)}
-                  className={`h-7 px-2.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap text-center cursor-pointer tabular-nums ${
+                  className={`h-8 sm:h-7 px-2.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap text-center cursor-pointer tabular-nums ${
                     shiftFilter === opt.key
                       ? 'bg-white text-zinc-950 shadow-2xs font-semibold'
                       : 'text-zinc-600 hover:text-zinc-900'
@@ -700,13 +717,24 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
                 </button>
               )}
 
+              {entries.length === 0 && (
+                <button
+                  type="button"
+                  onClick={onStartNewVisit}
+                  className="h-9 sm:h-8 px-3.5 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Log Visit</span>
+                </button>
+              )}
+
               {entries.length === 0 &&
                 latestActiveDateSummary &&
                 latestActiveDateSummary.date !== selectedDate && (
                   <button
                     type="button"
                     onClick={() => setSelectedDate(latestActiveDateSummary.date)}
-                    className="h-8 px-3.5 text-xs font-semibold text-zinc-900 bg-zinc-100 hover:bg-zinc-200/80 border border-zinc-200/90 rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer tabular-nums"
+                    className="h-9 sm:h-8 px-3.5 text-xs font-semibold text-zinc-900 bg-zinc-100 hover:bg-zinc-200/80 border border-zinc-200/90 rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer tabular-nums"
                   >
                     <span>
                       Latest active day ({latestActiveDateSummary.label} ·{' '}
@@ -725,10 +753,10 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
               return (
                 <div
                   key={visit.visit_id}
-                  className="density-row group px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-start justify-between gap-3 hover:bg-zinc-50/70 transition-colors"
+                  className="group px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-start justify-between gap-3 hover:bg-[#F8FAFB] transition-colors"
                 >
                   <div className="flex items-start gap-3 min-w-0 flex-1">
-                    <span className="w-6 h-6 rounded-md bg-zinc-100 text-zinc-500 tabular-nums text-xs font-medium flex items-center justify-center shrink-0 mt-0.5">
+                    <span className="w-7 h-7 rounded-lg bg-[#F4F7F9] text-slate-500 font-mono tabular-nums text-xs font-medium flex items-center justify-center shrink-0 mt-0.5">
                       {idx + 1}
                     </span>
 
@@ -737,17 +765,17 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
                         <button
                           type="button"
                           onClick={() => onOpenStudentProfile(student.student_id)}
-                          className="text-sm font-medium text-zinc-950 hover:text-teal-700 text-left transition-colors duration-75 cursor-pointer"
+                          className="text-sm font-medium text-zinc-950 hover:text-zinc-700 hover:underline underline-offset-2 text-left transition-colors duration-75 cursor-pointer"
                         >
                           <HighlightedText
                             text={formatStudentName(student.full_name) || student.full_name}
                             query={query}
                           />
                         </button>
-                        <span className="text-xs text-zinc-400 tabular-nums">
+                        <span className="text-xs text-zinc-500 tabular-nums">
                           {student.section} · #{student.roll_number}
                         </span>
-                        <span className="tabular-nums text-xs text-zinc-400">
+                        <span className="tabular-nums text-xs text-zinc-500">
                           · {formatTimeFromDatetime(visit.visit_datetime)}
                         </span>
                         <span className="text-xs font-medium text-zinc-500">
@@ -773,7 +801,7 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
                       </p>
 
                       {visit.notes && (
-                        <p className="text-xs text-zinc-400 italic">
+                        <p className="text-xs text-zinc-500 italic">
                           Note: <FormattedClinicalText text={visit.notes} query={query} />
                         </p>
                       )}
@@ -787,7 +815,7 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
                         data-testid="daily-log-followup-btn"
                         onClick={() => onFollowUpVisit(entry)}
                         title="Log a follow-up visit for this student pre-filled with this complaint"
-                        className="h-7 px-2.5 text-xs font-medium text-teal-800 hover:text-teal-950 bg-teal-50/80 border border-teal-200/90 hover:bg-teal-100/80 rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer"
+                        className="h-9 sm:h-7 px-2.5 text-xs font-medium text-[#14593C] hover:text-[#0F462F] bg-[#ECF8F1] border border-[#B0DEC5]/80 hover:bg-[#E4F5EC] rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer"
                       >
                         <Plus className="w-3 h-3" />
                         Follow-Up
@@ -797,7 +825,7 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
                       <button
                         type="button"
                         onClick={() => openEditVisitModal(entry)}
-                        className="h-7 px-2.5 text-xs font-medium text-zinc-600 hover:text-zinc-900 bg-white border border-zinc-200/80 hover:bg-zinc-50 rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer"
+                        className="h-9 sm:h-7 px-2.5 text-xs font-medium text-zinc-600 hover:text-zinc-900 bg-white border border-zinc-200/80 hover:bg-zinc-50 rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer"
                       >
                         <Pencil className="w-3 h-3" />
                         Edit
@@ -807,7 +835,7 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
                       <button
                         type="button"
                         onClick={() => onPrintSingleVisit(entry)}
-                        className="h-7 px-2.5 text-xs font-medium text-zinc-600 hover:text-zinc-900 border border-zinc-200/80 bg-white hover:bg-zinc-50 rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer"
+                        className="h-9 sm:h-7 px-2.5 text-xs font-medium text-zinc-600 hover:text-zinc-900 border border-zinc-200/80 bg-white hover:bg-zinc-50 rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer"
                       >
                         <Printer className="w-3 h-3" />
                         Slip
@@ -878,12 +906,13 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
               <label htmlFor="edit-visit-datetime" className="block text-xs font-medium text-zinc-700 mb-1.5">
                 Date &amp; Time *
               </label>
-              <input
+              <DateTimePicker
                 id="edit-visit-datetime"
-                type="datetime-local"
+                mode="datetime"
+                ariaLabel="Date & Time"
                 value={editDatetime}
-                onChange={(e) => setEditDatetime(e.target.value)}
-                className="w-full h-10 px-3 text-xs tabular-nums bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900"
+                onChange={setEditDatetime}
+                required
               />
             </div>
             <div>
@@ -1008,7 +1037,7 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
           </div>
 
           {editMedStatus === 'given' && (
-            <div className="grid grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
               <div>
                 <label htmlFor="edit-visit-dosage" className="block text-xs font-medium text-zinc-700 mb-1.5">
                   Dosage
@@ -1046,7 +1075,7 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
                   className="w-full h-10 text-xs bg-zinc-50/70 border-zinc-200/90 rounded-xl"
                 />
               </div>
-              <div>
+              <div className="col-span-2 sm:col-span-1">
                 <label htmlFor="edit-visit-route" className="block text-xs font-medium text-zinc-700 mb-1.5">
                   Route
                 </label>

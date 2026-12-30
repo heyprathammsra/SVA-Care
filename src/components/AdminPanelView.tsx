@@ -34,6 +34,7 @@ import {
 } from '../utils/enterpriseHelpers';
 import { type AuthRole, type AuthUser } from '../utils/auth';
 import { CustomSelect } from './CustomSelect';
+import { DateTimePicker } from './DateTimePicker';
 import { ModalDialog } from './ModalDialog';
 
 export interface AdminActionResult {
@@ -90,12 +91,12 @@ const ROLE_META: Record<AuthRole, { label: string; defaultBadge: string; textCla
   nurse: {
     label: 'Nurse',
     defaultBadge: 'Infirmary Nurse',
-    textClass: 'text-teal-700 font-medium',
+    textClass: 'text-zinc-700 font-medium',
   },
   store: {
     label: 'Store',
     defaultBadge: 'School Store',
-    textClass: 'text-indigo-700 font-medium',
+    textClass: 'text-zinc-900 font-medium',
   },
 };
 
@@ -512,7 +513,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   return (
     <div className="max-w-5xl mx-auto space-y-5 sm:space-y-6">
       {/* Page Heading & Actions */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div className="min-w-0">
           <h1 className="text-xl sm:text-2xl font-semibold text-zinc-950 font-display tracking-tight leading-tight">
             Admin Settings
@@ -576,7 +577,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
           <button
             type="button"
             onClick={() => setFeedback(null)}
-            className="text-zinc-400 hover:text-zinc-900 p-0.5 cursor-pointer"
+            className="w-8 h-8 sm:w-7 sm:h-7 flex items-center justify-center rounded-lg text-zinc-500 hover:text-zinc-900 hover:bg-black/5 shrink-0 cursor-pointer"
             aria-label="Dismiss notification"
           >
             <X className="w-3.5 h-3.5" />
@@ -588,7 +589,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       <div
         role="tablist"
         aria-label="Admin management sections"
-        className={`grid ${onUpdateSchoolHours ? 'grid-cols-4' : 'grid-cols-3'} sm:inline-flex items-center gap-1 p-1 bg-zinc-200/60 rounded-xl w-full sm:w-auto`}
+        className="flex overflow-x-auto no-scrollbar sm:inline-flex items-center gap-1 p-1 bg-zinc-200/60 rounded-xl w-full sm:w-auto"
       >
         <button
           type="button"
@@ -598,7 +599,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
             setActiveTab('users');
             setFeedback(null);
           }}
-          className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-all duration-150 whitespace-nowrap cursor-pointer ${
+          className={`shrink-0 h-9 sm:h-auto px-3 py-1.5 text-xs font-medium rounded-lg transition-all duration-150 whitespace-nowrap cursor-pointer ${
             activeTab === 'users'
               ? 'bg-white text-zinc-950 font-semibold shadow-2xs'
               : 'text-zinc-600 hover:text-zinc-900'
@@ -615,7 +616,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
             setActiveTab('classes');
             setFeedback(null);
           }}
-          className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-all duration-150 whitespace-nowrap cursor-pointer ${
+          className={`shrink-0 h-9 sm:h-auto px-3 py-1.5 text-xs font-medium rounded-lg transition-all duration-150 whitespace-nowrap cursor-pointer ${
             activeTab === 'classes'
               ? 'bg-white text-zinc-950 font-semibold shadow-2xs'
               : 'text-zinc-600 hover:text-zinc-900'
@@ -632,7 +633,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
             setActiveTab('students');
             setFeedback(null);
           }}
-          className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-all duration-150 whitespace-nowrap cursor-pointer ${
+          className={`shrink-0 h-9 sm:h-auto px-3 py-1.5 text-xs font-medium rounded-lg transition-all duration-150 whitespace-nowrap cursor-pointer ${
             activeTab === 'students'
               ? 'bg-white text-zinc-950 font-semibold shadow-2xs'
               : 'text-zinc-600 hover:text-zinc-900'
@@ -656,7 +657,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
               setActiveTab('hours');
               setFeedback(null);
             }}
-            className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-all duration-150 whitespace-nowrap cursor-pointer ${
+            className={`shrink-0 h-9 sm:h-auto px-3 py-1.5 text-xs font-medium rounded-lg transition-all duration-150 whitespace-nowrap cursor-pointer ${
               activeTab === 'hours'
                 ? 'bg-white text-zinc-950 font-semibold shadow-2xs'
                 : 'text-zinc-600 hover:text-zinc-900'
@@ -676,7 +677,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
               setActiveTab('audit');
               setFeedback(null);
             }}
-            className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-all duration-150 whitespace-nowrap cursor-pointer ${
+            className={`shrink-0 h-9 sm:h-auto px-3 py-1.5 text-xs font-medium rounded-lg transition-all duration-150 whitespace-nowrap cursor-pointer ${
               activeTab === 'audit'
                 ? 'bg-white text-zinc-950 font-semibold shadow-2xs'
                 : 'text-zinc-600 hover:text-zinc-900'
@@ -750,7 +751,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                     type="button"
                     onClick={() => setShowFormPassword((v) => !v)}
                     aria-label={showFormPassword ? 'Hide password' : 'Show password'}
-                    className="absolute right-2.5 top-2.5 p-1 text-zinc-400 hover:text-zinc-700 cursor-pointer"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 flex items-center justify-center rounded-lg text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/60 cursor-pointer"
                   >
                     {showFormPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
@@ -841,7 +842,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
               <h2 className="text-sm font-semibold text-zinc-950 font-display">
                 Staff Accounts
               </h2>
-              <span className="text-xs text-zinc-400 tabular-nums">
+              <span className="text-xs text-zinc-500 tabular-nums">
                 {effectiveUsers.length} total
               </span>
             </div>
@@ -869,7 +870,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                         {isSelf && (
                           <>
                             <span className="text-zinc-300" aria-hidden="true">·</span>
-                            <span className="text-zinc-400">You</span>
+                            <span className="text-zinc-500">You</span>
                           </>
                         )}
                         {u.active_status === 'Inactive' && (
@@ -915,7 +916,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                             type="button"
                             onClick={() => setConfirmDeleteUser(u.username)}
                             aria-label={`Delete user ${u.username}`}
-                            className="h-8 w-8 text-zinc-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer"
+                            className="h-9 w-9 sm:h-8 sm:w-8 text-zinc-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -992,7 +993,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
               <h2 className="text-sm font-semibold text-zinc-950 font-display">
                 Active Classes
               </h2>
-              <span className="text-xs text-zinc-400 tabular-nums">
+              <span className="text-xs text-zinc-500 tabular-nums">
                 {classes.length} sections
               </span>
             </div>
@@ -1094,7 +1095,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                                 type="button"
                                 onClick={() => setConfirmDeleteClass(cls)}
                                 aria-label={`Delete empty class ${cls}`}
-                                className="h-8 w-8 text-zinc-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer"
+                                className="h-9 w-9 sm:h-8 sm:w-8 text-zinc-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
@@ -1119,19 +1120,20 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
             <div className="flex flex-wrap items-center gap-2 flex-1">
               <div className="relative flex-1 min-w-[200px]">
-                <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-2.5 pointer-events-none" />
+                <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   value={studentSearch}
                   onChange={(e) => setStudentSearch(e.target.value)}
                   placeholder="Search student name, roll #, or section..."
-                  className="w-full h-9 pl-9 pr-8 text-xs bg-white border border-zinc-200/90 rounded-xl focus:outline-none focus:border-zinc-900"
+                  className="w-full h-10 sm:h-9 pl-9 pr-9 text-xs bg-white border border-zinc-200/90 rounded-xl placeholder:text-zinc-500 focus:outline-none focus:border-zinc-900"
                 />
                 {studentSearch && (
                   <button
                     type="button"
+                    aria-label="Clear student search"
                     onClick={() => setStudentSearch('')}
-                    className="absolute right-2.5 top-2.5 text-zinc-400 hover:text-zinc-700 cursor-pointer"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 w-7 h-7 sm:w-6 sm:h-6 flex items-center justify-center rounded-md text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/60 cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -1330,7 +1332,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                           {stu.gr_number && (
                             <>
                               <span className="text-zinc-300" aria-hidden="true">·</span>
-                              <span className="tabular-nums text-xs text-zinc-400">
+                              <span className="tabular-nums text-xs text-zinc-500">
                                 GR {stu.gr_number}
                               </span>
                             </>
@@ -1461,26 +1463,26 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                 <label htmlFor="school-hours-start" className="block text-xs font-medium text-zinc-700 mb-1.5">
                   Start Time
                 </label>
-                <input
+                <DateTimePicker
                   id="school-hours-start"
-                  type="time"
-                  required
+                  mode="time"
+                  ariaLabel="Start Time"
                   value={hoursStart}
-                  onChange={(e) => setHoursStart(e.target.value)}
-                  className="w-full h-10 px-3 text-sm tabular-nums bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900"
+                  onChange={setHoursStart}
+                  required
                 />
               </div>
               <div>
                 <label htmlFor="school-hours-end" className="block text-xs font-medium text-zinc-700 mb-1.5">
                   End Time
                 </label>
-                <input
+                <DateTimePicker
                   id="school-hours-end"
-                  type="time"
-                  required
+                  mode="time"
+                  ariaLabel="End Time"
                   value={hoursEnd}
-                  onChange={(e) => setHoursEnd(e.target.value)}
-                  className="w-full h-10 px-3 text-sm tabular-nums bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900"
+                  onChange={setHoursEnd}
+                  required
                 />
               </div>
             </div>
@@ -1542,18 +1544,18 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
               <div className="text-2xl font-semibold text-zinc-950 font-display tabular-nums mt-1">
                 {auditData && auditData.ok ? auditData.activeSessions ?? 0 : '—'}
               </div>
-              <div className="text-[11px] text-zinc-400 mt-0.5">
+              <div className="text-xs text-zinc-500 mt-0.5">
                 Signed-in devices right now
               </div>
             </div>
             <div className="px-5 py-4">
               <div className="text-xs font-medium text-zinc-500">Protected Staff Accounts</div>
-              <div className="text-2xl font-semibold text-teal-700 font-display tabular-nums mt-1">
+              <div className="text-2xl font-semibold text-zinc-950 font-display tabular-nums mt-1">
                 {auditData && auditData.ok
                   ? `${auditData.hashedUsersCount ?? 0} / ${auditData.totalUsersCount ?? users.length}`
                   : '—'}
               </div>
-              <div className="text-[11px] text-zinc-400 mt-0.5">
+              <div className="text-xs text-zinc-500 mt-0.5">
                 Salted password hashes verified
               </div>
             </div>
@@ -1562,7 +1564,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
               <div className="text-2xl font-semibold text-zinc-950 font-display tabular-nums mt-1">
                 {auditData && auditData.ok ? (auditData.recentEvents || []).length : '—'}
               </div>
-              <div className="text-[11px] text-zinc-400 mt-0.5">
+              <div className="text-xs text-zinc-500 mt-0.5">
                 Latest server security trail (up to 50)
               </div>
             </div>
@@ -1630,21 +1632,21 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
               </div>
 
               <div className="relative w-full md:w-64">
-                <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   aria-label="Search security audit events"
                   value={auditSearch}
                   onChange={(e) => setAuditSearch(e.target.value)}
                   placeholder="Filter by staff, event, or detail..."
-                  className="w-full h-8 pl-8 pr-7 text-xs bg-white border border-zinc-200/90 rounded-lg text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900"
+                  className="w-full h-9 sm:h-8 pl-8 pr-8 text-xs bg-white border border-zinc-200/90 rounded-lg text-zinc-900 placeholder:text-zinc-500 focus:outline-none focus:border-zinc-900"
                 />
                 {auditSearch && (
                   <button
                     type="button"
                     onClick={() => setAuditSearch('')}
                     aria-label="Clear audit search"
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 cursor-pointer"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 w-7 h-7 sm:w-6 sm:h-6 flex items-center justify-center rounded-md text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/60 cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -1671,7 +1673,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
-                    <tr className="border-b border-zinc-100 text-[11px] font-semibold uppercase tracking-wider text-zinc-400 bg-zinc-50/40">
+                    <tr className="border-b border-zinc-100 text-xs font-semibold uppercase tracking-wider text-zinc-500 bg-zinc-50/40">
                       <th className="py-2.5 px-5 whitespace-nowrap">Time</th>
                       <th className="py-2.5 px-4 whitespace-nowrap">Event</th>
                       <th className="py-2.5 px-4 whitespace-nowrap">Staff</th>
@@ -1684,7 +1686,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                       const meta = formatAuditEventMeta(ev.type);
                       const toneClass =
                         meta.tone === 'teal'
-                          ? 'text-teal-700 font-semibold'
+                          ? 'text-zinc-950 font-semibold'
                           : meta.tone === 'amber'
                             ? 'text-amber-700 font-semibold'
                             : meta.tone === 'rose'
@@ -1713,7 +1715,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                           <td className="py-3 px-4 text-zinc-600 max-w-md">
                             {ev.detail}
                           </td>
-                          <td className="py-3 px-5 text-right text-zinc-400 tabular-nums whitespace-nowrap">
+                          <td className="py-3 px-5 text-right text-zinc-500 tabular-nums whitespace-nowrap">
                             {ev.ipMasked || '—'}
                           </td>
                         </tr>

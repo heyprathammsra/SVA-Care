@@ -30,6 +30,15 @@ import {
   getTodayLocalDateString,
 } from './seedData.ts';
 import { stripRichFormatting } from './richText.ts';
+import type { MonthlyPrincipalReportData } from './principalReport.ts';
+import {
+  formatBursarQty,
+  type BursarMonthlyStockReportData,
+} from './bursarStockReport.ts';
+import {
+  COMIC_NEUE_BOLD_BASE64,
+  COMIC_NEUE_REGULAR_BASE64,
+} from './comicNeueFonts.ts';
 
 export type PrintReportConfig =
   | {
@@ -54,6 +63,18 @@ export type PrintReportConfig =
       type: 'single-visit';
       student: StudentRecord;
       visit: VisitRecord;
+      staffName?: string;
+      nurseName?: string;
+    }
+  | {
+      type: 'monthly-principal-report';
+      report: MonthlyPrincipalReportData;
+      staffName?: string;
+      nurseName?: string;
+    }
+  | {
+      type: 'monthly-bursar-stock-report';
+      report: BursarMonthlyStockReportData;
       staffName?: string;
       nurseName?: string;
     };
@@ -117,6 +138,12 @@ export function getPrintReportPdfFilename(config: PrintReportConfig): string {
   if (config.type === 'student-history') {
     const sanitizedName = config.student.full_name.replace(/[^a-zA-Z0-9]/g, '_');
     return `Health-History-${sanitizedName}-${config.student.roll_number}.pdf`;
+  }
+  if (config.type === 'monthly-principal-report') {
+    return `Health-and-Infirmary-Log-${config.report.month}.pdf`;
+  }
+  if (config.type === 'monthly-bursar-stock-report') {
+    return `Monthly-Stock-Report-${config.report.month}.pdf`;
   }
   const sanitizedName = config.student.full_name.replace(/[^a-zA-Z0-9]/g, '_');
   return `Visit-Slip-${sanitizedName}-${config.visit.visit_id}.pdf`;
@@ -231,7 +258,7 @@ function drawPortraitLetterhead(
   doc.text('Official Health Record', pageWidth - margin, 41, { align: 'right' });
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
+  doc.setFontSize(9);
   doc.setTextColor(82, 82, 91);
   doc.text(`Generated: ${todayIso}`, pageWidth - margin, 54, { align: 'right' });
 
@@ -240,7 +267,7 @@ function drawPortraitLetterhead(
   doc.line(margin, 72, pageWidth - margin, 72);
 
   if (subtitle) {
-    doc.setFontSize(8.5);
+    doc.setFontSize(9);
     doc.setTextColor(113, 113, 122);
     doc.text(pdfSafeText(subtitle), margin, 84);
     return 94;
@@ -253,12 +280,12 @@ function drawPortraitRunningHeader(doc: jsPDF, subtitle: string, todayIso: strin
   const pageWidth = doc.internal.pageSize.getWidth();
   const margin = PORTRAIT_MARGIN;
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.8);
+  doc.setFontSize(9);
   doc.setTextColor(24, 24, 27);
   doc.text(`${pdfSafeText(SCHOOL_NAME)} | ${pdfSafeText(subtitle)}`, margin, 26);
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.2);
+  doc.setFontSize(9);
   doc.setTextColor(113, 113, 122);
   doc.text(`Generated: ${todayIso}`, pageWidth - margin, 26, { align: 'right' });
 
@@ -272,7 +299,8 @@ function drawPortraitSignatures(
   startY: number,
   staffName: string,
   runningHeaderSubtitle?: string,
-  todayIso?: string
+  todayIso?: string,
+  includeBursar = true
 ): void {
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
@@ -289,13 +317,18 @@ function drawPortraitSignatures(
   }
 
   const usableW = pageWidth - margin * 2;
-  const boxWidth = 154;
-  const gap = (usableW - boxWidth * 3) / 2;
-  const cols = [
-    { label: 'Nurse', sub: staffName ? pdfSafeText(staffName) : '', x: margin },
-    { label: 'Bursar', sub: '', x: margin + boxWidth + gap },
-    { label: 'Principal', sub: '', x: margin + (boxWidth + gap) * 2 },
-  ];
+  const boxWidth = includeBursar ? 154 : 196;
+  const gap = includeBursar ? (usableW - boxWidth * 3) / 2 : usableW - boxWidth * 2;
+  const cols = includeBursar
+    ? [
+        { label: 'Nurse', sub: staffName ? pdfSafeText(staffName) : '', x: margin },
+        { label: 'Bursar', sub: '', x: margin + boxWidth + gap },
+        { label: 'Principal', sub: '', x: margin + (boxWidth + gap) * 2 },
+      ]
+    : [
+        { label: 'Nurse', sub: staffName ? pdfSafeText(staffName) : '', x: margin },
+        { label: 'Principal', sub: '', x: margin + boxWidth + gap },
+      ];
 
   cols.forEach((col) => {
     // Open signing space above the line (y to y + 36)
@@ -310,7 +343,7 @@ function drawPortraitSignatures(
 
     if (col.sub) {
       doc.setFont('helvetica', 'normal');
-      doc.setFontSize(8);
+      doc.setFontSize(9);
       doc.setTextColor(113, 113, 122);
       doc.text(col.sub, col.x, y + 60, { maxWidth: boxWidth });
     }
@@ -330,7 +363,7 @@ function stampPortraitFooters(doc: jsPDF): void {
     doc.line(margin, pageHeight - 36, pageWidth - margin, pageHeight - 36);
 
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8);
+    doc.setFontSize(9);
     doc.setTextColor(161, 161, 170);
     doc.text(
       `${pdfSafeText(SCHOOL_NAME)} | Confidential Student Health Record`,
@@ -367,6 +400,207 @@ export function buildPrintReportPdfDoc(
   const margin = PORTRAIT_MARGIN;
   const contentWidth = pageWidth - margin * 2;
 
+  // REPORT TYPE 0: BURSAR MONTHLY STOCK REPORT (exact format from report_for_bursar_542b2026.pdf)
+  if (config.type === 'monthly-bursar-stock-report') {
+    const r = config.report;
+    const gold: [number, number, number] = [255, 192, 0]; // #FFC000
+    const navy: [number, number, number] = [0, 32, 96]; // #002060
+    const textNavy: [number, number, number] = [22, 54, 93]; // #16365D
+    const altFill: [number, number, number] = [246, 248, 250]; // #F6F8FA
+    const borderGray: [number, number, number] = [170, 182, 195]; // #AAB6C3
+
+    // Register Comic Neue (OFL Comic Sans-style font) strictly for the Bursar report
+    doc.addFileToVFS('ComicNeue-Regular.ttf', COMIC_NEUE_REGULAR_BASE64);
+    doc.addFont('ComicNeue-Regular.ttf', 'ComicNeue', 'normal', 'WinAnsiEncoding');
+    doc.addFileToVFS('ComicNeue-Bold.ttf', COMIC_NEUE_BOLD_BASE64);
+    doc.addFont('ComicNeue-Bold.ttf', 'ComicNeue', 'bold', 'WinAnsiEncoding');
+    const bursarFont = 'ComicNeue';
+
+    const bannerH = 42;
+    const bannerY = 26;
+    doc.setFillColor(gold[0], gold[1], gold[2]);
+    doc.rect(margin, bannerY, contentWidth, bannerH, 'F');
+
+    doc.setFont(bursarFont, 'bold');
+    doc.setFontSize(13.5);
+    doc.setTextColor(textNavy[0], textNavy[1], textNavy[2]);
+    doc.text(`MONTHLY STOCK REPORT - ${pdfSafeText(r.monthLabelUpper)}`, pageWidth / 2, bannerY + 18, {
+      align: 'center',
+    });
+
+    doc.setFont(bursarFont, 'normal');
+    doc.setFontSize(9);
+    doc.setTextColor(textNavy[0], textNavy[1], textNavy[2]);
+    doc.text(`${pdfSafeText(SCHOOL_NAME)} | School Infirmary & Student Health`, pageWidth / 2, bannerY + 33, {
+      align: 'center',
+    });
+
+    const tableBody: RowInput[] =
+      r.rows.length > 0
+        ? r.rows.map((row) => [
+            String(row.serialNo),
+            pdfSafeText(row.medicineName),
+            formatBursarQty(row.openingBalance),
+            formatBursarQty(row.receivedInMonth),
+            formatBursarQty(row.totalStock),
+            row.issuedInMonth === 0 ? '-' : formatBursarQty(row.issuedInMonth),
+            pdfSafeText(row.balanceDisplay),
+          ])
+        : [[
+            {
+              content: 'No medicine stock records available for this month.',
+              colSpan: 7,
+              styles: { halign: 'center' as const, fontStyle: 'normal' as const, textColor: [113, 113, 122] },
+            },
+          ]];
+
+    const colWidths = {
+      0: { cellWidth: contentWidth * 0.07, halign: 'center' as const },
+      1: { cellWidth: contentWidth * 0.23, halign: 'left' as const },
+      2: { cellWidth: contentWidth * 0.21, halign: 'center' as const },
+      3: { cellWidth: contentWidth * 0.18, halign: 'center' as const },
+      4: { cellWidth: contentWidth * 0.10, halign: 'center' as const },
+      5: { cellWidth: contentWidth * 0.08, halign: 'center' as const },
+      6: { cellWidth: 'auto' as const, halign: 'right' as const },
+    };
+
+    // Enforce minimum 9pt (12px) across the entire Bursar stock report
+    const compactPad = 3.5;
+    const bodyFontSize = 9;
+
+    autoTable(doc, {
+      startY: bannerY + bannerH + 10,
+      margin: { top: 34, left: margin, right: margin, bottom: 30 },
+      head: [[
+        'S. No.',
+        'Medicine Name',
+        `Balance Stock of ${pdfSafeText(r.previousMonthName)}`,
+        `Received in ${pdfSafeText(r.monthName)}`,
+        'Total Stock',
+        'Issued',
+        'Balance',
+      ]],
+      body: tableBody,
+      theme: 'grid',
+      showHead: 'everyPage',
+      rowPageBreak: 'avoid',
+      styles: {
+        font: bursarFont,
+        fontSize: bodyFontSize,
+        textColor: [24, 24, 27],
+        lineColor: borderGray,
+        lineWidth: 0.45,
+        valign: 'middle',
+        cellPadding: { top: compactPad, right: 3.5, bottom: compactPad, left: 3.5 },
+      },
+      headStyles: {
+        font: bursarFont,
+        fillColor: navy,
+        textColor: [255, 255, 255],
+        fontStyle: 'bold',
+        fontSize: 9,
+        lineColor: borderGray,
+        lineWidth: 0.45,
+        valign: 'middle',
+        halign: 'center',
+        cellPadding: { top: 4.5, right: 2.5, bottom: 4.5, left: 2.5 },
+      },
+      alternateRowStyles: {
+        fillColor: altFill,
+      },
+      columnStyles: colWidths,
+      didParseCell: (data) => {
+        if (data.section === 'head') {
+          data.cell.styles.halign = data.column.index === 1 ? 'left' : 'center';
+        }
+      },
+    });
+
+    let curY = (doc.lastAutoTable?.finalY ?? bannerY + bannerH + 200) + 22;
+    const pageH = doc.internal.pageSize.getHeight();
+    const neededSignH = r.studentMedicines.length > 0 ? 40 + r.studentMedicines.length * 14 : 30;
+    if (curY + neededSignH > pageH - 28) {
+      doc.addPage();
+      curY = 44;
+    }
+
+    // Nurse / Bursar / Principal sign-off row directly beneath the table (matching reference PDF)
+    const signBoxW = 148;
+    const signGap = (contentWidth - signBoxW * 3) / 2;
+    const signCols = [
+      { label: 'Nurse', x: margin },
+      { label: 'Bursar', x: margin + signBoxW + signGap },
+      { label: 'Principal', x: margin + (signBoxW + signGap) * 2 },
+    ];
+    signCols.forEach((sc) => {
+      doc.setDrawColor(textNavy[0], textNavy[1], textNavy[2]);
+      doc.setLineWidth(0.65);
+      doc.line(sc.x, curY, sc.x + signBoxW, curY);
+      doc.setFont(bursarFont, 'bold');
+      doc.setFontSize(9);
+      doc.setTextColor(textNavy[0], textNavy[1], textNavy[2]);
+      doc.text(sc.label, sc.x, curY + 12);
+    });
+
+    curY += 24;
+
+    // Optional bottom Student-Specific / Personal Medicines sub-table
+    if (r.studentMedicines.length > 0) {
+      const subW = contentWidth * 0.9;
+      autoTable(doc, {
+        startY: curY,
+        margin: { top: 34, left: margin, right: pageWidth - margin - subW, bottom: 28 },
+        head: [[
+          'Medicine Name',
+          'Student Name',
+          `Received in ${pdfSafeText(r.monthName)}`,
+          'Issued',
+          'Balance',
+        ]],
+        body: r.studentMedicines.map((sm) => [
+          pdfSafeText(sm.medicineName),
+          pdfSafeText(sm.studentName),
+          formatBursarQty(sm.receivedInMonth),
+          formatBursarQty(sm.issuedInMonth),
+          formatBursarQty(sm.balance),
+        ]),
+        theme: 'grid',
+        showHead: 'everyPage',
+        rowPageBreak: 'avoid',
+        styles: {
+          font: bursarFont,
+          fontSize: 9,
+          textColor: [24, 24, 27],
+          lineColor: borderGray,
+          lineWidth: 0.45,
+          valign: 'middle',
+          cellPadding: { top: 3.2, right: 4, bottom: 3.2, left: 4 },
+        },
+        headStyles: {
+          font: bursarFont,
+          fillColor: navy,
+          textColor: [255, 255, 255],
+          fontStyle: 'bold',
+          fontSize: 9,
+          lineColor: borderGray,
+          lineWidth: 0.45,
+        },
+        alternateRowStyles: {
+          fillColor: altFill,
+        },
+        columnStyles: {
+          0: { cellWidth: subW * 0.34, halign: 'left' },
+          1: { cellWidth: subW * 0.24, halign: 'left' },
+          2: { cellWidth: subW * 0.16, halign: 'center' },
+          3: { cellWidth: subW * 0.13, halign: 'center' },
+          4: { cellWidth: 'auto', halign: 'center' },
+        },
+      });
+    }
+
+    return { doc, filename };
+  }
+
   let y = drawPortraitLetterhead(doc, todayIso, undefined, logoDataUrl);
 
   if (config.type === 'daily-log') {
@@ -384,12 +618,12 @@ export function buildPrintReportPdfDoc(
     doc.text('Daily Student Infirmary Log', margin + 10, y + 15);
 
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8.2);
+    doc.setFontSize(9);
     doc.setTextColor(113, 113, 122);
     doc.text('Chronological infirmary attendance register', margin + 10, y + 27.5);
 
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.6);
+    doc.setFontSize(9);
     doc.setTextColor(17, 17, 17);
     doc.text(
       `Date: ${config.date}  |  Total Visits: ${config.entries.length}`,
@@ -436,8 +670,8 @@ export function buildPrintReportPdfDoc(
       // Total contentWidth = 539.28pt (24+52+110+66+82+102 = 436pt; auto Medicine = 103.28pt)
       const dailyColumnStyles = {
         0: { cellWidth: 24, halign: 'center' as const, cellPadding: { top: 6.5, right: 4, bottom: 6.5, left: 4 }, textColor: [113, 113, 122] as [number, number, number] },
-        1: { cellWidth: 52, halign: 'left' as const, textColor: [82, 82, 91] as [number, number, number] },
-        2: { cellWidth: 110, halign: 'left' as const, fontStyle: 'bold' as const },
+        1: { cellWidth: 56, halign: 'left' as const, textColor: [82, 82, 91] as [number, number, number] },
+        2: { cellWidth: 106, halign: 'left' as const, fontStyle: 'bold' as const },
         3: { cellWidth: 66, halign: 'left' as const, textColor: [82, 82, 91] as [number, number, number] },
         4: { cellWidth: 82, halign: 'left' as const },
         5: { cellWidth: 102, halign: 'left' as const },
@@ -454,7 +688,7 @@ export function buildPrintReportPdfDoc(
         rowPageBreak: 'avoid',
         styles: {
           font: 'helvetica',
-          fontSize: 7.8,
+          fontSize: 9,
           cellPadding: { top: 6.5, right: 8, bottom: 6.5, left: 6 },
           textColor: [24, 24, 27],
           lineColor: [228, 228, 231],
@@ -466,7 +700,7 @@ export function buildPrintReportPdfDoc(
           fillColor: [245, 245, 246],
           textColor: [17, 17, 17],
           fontStyle: 'bold',
-          fontSize: 7.8,
+          fontSize: 9,
           cellPadding: { top: 7, right: 8, bottom: 7, left: 6 },
           lineColor: [24, 24, 27],
           lineWidth: { top: 0.4, bottom: 1 },
@@ -534,7 +768,7 @@ export function buildPrintReportPdfDoc(
     doc.text(pdfSafeText(titleText), margin + 10, y + 15.5);
 
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8.5);
+    doc.setFontSize(9);
     doc.setTextColor(82, 82, 91);
     doc.text(`Total Visits: ${config.visits.length}`, pageWidth - margin - 10, y + 15.5, {
       align: 'right',
@@ -548,7 +782,7 @@ export function buildPrintReportPdfDoc(
     const valY = y + 45;
 
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.8);
+    doc.setFontSize(9);
     doc.setTextColor(113, 113, 122);
     doc.text('Student Name', margin + 10, labelY);
     doc.text('Class & Roll Number', margin + 10 + colW, labelY);
@@ -595,7 +829,7 @@ export function buildPrintReportPdfDoc(
       doc.setDrawColor(228, 228, 231);
       doc.line(margin + 10, y + 54, pageWidth - margin - 10, y + 54);
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(8);
+      doc.setFontSize(9);
       doc.setTextColor(39, 39, 42);
       doc.text(pdfSafeText(profileText), margin + 10, y + 66, {
         maxWidth: contentWidth - 20,
@@ -647,7 +881,7 @@ export function buildPrintReportPdfDoc(
         rowPageBreak: 'avoid',
         styles: {
           font: 'helvetica',
-          fontSize: 8.3,
+          fontSize: 9,
           cellPadding: { top: 6, right: 6, bottom: 6, left: 6 },
           textColor: [24, 24, 27],
           lineColor: [228, 228, 231],
@@ -659,7 +893,7 @@ export function buildPrintReportPdfDoc(
           fillColor: [245, 245, 246],
           textColor: [17, 17, 17],
           fontStyle: 'bold',
-          fontSize: 8.2,
+          fontSize: 9,
           cellPadding: { top: 6.5, right: 6, bottom: 6.5, left: 6 },
           lineColor: [24, 24, 27],
           lineWidth: { top: 0.4, bottom: 1 },
@@ -697,7 +931,235 @@ export function buildPrintReportPdfDoc(
     return { doc, filename };
   }
 
-  // REPORT TYPE 3: SINGLE VISIT SLIP
+  // REPORT TYPE 3: MONTHLY PRINCIPAL REPORT (HEALTH AND INFIRMARY LOG)
+  if (config.type === 'monthly-principal-report') {
+    const r = config.report;
+    const ink: [number, number, number] = [24, 24, 27];
+    const bodyText: [number, number, number] = [63, 63, 70];
+    const muted: [number, number, number] = [113, 113, 122];
+    const rule: [number, number, number] = [212, 212, 216];
+    const softRule: [number, number, number] = [235, 235, 238];
+
+    y += 20;
+
+    // Minimal Title
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(14.5);
+    doc.setTextColor(ink[0], ink[1], ink[2]);
+    doc.text('Health and Infirmary Log', margin, y + 12);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9.5);
+    doc.setTextColor(muted[0], muted[1], muted[2]);
+    doc.text(pdfSafeText(r.monthLabel), pageWidth - margin, y + 12, { align: 'right' });
+
+    doc.setDrawColor(rule[0], rule[1], rule[2]);
+    doc.setLineWidth(0.6);
+    doc.line(margin, y + 21, pageWidth - margin, y + 21);
+
+    y += 42;
+
+    // Part 1: Minimal Summary Table (Hairline Horizontal Rules Only)
+    const summaryBody: RowInput[] = r.rows.map((row) => [
+      pdfSafeText(row.parameter),
+      String(row.currentCount),
+      String(row.previousCount),
+      String(row.referralCount),
+    ]);
+
+    const summaryColStyles = {
+      0: { cellWidth: contentWidth * 0.46, halign: 'left' as const },
+      1: { cellWidth: contentWidth * 0.18, halign: 'right' as const },
+      2: { cellWidth: contentWidth * 0.18, halign: 'right' as const },
+      3: { cellWidth: 'auto' as const, halign: 'right' as const },
+    };
+
+    autoTable(doc, {
+      startY: y,
+      margin: { top: 48, left: margin, right: margin, bottom: 52 },
+      head: [
+        [
+          'Medical Parameter',
+          `Current Month Count\n${pdfSafeText(r.monthName)}`,
+          `Previous Month Count\n${pdfSafeText(r.previousMonthName)}`,
+          'Action Taken /\nHospital Referrals',
+        ],
+      ],
+      body: summaryBody,
+      theme: 'plain',
+      showHead: 'everyPage',
+      rowPageBreak: 'avoid',
+      styles: {
+        font: 'helvetica',
+        fontSize: 9.6,
+        fillColor: [255, 255, 255],
+        cellPadding: { top: 11, right: 6, bottom: 11, left: 6 },
+        textColor: ink,
+        lineColor: softRule,
+        lineWidth: { bottom: 0.5 },
+        valign: 'middle',
+      },
+      headStyles: {
+        fillColor: [255, 255, 255],
+        textColor: [82, 82, 91],
+        fontStyle: 'normal',
+        fontSize: 9,
+        cellPadding: { top: 8, right: 6, bottom: 8, left: 6 },
+        lineColor: rule,
+        lineWidth: { bottom: 0.6 },
+        valign: 'bottom',
+      },
+      columnStyles: summaryColStyles,
+      didParseCell: (data) => {
+        if (data.section === 'head') {
+          const cs = summaryColStyles[data.column.index as keyof typeof summaryColStyles];
+          if (cs?.halign) data.cell.styles.halign = cs.halign;
+          data.cell.styles.fillColor = [255, 255, 255];
+          if (data.column.index === 0) {
+            data.cell.styles.cellPadding = { top: 8, right: 12, bottom: 8, left: 0 };
+          }
+          if (data.column.index === 3) {
+            data.cell.styles.cellPadding = { top: 8, right: 0, bottom: 8, left: 6 };
+          }
+        }
+        if (data.section === 'body') {
+          data.cell.styles.fillColor = [255, 255, 255];
+          if (data.column.index === 0) {
+            data.cell.styles.fontStyle = 'normal';
+            data.cell.styles.fontSize = 9.6;
+            data.cell.styles.textColor = [39, 39, 42];
+            data.cell.styles.cellPadding = { top: 11, right: 12, bottom: 11, left: 0 };
+          }
+          if (data.column.index === 1) {
+            data.cell.styles.fontStyle = 'bold';
+            data.cell.styles.fontSize = 10.8;
+            data.cell.styles.textColor = ink;
+          }
+          if (data.column.index === 2) {
+            data.cell.styles.fontStyle = 'normal';
+            data.cell.styles.fontSize = 10.8;
+            data.cell.styles.textColor = muted;
+          }
+          if (data.column.index === 3) {
+            const countVal = r.rows[data.row.index].referralCount;
+            data.cell.styles.fontSize = 10.8;
+            data.cell.styles.fontStyle = 'normal';
+            data.cell.styles.textColor = countVal > 0 ? ink : [161, 161, 170];
+            data.cell.styles.cellPadding = { top: 11, right: 0, bottom: 11, left: 6 };
+          }
+        }
+      },
+    });
+
+    y = (doc.lastAutoTable?.finalY ?? y + 130) + 34;
+
+    // Part 2: Minimal Common Illnesses / Cases Reported
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.setTextColor(ink[0], ink[1], ink[2]);
+    doc.text('Common Illnesses / Cases Reported', margin, y);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9);
+    doc.setTextColor(muted[0], muted[1], muted[2]);
+    doc.text(pdfSafeText(r.monthName), pageWidth - margin, y, { align: 'right' });
+
+    doc.setDrawColor(rule[0], rule[1], rule[2]);
+    doc.setLineWidth(0.6);
+    doc.line(margin, y + 6, pageWidth - margin, y + 6);
+
+    y += 26;
+
+    const colGap = 36;
+    const gridColW = (contentWidth - colGap) / 2;
+    const pageHeight = doc.internal.pageSize.getHeight();
+
+    r.rows.forEach((row) => {
+      const items = row.cases.map((c) => ({
+        label: pdfSafeText(c.label),
+        count: c.count,
+        isOther: false,
+      }));
+      if (row.otherCasesCount > 0) {
+        items.push({ label: 'Other', count: row.otherCasesCount, isOther: true });
+      }
+      const neededH = items.length === 0 ? 28 : 22 + Math.ceil(items.length / 2) * 19;
+
+      if (y + neededH > pageHeight - 52) {
+        doc.addPage();
+        drawPortraitRunningHeader(
+          doc,
+          `Health and Infirmary Log (${r.monthLabel}) - Cont.`,
+          todayIso
+        );
+        y = 54;
+      }
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9.1);
+      doc.setTextColor(39, 39, 42);
+      doc.text(pdfSafeText(row.parameter), margin, y);
+
+      if (items.length === 0) {
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(9.2);
+        doc.setTextColor(161, 161, 170);
+        doc.text('0', pageWidth - margin, y, { align: 'right' });
+        doc.setDrawColor(softRule[0], softRule[1], softRule[2]);
+        doc.setLineWidth(0.5);
+        doc.line(margin, y + 6, pageWidth - margin, y + 6);
+        y += 26;
+        return;
+      }
+
+      doc.setDrawColor(softRule[0], softRule[1], softRule[2]);
+      doc.setLineWidth(0.5);
+      doc.line(margin, y + 5.5, pageWidth - margin, y + 5.5);
+      y += 9;
+
+      const rowCount = Math.ceil(items.length / 2);
+      for (let i = 0; i < rowCount; i++) {
+        const lineY = y + 11.5 + i * 19;
+        const pairs = [
+          { item: items[i * 2], x: margin },
+          { item: items[i * 2 + 1], x: margin + gridColW + colGap },
+        ];
+
+        pairs.forEach(({ item, x }) => {
+          if (!item) return;
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(9);
+          doc.setTextColor(
+            item.isOther ? 113 : bodyText[0],
+            item.isOther ? 113 : bodyText[1],
+            item.isOther ? 122 : bodyText[2]
+          );
+          doc.text(item.label, x, lineY, { maxWidth: gridColW - 32 });
+
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(9);
+          doc.setTextColor(
+            item.isOther ? 82 : ink[0],
+            item.isOther ? 82 : ink[1],
+            item.isOther ? 91 : ink[2]
+          );
+          doc.text(String(item.count), x + gridColW, lineY, { align: 'right' });
+
+          doc.setDrawColor(244, 244, 245);
+          doc.setLineWidth(0.4);
+          doc.line(x, lineY + 4.5, x + gridColW, lineY + 4.5);
+        });
+      }
+
+      y += rowCount * 19 + 20;
+    });
+
+    // No sign-off block on the Principal Report
+    stampPortraitFooters(doc);
+    return { doc, filename };
+  }
+
+  // REPORT TYPE 4: SINGLE VISIT SLIP
   doc.setFillColor(250, 250, 251);
   doc.rect(margin, y, contentWidth, 38, 'F');
   doc.setDrawColor(228, 228, 231);
@@ -711,12 +1173,12 @@ export function buildPrintReportPdfDoc(
   doc.text('Individual Student Infirmary Visit Slip', margin + 10, y + 15.5);
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.2);
+  doc.setFontSize(9);
   doc.setTextColor(113, 113, 122);
   doc.text(`Visit ID: ${pdfSafeText(config.visit.visit_id)}`, margin + 10, y + 28.5);
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.8);
+  doc.setFontSize(9);
   doc.setTextColor(17, 17, 17);
   doc.text(
     `Date: ${extractDatePart(config.visit.visit_datetime)}   |   Time: ${formatTimeFromDatetime(config.visit.visit_datetime)}`,
@@ -816,7 +1278,7 @@ function drawLandscapeSheetHeader(
   doc.text(pdfSafeText(SCHOOL_NAME), titleX, 37);
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.2);
+  doc.setFontSize(9);
   doc.setTextColor(113, 113, 122);
   doc.text('School Infirmary & Student Health', titleX, 50);
 
@@ -826,7 +1288,7 @@ function drawLandscapeSheetHeader(
   doc.text(pdfSafeText(title), pageWidth - margin, 37, { align: 'right' });
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
+  doc.setFontSize(9);
   doc.setTextColor(113, 113, 122);
   const note = confidentialNote || 'Confidential School Medical Register';
   doc.text(
@@ -896,7 +1358,7 @@ function renderLandscapeSectionTable(
     rowPageBreak: 'avoid',
     styles: {
       font: 'helvetica',
-      fontSize: 7.8,
+      fontSize: 9,
       cellPadding: { top: 6, right: 8, bottom: 6, left: 6 },
       textColor: [24, 24, 27],
       lineColor: [228, 228, 231],
@@ -908,7 +1370,7 @@ function renderLandscapeSectionTable(
       fillColor: [245, 245, 246],
       textColor: [17, 17, 17],
       fontStyle: 'bold',
-      fontSize: 7.8,
+      fontSize: 9,
       cellPadding: { top: 6.5, right: 8, bottom: 6.5, left: 6 },
       lineColor: [24, 24, 27],
       lineWidth: { top: 0.4, bottom: 1 },
@@ -929,7 +1391,7 @@ function renderLandscapeSectionTable(
       if (data.pageNumber > 1) {
         const pageWidth = doc.internal.pageSize.getWidth();
         doc.setFont('helvetica', 'bold');
-        doc.setFontSize(8.5);
+        doc.setFontSize(9);
         doc.setTextColor(17, 17, 17);
         doc.text(
           `${pdfSafeText(SCHOOL_NAME)}  |  ${pdfSafeText(options.title)} (Cont.)`,
@@ -937,7 +1399,7 @@ function renderLandscapeSectionTable(
           28
         );
         doc.setFont('helvetica', 'normal');
-        doc.setFontSize(8);
+        doc.setFontSize(9);
         doc.setTextColor(113, 113, 122);
         doc.text(pdfSafeText(options.generatedStr), pageWidth - margin, 28, { align: 'right' });
         doc.setDrawColor(228, 228, 231);
@@ -970,11 +1432,11 @@ function drawLandscapeSignatures(
   if (y + neededHeight > pageHeight - 34) {
     doc.addPage();
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.5);
+    doc.setFontSize(9);
     doc.setTextColor(17, 17, 17);
     doc.text(`${pdfSafeText(SCHOOL_NAME)}  |  ${pdfSafeText(title)} (Cont.)`, margin, 28);
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8);
+    doc.setFontSize(9);
     doc.setTextColor(113, 113, 122);
     doc.text(pdfSafeText(generatedStr), pageWidth - margin, 28, { align: 'right' });
     doc.setDrawColor(228, 228, 231);
@@ -1017,7 +1479,7 @@ function stampLandscapeFooters(doc: jsPDF): void {
     doc.line(margin, pageHeight - 30, pageWidth - margin, pageHeight - 30);
 
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.6);
+    doc.setFontSize(9);
     doc.setTextColor(113, 113, 122);
     doc.text(
       `${pdfSafeText(SCHOOL_NAME)}  |  Confidential School Medical Register`,
@@ -1334,32 +1796,30 @@ export function buildSheetPdfDoc(
       title: 'Infirmary Supplies & Items Inventory',
       recordCount: sorted.length,
       generatedStr,
-      head: ['Sr', 'Item ID', 'Item Name', 'Category', 'Current Stock', 'Unit', 'Min Alert', 'Status', 'Notes'],
+      head: ['Sr', 'Item Name', 'Category', 'Current Stock', 'Unit', 'Min Alert', 'Status', 'Notes'],
       body: sorted.map((it, idx) => {
         const st = getStockStatus(it.current_stock, it.min_stock_alert);
         const statusLabel = st === 'out' ? 'Out of Stock' : st === 'low' ? 'Low Stock' : 'In Stock';
         return [
           String(idx + 1),
-          pdfSafeText(it.item_id),
           pdfSafeText(it.name),
           pdfSafeOrDash(it.category || 'First Aid'),
           String(Number(it.current_stock) || 0),
           pdfSafeOrDash(it.unit || 'pcs'),
           String(Number(it.min_stock_alert) || 0),
           statusLabel,
-          pdfSafeOrDash(it.notes),
+          pdfSafeText(it.notes),
         ];
       }),
       columnStyles: {
         0: { cellWidth: 28, halign: 'center' },
-        1: { cellWidth: 78, halign: 'left' },
-        2: { cellWidth: 148, halign: 'left' },
-        3: { cellWidth: 104, halign: 'left' },
-        4: { cellWidth: 72, halign: 'right' },
-        5: { cellWidth: 58, halign: 'left' },
-        6: { cellWidth: 60, halign: 'right' },
-        7: { cellWidth: 72, halign: 'center' },
-        8: { cellWidth: 'auto', halign: 'left' },
+        1: { cellWidth: 182, halign: 'left' },
+        2: { cellWidth: 112, halign: 'left' },
+        3: { cellWidth: 74, halign: 'right' },
+        4: { cellWidth: 64, halign: 'left' },
+        5: { cellWidth: 62, halign: 'right' },
+        6: { cellWidth: 78, halign: 'center' },
+        7: { cellWidth: 'auto', halign: 'left' },
       },
       emptyMessage: 'No infirmary items tracked yet.',
       startOnNewPage: nextNewPage(),
@@ -1375,28 +1835,26 @@ export function buildSheetPdfDoc(
       title: 'Infirmary Bills & Pharmacy Receipts',
       recordCount: sorted.length,
       generatedStr,
-      head: ['Sr', 'Bill ID', 'Bill Date', 'Invoice / Bill No.', 'Vendor / Pharmacy', 'Category', 'Amount', 'Receipt Photo', 'Notes'],
+      head: ['Sr', 'Bill Date', 'Invoice / Bill No.', 'Vendor / Pharmacy', 'Category', 'Amount', 'Receipt Photo', 'Notes'],
       body: sorted.map((b, idx) => [
         String(idx + 1),
-        pdfSafeText(b.bill_id),
         extractDatePart(b.bill_date),
-        pdfSafeOrDash(b.bill_number),
+        pdfSafeText(b.bill_number),
         pdfSafeText(b.vendor_name),
         pdfSafeText(b.category),
         formatInrPdf(b.total_amount),
-        b.image_url ? 'Drive Link Attached' : b.image_data_url ? 'Attached in App' : '-',
-        pdfSafeOrDash(b.notes),
+        b.image_url ? 'Drive Link Attached' : b.image_data_url ? 'Attached in App' : '',
+        pdfSafeText(b.notes),
       ]),
       columnStyles: {
-        0: { cellWidth: 26, halign: 'center' },
-        1: { cellWidth: 74, halign: 'left' },
-        2: { cellWidth: 64, halign: 'left' },
-        3: { cellWidth: 86, halign: 'left' },
-        4: { cellWidth: 132, halign: 'left' },
-        5: { cellWidth: 68, halign: 'center' },
-        6: { cellWidth: 74, halign: 'right' },
-        7: { cellWidth: 88, halign: 'center' },
-        8: { cellWidth: 'auto', halign: 'left' },
+        0: { cellWidth: 28, halign: 'center' },
+        1: { cellWidth: 68, halign: 'left' },
+        2: { cellWidth: 96, halign: 'left' },
+        3: { cellWidth: 156, halign: 'left' },
+        4: { cellWidth: 72, halign: 'center' },
+        5: { cellWidth: 78, halign: 'right' },
+        6: { cellWidth: 98, halign: 'center' },
+        7: { cellWidth: 'auto', halign: 'left' },
       },
       emptyMessage: 'No bills recorded yet.',
       startOnNewPage: nextNewPage(),
@@ -1412,7 +1870,7 @@ export function buildSheetPdfDoc(
       title: 'Inventory Stock Movement & Audit Ledger',
       recordCount: sorted.length,
       generatedStr,
-      head: ['Sr', 'Date & Time', 'Type', 'Medicine / Item', 'Change', 'Balance After', 'Reason', 'Reference ID', 'Recorded By', 'Notes'],
+      head: ['Sr', 'Date & Time', 'Type', 'Medicine / Item', 'Change', 'Balance After', 'Reason', 'Recorded By', 'Notes'],
       body: sorted.map((t, idx) => {
         const qty = Number(t.change_qty) || 0;
         const reasonLabel =
@@ -1429,24 +1887,22 @@ export function buildSheetPdfDoc(
           t.target_type === 'medicine' ? 'Medicine' : 'Item',
           pdfSafeText(t.target_name || t.target_id),
           qty > 0 ? `+${qty}` : `${qty}`,
-          t.balance_after !== undefined ? String(Number(t.balance_after)) : '-',
+          t.balance_after !== undefined ? String(Number(t.balance_after)) : '',
           reasonLabel,
-          pdfSafeOrDash(t.reference_id),
-          pdfSafeOrDash(t.recorded_by || 'Staff on Duty'),
-          pdfSafeOrDash(t.notes),
+          pdfSafeText(t.recorded_by || 'Staff on Duty'),
+          pdfSafeText(t.notes),
         ];
       }),
       columnStyles: {
-        0: { cellWidth: 26, halign: 'center' },
-        1: { cellWidth: 82, halign: 'left' },
-        2: { cellWidth: 54, halign: 'center' },
-        3: { cellWidth: 126, halign: 'left' },
-        4: { cellWidth: 50, halign: 'right' },
-        5: { cellWidth: 62, halign: 'right' },
-        6: { cellWidth: 84, halign: 'left' },
+        0: { cellWidth: 28, halign: 'center' },
+        1: { cellWidth: 86, halign: 'left' },
+        2: { cellWidth: 56, halign: 'center' },
+        3: { cellWidth: 152, halign: 'left' },
+        4: { cellWidth: 54, halign: 'right' },
+        5: { cellWidth: 66, halign: 'right' },
+        6: { cellWidth: 94, halign: 'left' },
         7: { cellWidth: 78, halign: 'left' },
-        8: { cellWidth: 70, halign: 'left' },
-        9: { cellWidth: 'auto', halign: 'left' },
+        8: { cellWidth: 'auto', halign: 'left' },
       },
       emptyMessage: 'No stock movements recorded yet.',
       startOnNewPage: nextNewPage(),

@@ -12,7 +12,6 @@ import {
   type StudentRecord,
 } from './src/utils/nurseLogic.ts';
 import { SCHOOL_NAME } from './src/utils/seedData.ts';
-import { getExcelExportPassword } from './serverExcel.ts';
 
 const SCHOOL_LOGO_ASPECT_RATIO = 611 / 766;
 let cachedLogoDataUrl: string | null | undefined = undefined;
@@ -59,9 +58,8 @@ function pdfSafeOrDash(value: unknown): string {
 }
 
 /**
- * Generates an encrypted, password-protected landscape A4 PDF for the private
- * Menstrual Log register on the server so the encryption password never leaves
- * the backend. Uses the same server password as the Menstrual Log Excel export.
+ * Generates an accessible landscape A4 PDF for the private Menstrual Log
+ * register on the server (downloadable only by authenticated Nurse & Admin).
  */
 export function generateEncryptedMenstrualPdf(
   db: NurseDatabase,
@@ -72,7 +70,6 @@ export function generateEncryptedMenstrualPdf(
   const todayIso = options?.todayIso || new Date().toISOString().slice(0, 10);
   const stamp = validMonth || todayIso;
   const filename = `SVA_Menstrual_Log_${stamp}.pdf`;
-  const password = (options?.passwordOverride || '').trim() || getExcelExportPassword();
 
   const generatedStr = new Date().toLocaleString('en-IN', {
     day: '2-digit',
@@ -88,11 +85,6 @@ export function generateEncryptedMenstrualPdf(
     unit: 'pt',
     format: 'a4',
     compress: true,
-    encryption: {
-      userPassword: password,
-      ownerPassword: password,
-      userPermissions: ['print', 'copy'],
-    },
   });
 
   const students = effectiveDb.students || [];
@@ -124,27 +116,29 @@ export function generateEncryptedMenstrualPdf(
 
   // Minimalist Monochrome Editorial Letterhead (pure white, ink black, fine rule)
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(13);
+  doc.setFontSize(13.5);
   doc.setTextColor(17, 17, 17);
-  doc.text(pdfSafeText(SCHOOL_NAME), titleX, 37);
+  doc.text(pdfSafeText(SCHOOL_NAME), titleX, 36);
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.2);
+  doc.setFontSize(9);
   doc.setTextColor(113, 113, 122);
   doc.text('School Infirmary & Student Health', titleX, 50);
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
+  doc.setFontSize(11.5);
   doc.setTextColor(17, 17, 17);
-  doc.text(pdfSafeText(title), pageWidth - margin, 37, { align: 'right' });
+  doc.text(pdfSafeText(title), pageWidth - margin, 36, { align: 'right' });
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
+  doc.setFontSize(9);
   doc.setTextColor(113, 113, 122);
   const periodMeta = validMonth ? `Period: ${formatYearMonthLabel(validMonth)}  |  ` : '';
+  const totalPads = sorted.reduce((acc, m) => acc + (Number(m.pads_issued) || 0), 0);
+  const irregularCount = sorted.filter((m) => Boolean(m.irregular_flag)).length;
   doc.text(
     pdfSafeText(
-      `${periodMeta}Confidential (Nurse & Admin Only)  |  ${sorted.length} ${sorted.length === 1 ? 'record' : 'records'}  |  ${generatedStr}`
+      `${periodMeta}${sorted.length} ${sorted.length === 1 ? 'record' : 'records'}  |  ${totalPads} pads issued  |  ${irregularCount} irregular  |  ${generatedStr}`
     ),
     pageWidth - margin,
     50,
@@ -175,13 +169,13 @@ export function generateEncryptedMenstrualPdf(
           return [
             String(idx + 1),
             extractDatePart(m.cycle_start_date),
-            m.cycle_end_date ? extractDatePart(m.cycle_end_date) : '-',
+            m.cycle_end_date ? extractDatePart(m.cycle_end_date) : '',
             pdfSafeText(formatStudentName(m.student_name || stu?.full_name) || 'Unknown'),
             pdfSafeText(`${m.section || stu?.section || '-'} | #${m.roll_number || stu?.roll_number || '-'}`),
-            pdfSafeOrDash(m.flow_or_pain_notes),
+            pdfSafeText(m.flow_or_pain_notes),
             String(Number(m.pads_issued) || 0),
             m.irregular_flag ? 'Yes' : 'No',
-            pdfSafeOrDash(m.private_notes),
+            pdfSafeText(m.private_notes),
             pdfSafeOrDash(m.recorded_by || 'School Nurse'),
           ];
         })
@@ -196,21 +190,21 @@ export function generateEncryptedMenstrualPdf(
         ];
 
   const menstrualColumnStyles = {
-    0: { cellWidth: 26, halign: 'center' as const, textColor: [113, 113, 122] as [number, number, number] },
-    1: { cellWidth: 66, halign: 'left' as const },
-    2: { cellWidth: 66, halign: 'left' as const },
-    3: { cellWidth: 116, halign: 'left' as const, fontStyle: 'bold' as const },
-    4: { cellWidth: 76, halign: 'left' as const },
-    5: { cellWidth: 118, halign: 'left' as const },
-    6: { cellWidth: 64, halign: 'right' as const },
-    7: { cellWidth: 54, halign: 'center' as const },
+    0: { cellWidth: 28, halign: 'center' as const, textColor: [113, 113, 122] as [number, number, number] },
+    1: { cellWidth: 70, halign: 'left' as const },
+    2: { cellWidth: 70, halign: 'left' as const },
+    3: { cellWidth: 112, halign: 'left' as const, fontStyle: 'bold' as const },
+    4: { cellWidth: 78, halign: 'left' as const },
+    5: { cellWidth: 114, halign: 'left' as const },
+    6: { cellWidth: 70, halign: 'right' as const },
+    7: { cellWidth: 56, halign: 'center' as const },
     8: { cellWidth: 'auto' as const, halign: 'left' as const },
-    9: { cellWidth: 76, halign: 'left' as const, textColor: [82, 82, 91] as [number, number, number] },
+    9: { cellWidth: 80, halign: 'left' as const, textColor: [82, 82, 91] as [number, number, number] },
   };
 
   autoTable(doc, {
     startY: 78,
-    margin: { top: 48, left: margin, right: margin, bottom: 38 },
+    margin: { top: 48, left: margin, right: margin, bottom: 40 },
     head: [head],
     body,
     theme: 'plain',
@@ -218,8 +212,8 @@ export function generateEncryptedMenstrualPdf(
     rowPageBreak: 'avoid',
     styles: {
       font: 'helvetica',
-      fontSize: 7.8,
-      cellPadding: { top: 6, right: 8, bottom: 6, left: 6 },
+      fontSize: 9,
+      cellPadding: { top: 6, right: 6, bottom: 6, left: 5 },
       textColor: [24, 24, 27],
       lineColor: [228, 228, 231],
       lineWidth: { bottom: 0.4 },
@@ -230,8 +224,8 @@ export function generateEncryptedMenstrualPdf(
       fillColor: [245, 245, 246],
       textColor: [17, 17, 17],
       fontStyle: 'bold',
-      fontSize: 7.8,
-      cellPadding: { top: 6.5, right: 8, bottom: 6.5, left: 6 },
+      fontSize: 9,
+      cellPadding: { top: 6.5, right: 6, bottom: 6.5, left: 5 },
       lineColor: [24, 24, 27],
       lineWidth: { top: 0.4, bottom: 1 },
     },
@@ -252,16 +246,16 @@ export function generateEncryptedMenstrualPdf(
       if (data.pageNumber > 1) {
         const w = doc.internal.pageSize.getWidth();
         doc.setFont('helvetica', 'bold');
-        doc.setFontSize(8.5);
+        doc.setFontSize(9.5);
         doc.setTextColor(17, 17, 17);
         doc.text(`${pdfSafeText(SCHOOL_NAME)}  |  ${pdfSafeText(title)} (Cont.)`, margin, 28);
         doc.setFont('helvetica', 'normal');
-        doc.setFontSize(8);
+        doc.setFontSize(9);
         doc.setTextColor(113, 113, 122);
         doc.text(pdfSafeText(generatedStr), w - margin, 28, { align: 'right' });
         doc.setDrawColor(228, 228, 231);
         doc.setLineWidth(0.5);
-        doc.line(margin, 35, w - margin, 35);
+        doc.line(margin, 36, w - margin, 36);
       }
     },
   });
@@ -269,21 +263,21 @@ export function generateEncryptedMenstrualPdf(
   // Official sign-off columns: Nurse, Bursar, Principal
   const finalY = (doc as jsPDF & { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? 120;
   const pageHeight = doc.internal.pageSize.getHeight();
-  const neededHeight = 56;
-  let sigY = finalY + 10;
-  if (sigY + neededHeight > pageHeight - 34) {
+  const neededHeight = 60;
+  let sigY = finalY + 12;
+  if (sigY + neededHeight > pageHeight - 36) {
     doc.addPage();
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.5);
+    doc.setFontSize(9.5);
     doc.setTextColor(17, 17, 17);
     doc.text(`${pdfSafeText(SCHOOL_NAME)}  |  ${pdfSafeText(title)} (Cont.)`, margin, 28);
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8);
+    doc.setFontSize(9);
     doc.setTextColor(113, 113, 122);
     doc.text(pdfSafeText(generatedStr), pageWidth - margin, 28, { align: 'right' });
     doc.setDrawColor(228, 228, 231);
     doc.setLineWidth(0.5);
-    doc.line(margin, 35, pageWidth - margin, 35);
+    doc.line(margin, 36, pageWidth - margin, 36);
     sigY = 52;
   }
 
@@ -311,13 +305,13 @@ export function generateEncryptedMenstrualPdf(
     doc.setPage(i);
     doc.setDrawColor(228, 228, 231);
     doc.setLineWidth(0.5);
-    doc.line(margin, pageHeight - 28, pageWidth - margin, pageHeight - 28);
+    doc.line(margin, pageHeight - 30, pageWidth - margin, pageHeight - 30);
 
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.6);
+    doc.setFontSize(9);
     doc.setTextColor(113, 113, 122);
     doc.text(
-      `${pdfSafeText(SCHOOL_NAME)}  |  Confidential Menstrual Health Register (Password Protected)`,
+      `${pdfSafeText(SCHOOL_NAME)}  |  Confidential Menstrual Health Register (Nurse & Admin Only)`,
       margin,
       pageHeight - 16
     );

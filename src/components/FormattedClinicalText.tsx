@@ -40,7 +40,7 @@ export const FormattedClinicalText: React.FC<FormattedClinicalTextProps> = ({
       part.match ? (
         <mark
           key={`${keyPrefix}-m-${pIdx}`}
-          className="bg-teal-100/90 text-teal-950 font-semibold rounded-[3px] px-0.5"
+          className="bg-zinc-200/75 text-zinc-950 font-semibold rounded-[3px] px-0.5"
         >
           {part.text}
         </mark>

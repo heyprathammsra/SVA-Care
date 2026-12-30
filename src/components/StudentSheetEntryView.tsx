@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useRef, useEffect, useLayoutEffect, useCallback } from 'react';
+import { matchesFuzzySearch } from '../utils/fuzzySearch';
 import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
@@ -18,6 +19,7 @@ import {
   Check,
   Copy,
   Keyboard,
+  Plus,
 } from 'lucide-react';
 import {
   calculateBmi,
@@ -30,6 +32,7 @@ import {
 } from '../utils/nurseLogic';
 import { getTodayLocalDateString } from '../utils/seedData';
 import { CustomSelect } from './CustomSelect';
+import { DateTimePicker } from './DateTimePicker';
 import { SmartAutocompleteInput } from './SmartAutocomplete';
 import { computeSimilarSpellingScore } from '../utils/smartAutocomplete';
 import {
@@ -37,7 +40,6 @@ import {
   mergeStringDropdownOptions,
   useCustomDropdownOptions,
 } from '../utils/customDropdownStore';
-import { Plus } from 'lucide-react';
 
 export interface BulkStudentSheetRowPayload {
   student_id: string;
@@ -456,7 +458,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
 
   useEffect(() => {
     if (!showShortcuts) return;
-    const handleOutside = (e: MouseEvent) => {
+    const handleOutside = (e: PointerEvent) => {
       if (shortcutsRef.current && !shortcutsRef.current.contains(e.target as Node)) {
         setShowShortcuts(false);
       }
@@ -464,10 +466,10 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setShowShortcuts(false);
     };
-    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('pointerdown', handleOutside);
     document.addEventListener('keydown', handleEsc);
     return () => {
-      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('pointerdown', handleOutside);
       document.removeEventListener('keydown', handleEsc);
     };
   }, [showShortcuts]);
@@ -651,16 +653,16 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
       }
 
       if (!q) return true;
-      return (
-        s.full_name.toLowerCase().includes(q) ||
-        String(s.roll_number || '').toLowerCase().includes(q) ||
-        gr.toLowerCase().includes(q) ||
-        s.section.toLowerCase().includes(q) ||
-        cond.toLowerCase().includes(q) ||
-        skin.toLowerCase().includes(q) ||
-        temp.toLowerCase().includes(q) ||
-        hb.toLowerCase().includes(q)
-      );
+      return matchesFuzzySearch(q, [
+        s.full_name,
+        s.roll_number,
+        gr,
+        s.section,
+        cond,
+        skin,
+        temp,
+        hb,
+      ]);
     });
   }, [scopedStudents, baselinesById, drafts, filterMode, dirtySummary.dirtySet, searchQuery]);
 
@@ -846,23 +848,29 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
 
   useEffect(() => {
     if (!suggestionMenu) return;
-    const handlePointerDown = (e: MouseEvent | TouchEvent) => {
+    const handlePointerDown = (e: PointerEvent) => {
       const target = e.target as Node;
       if (suggestionMenuRef.current?.contains(target)) return;
       if (suggestionMenu.anchorEl.contains(target)) return;
       setSuggestionMenu(null);
     };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setSuggestionMenu(null);
+      }
+    };
     const handleScrollOrResize = (e: Event) => {
       if (e.target && suggestionMenuRef.current?.contains(e.target as Node)) return;
       updateSuggestionPosition();
     };
-    document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('touchstart', handlePointerDown, { passive: true });
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
     window.addEventListener('resize', handleScrollOrResize, { passive: true });
     window.addEventListener('scroll', handleScrollOrResize, { passive: true, capture: true });
     return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('touchstart', handlePointerDown);
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('resize', handleScrollOrResize);
       window.removeEventListener('scroll', handleScrollOrResize, { capture: true });
     };
@@ -1560,30 +1568,31 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
           <h1 className="text-lg sm:text-xl font-semibold text-zinc-950 font-display tracking-tight truncate">
             Vitals
           </h1>
-          <span className="hidden sm:inline text-xs text-zinc-400 tabular-nums whitespace-nowrap">
+          <span className="hidden sm:inline text-xs text-zinc-500 tabular-nums whitespace-nowrap">
             {selectedSection === 'ALL' ? 'All classes' : selectedSection} · {classStats.total} students
           </span>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          {/* Checkup Date (Desktop inline, clean single native calendar icon) */}
-          <label
-            htmlFor="sheet-measurement-date"
+          {/* Checkup Date (Desktop inline custom picker) */}
+          <div
             title="Checkup date for new measurements"
-            className="hidden md:flex items-center gap-1.5 bg-white border border-zinc-200/90 rounded-lg px-2.5 h-8 shrink-0 cursor-pointer"
+            className="hidden md:flex items-center gap-1.5 bg-white border border-zinc-200/90 rounded-lg px-2.5 h-8 shrink-0"
           >
-            <span className="text-[11px] font-medium text-zinc-400 whitespace-nowrap">Date</span>
-            <input
+            <span className="text-xs font-medium text-zinc-500 whitespace-nowrap">Date</span>
+            <DateTimePicker
               id="sheet-measurement-date"
-              aria-label="Checkup date"
-              type="date"
+              mode="date"
+              size="xs"
+              variant="inline"
+              ariaLabel="Checkup date"
               value={measurementDate}
-              onChange={(e) => {
-                if (e.target.value) setMeasurementDate(e.target.value);
+              onChange={(val) => {
+                if (val) setMeasurementDate(val);
               }}
-              className="bg-transparent text-xs font-medium text-zinc-800 tabular-nums focus:outline-none cursor-pointer"
+              required
             />
-          </label>
+          </div>
 
           {dirtySummary.dirtyCount > 0 && (
             <button
@@ -1592,7 +1601,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
               disabled={isSaving}
               className="h-8 px-2.5 text-xs font-medium text-zinc-600 bg-white border border-zinc-200/90 rounded-lg hover:bg-zinc-50 hover:text-zinc-950 disabled:opacity-50 transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
             >
-              <RotateCcw className="w-3.5 h-3.5 text-zinc-400" />
+              <RotateCcw className="w-3.5 h-3.5 text-zinc-500" />
               <span>Undo all</span>
             </button>
           )}
@@ -1600,7 +1609,11 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
             type="button"
             onClick={() => void handleSave(false)}
             disabled={dirtySummary.dirtyCount === 0 || isSaving}
-            className="h-8 px-3.5 text-xs font-semibold text-white bg-zinc-950 hover:bg-zinc-800 disabled:bg-zinc-100 disabled:text-zinc-400 disabled:border disabled:border-zinc-200/80 rounded-lg transition-colors inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-default whitespace-nowrap shrink-0"
+            className={`h-8 px-3.5 text-xs font-semibold rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+              dirtySummary.dirtyCount === 0 || isSaving
+                ? 'bg-zinc-100 text-zinc-400 border border-zinc-200/80 cursor-default'
+                : 'text-white bg-zinc-900 hover:bg-zinc-800 cursor-pointer'
+            }`}
           >
             <Save className="w-3.5 h-3.5" />
             <span>
@@ -1650,7 +1663,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
               type="button"
               onClick={() => void handleSave(true)}
               disabled={isSaving}
-              className="h-8 px-3 text-xs font-semibold text-white bg-zinc-950 rounded-lg hover:bg-zinc-800 disabled:opacity-50 cursor-pointer"
+              className="h-8 px-3 text-xs font-semibold text-white bg-zinc-900 rounded-lg hover:bg-zinc-800 disabled:opacity-50 cursor-pointer"
             >
               Save &amp; leave
             </button>
@@ -1670,21 +1683,21 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                 : 'bg-zinc-100/90 border-zinc-200 text-zinc-800'
           }`}
         >
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-start gap-2 min-w-0">
             {feedback.type === 'success' ? (
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
             ) : feedback.type === 'error' ? (
-              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
             ) : (
-              <ClipboardPaste className="w-4 h-4 text-zinc-500 shrink-0" />
+              <ClipboardPaste className="w-4 h-4 text-zinc-500 shrink-0 mt-0.5" />
             )}
-            <span className="font-medium truncate">{feedback.text}</span>
+            <span className="font-medium leading-snug">{feedback.text}</span>
           </div>
           <button
             type="button"
             onClick={() => setFeedback(null)}
             aria-label="Close message"
-            className="p-1 text-zinc-500 hover:text-zinc-900 cursor-pointer shrink-0"
+            className="w-8 h-8 sm:w-7 sm:h-7 flex items-center justify-center rounded-md text-zinc-500 hover:text-zinc-900 hover:bg-black/5 cursor-pointer shrink-0"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -1695,16 +1708,16 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
       {dirtySummary.invalidCount > 0 && dirtySummary.firstErrorText && (
         <div
           role="alert"
-          className="banner-enter bg-rose-50 border border-rose-200 rounded-xl px-3.5 py-2 flex items-center justify-between gap-3 text-xs text-rose-900"
+          className="banner-enter bg-rose-50 border border-rose-200 rounded-xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-900"
         >
-          <span className="flex items-center gap-2 font-medium min-w-0">
-            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-            <span className="truncate">{dirtySummary.firstErrorText}</span>
+          <span className="flex items-start gap-2 font-medium min-w-0 flex-1">
+            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            <span className="leading-snug">{dirtySummary.firstErrorText}</span>
           </span>
           <button
             type="button"
             onClick={() => setFilterMode('modified')}
-            className="text-xs font-semibold text-rose-800 hover:text-rose-950 underline underline-offset-2 shrink-0 cursor-pointer"
+            className="h-8 sm:h-auto px-2 sm:px-0 text-xs font-semibold text-rose-800 hover:text-rose-950 underline underline-offset-2 shrink-0 cursor-pointer"
           >
             Review ({dirtySummary.invalidCount})
           </button>
@@ -1741,7 +1754,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                     }`}
                   >
                     <span>{sec}</span>
-                    <span className={`text-[11px] ${isActive ? 'text-zinc-500' : 'text-zinc-400'}`}>
+                    <span className="text-xs text-zinc-500">
                       {classStudentCounts.get(sec) || 0}
                     </span>
                     {dirtyInSec > 0 && (
@@ -1768,11 +1781,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                 }`}
               >
                 <span>All</span>
-                <span
-                  className={`text-[11px] ${
-                    selectedSection === 'ALL' ? 'text-zinc-500' : 'text-zinc-400'
-                  }`}
-                >
+                <span className="text-xs text-zinc-500">
                   {students.length}
                 </span>
               </button>
@@ -1825,21 +1834,21 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 flex-1 min-w-0">
             {/* Search */}
             <div className="relative sm:w-52 md:w-60 shrink-0">
-              <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 aria-label="Find student by name, roll number, or GR number"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search student or roll..."
-                className="w-full h-8 pl-8 pr-7 text-xs text-zinc-950 bg-zinc-50/70 border border-zinc-200/80 rounded-lg placeholder:text-zinc-400 focus:bg-white focus:outline-none focus:border-zinc-900 transition-colors"
+                className="w-full h-10 sm:h-8 pl-8 pr-9 sm:pr-7 text-xs text-zinc-950 bg-zinc-50/70 border border-zinc-200/80 rounded-lg placeholder:text-zinc-400 focus:bg-white focus:outline-none focus:border-zinc-900 transition-colors"
               />
               {searchQuery && (
                 <button
                   type="button"
                   onClick={() => setSearchQuery('')}
                   aria-label="Clear search"
-                  className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1 text-zinc-400 hover:text-zinc-700 cursor-pointer"
+                  className="absolute right-1 top-1/2 -translate-y-1/2 w-8 h-8 sm:w-6 sm:h-6 flex items-center justify-center rounded-md text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/60 cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -1847,17 +1856,19 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
             </div>
 
             {/* Mobile Checkup Date */}
-            <div className="flex md:hidden items-center gap-2 bg-zinc-50/70 border border-zinc-200/80 rounded-lg px-2.5 h-8">
-              <Calendar className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-              <span className="text-[11px] font-medium text-zinc-500 whitespace-nowrap">Date</span>
-              <input
-                type="date"
-                aria-label="Checkup date"
+            <div className="flex md:hidden items-center gap-2 bg-zinc-50/70 border border-zinc-200/80 rounded-lg px-2.5 h-10 sm:h-8">
+              <span className="text-xs font-medium text-zinc-500 whitespace-nowrap">Date</span>
+              <DateTimePicker
+                mode="date"
+                size="xs"
+                variant="inline"
+                ariaLabel="Checkup date"
                 value={measurementDate}
-                onChange={(e) => {
-                  if (e.target.value) setMeasurementDate(e.target.value);
+                onChange={(val) => {
+                  if (val) setMeasurementDate(val);
                 }}
-                className="w-full bg-transparent text-xs font-medium text-zinc-900 tabular-nums focus:outline-none"
+                required
+                className="flex-1 min-w-0"
               />
             </div>
 
@@ -1914,7 +1925,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                   className="dropdown-enter-down absolute right-0 mt-1.5 w-64 bg-white border border-zinc-200/90 rounded-xl shadow-lg p-3 z-50 text-xs space-y-2"
                 >
                   <p className="font-semibold text-zinc-900">Keyboard shortcuts</p>
-                  <div className="space-y-1.5 text-[11.5px] text-zinc-600">
+                  <div className="space-y-1.5 text-xs text-zinc-600">
                     {[
                       ['↑ ↓ ← →', 'Move between cells'],
                       ['Enter / Tab', 'Next row / next cell'],
@@ -1926,7 +1937,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                     ].map(([keys, desc]) => (
                       <div key={keys} className="flex items-center justify-between gap-2">
                         <span className="text-zinc-500">{desc}</span>
-                        <kbd className="px-1.5 py-0.5 text-[10.5px] font-medium text-zinc-700 bg-zinc-100 border border-zinc-200/80 rounded font-sans whitespace-nowrap">
+                        <kbd className="px-1.5 py-0.5 text-[11px] font-medium text-zinc-700 bg-zinc-100 border border-zinc-200/80 rounded font-sans whitespace-nowrap">
                           {keys}
                         </kbd>
                       </div>
@@ -1945,7 +1956,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
             <p className="text-sm font-medium text-zinc-700">
               {filterMode === 'modified' ? 'No unsaved changes yet' : 'No matching students'}
             </p>
-            <p className="text-xs text-zinc-400">
+            <p className="text-xs text-zinc-500">
               {filterMode === 'modified'
                 ? 'Any edits you make in the sheet will appear here.'
                 : 'Try another class or clear your search.'}
@@ -1960,7 +1971,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
             >
               <table className="w-full border-collapse text-center">
                 <thead className="sticky top-0 z-20 bg-zinc-50 border-b border-zinc-200">
-                  <tr className="text-[11.5px] font-medium text-zinc-500">
+                  <tr className="text-xs font-medium text-zinc-500">
                     <th
                       scope="col"
                       className="sticky top-0 left-0 z-30 w-[46px] min-w-[46px] px-2 py-2 text-center align-middle border-r border-zinc-200/80 bg-zinc-50"
@@ -1969,7 +1980,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                     </th>
                     <th
                       scope="col"
-                      className="sticky top-0 left-[46px] z-30 w-[215px] min-w-[215px] max-w-[215px] px-3 py-2 text-center align-middle border-r border-zinc-200 bg-zinc-50"
+                      className="sticky top-0 left-[46px] z-30 w-[215px] min-w-[215px] max-w-[215px] px-3 py-2 text-left align-middle border-r border-zinc-200 bg-zinc-50"
                     >
                       Student
                     </th>
@@ -2176,7 +2187,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                           setEditingCellKey(key);
                         },
                         focusRingClass: isEditing
-                          ? 'focus:ring-sky-600'
+                          ? 'focus:ring-zinc-900'
                           : 'focus:ring-zinc-900',
                       };
                     };
@@ -2200,9 +2211,9 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                           {stu.roll_number || '—'}
                         </td>
 
-                        {/* Student Name (Sticky Left, clean centered text) */}
+                        {/* Student Name (Sticky Left, clean left-aligned text) */}
                         <td
-                          className={`sticky left-[46px] z-10 w-[215px] min-w-[215px] max-w-[215px] px-2.5 h-9 text-center align-middle border-r border-zinc-200 transition-colors ${stickyCellBg}`}
+                          className={`sticky left-[46px] z-10 w-[215px] min-w-[215px] max-w-[215px] px-3 h-9 text-left align-middle border-r border-zinc-200 transition-colors ${stickyCellBg}`}
                           title={
                             evalRes.error
                               ? evalRes.error
@@ -2211,7 +2222,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                                 : stu.full_name
                           }
                         >
-                          <div className="flex items-center justify-center min-w-0">
+                          <div className="flex items-center justify-start min-w-0">
                             <span className="font-medium text-zinc-900 truncate">
                               {stu.full_name}
                             </span>
@@ -2549,7 +2560,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                                           tabIndex={-1}
                                           onClick={() => onOpenStudentProfile(stu.student_id)}
                                           title={`+${base.extraConditionsCount} more note(s) on profile`}
-                                          className="px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-zinc-600 bg-zinc-100 hover:bg-zinc-200 rounded cursor-pointer"
+                                          className="px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-zinc-600 bg-zinc-100 hover:bg-zinc-200 rounded cursor-pointer"
                                         >
                                           +{base.extraConditionsCount}
                                         </button>
@@ -2716,7 +2727,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
               const isEditingText = Boolean(activeKey && editingCellKey === activeKey);
 
               return (
-                <div className="px-3.5 py-1.5 min-h-[36px] bg-zinc-50/75 border-t border-zinc-200/80 flex items-center justify-between gap-3 text-xs">
+                <div className="px-3.5 py-1.5 min-h-[38px] bg-zinc-50/75 border-t border-zinc-200/80 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 text-xs">
                   {activeStudent && activeCell && activeBase ? (
                     <>
                       <div className="flex items-center gap-2 min-w-0">
@@ -2724,7 +2735,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                           #{activeStudent.roll_number || '—'} {activeStudent.full_name}
                         </span>
                         {activeBase.lastMeasurementDate && (
-                          <span className="hidden lg:inline text-[11px] text-zinc-400 tabular-nums whitespace-nowrap">
+                          <span className="hidden lg:inline text-xs text-zinc-500 tabular-nums whitespace-nowrap">
                             · Checked {activeBase.lastMeasurementDate}
                           </span>
                         )}
@@ -2732,14 +2743,14 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                           type="button"
                           tabIndex={-1}
                           onClick={() => onOpenStudentProfile(activeStudent.student_id)}
-                          className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-500 hover:text-zinc-950 cursor-pointer shrink-0"
+                          className="inline-flex items-center gap-1 text-xs font-medium text-zinc-500 hover:text-zinc-950 cursor-pointer shrink-0"
                         >
                           <span>Profile</span>
                           <ExternalLink className="w-3 h-3" />
                         </button>
                       </div>
 
-                      <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         {activeCell.colKey === 'skin_problem' &&
                           ['Normal / Clear', 'Dry Skin', 'Rashes / Allergy'].map((preset) => (
                             <button
@@ -2751,7 +2762,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                                 updateCell(activeStudent.student_id, 'skin_problem', preset);
                                 focusCell(activeCell.rowIdx, activeCell.colKey);
                               }}
-                              className="h-6 px-2 text-[11px] font-medium text-zinc-700 bg-white border border-zinc-200/90 rounded-md hover:bg-zinc-100 cursor-pointer whitespace-nowrap"
+                              className="h-7 sm:h-6 px-2 text-xs font-medium text-zinc-700 bg-white border border-zinc-200/90 rounded-md hover:bg-zinc-100 cursor-pointer whitespace-nowrap"
                             >
                               {preset}
                             </button>
@@ -2766,7 +2777,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                               updateCell(activeStudent.student_id, 'temperature', '98.6°F');
                               focusCell(activeCell.rowIdx, activeCell.colKey);
                             }}
-                            className="h-6 px-2 text-[11px] font-medium text-zinc-700 bg-white border border-zinc-200/90 rounded-md hover:bg-zinc-100 cursor-pointer whitespace-nowrap tabular-nums"
+                            className="h-7 sm:h-6 px-2 text-xs font-medium text-zinc-700 bg-white border border-zinc-200/90 rounded-md hover:bg-zinc-100 cursor-pointer whitespace-nowrap tabular-nums"
                           >
                             98.6°F
                           </button>
@@ -2783,7 +2794,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                                 updateCell(activeStudent.student_id, 'condition_or_note', preset);
                                 focusCell(activeCell.rowIdx, activeCell.colKey);
                               }}
-                              className="h-6 px-2 text-[11px] font-medium text-zinc-700 bg-white border border-zinc-200/90 rounded-md hover:bg-zinc-100 cursor-pointer whitespace-nowrap"
+                              className="h-7 sm:h-6 px-2 text-xs font-medium text-zinc-700 bg-white border border-zinc-200/90 rounded-md hover:bg-zinc-100 cursor-pointer whitespace-nowrap"
                             >
                               {preset}
                             </button>
@@ -2795,7 +2806,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                             tabIndex={-1}
                             onMouseDown={(e) => e.preventDefault()}
                             onClick={() => undoRow(activeStudent.student_id)}
-                            className="h-6 px-2 text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200/90 rounded-md hover:bg-amber-100 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                            className="h-7 sm:h-6 px-2 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200/90 rounded-md hover:bg-amber-100 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                           >
                             <RotateCcw className="w-3 h-3" />
                             <span>Undo row</span>
@@ -2812,9 +2823,9 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                               focusCell(activeCell.rowIdx, activeCell.colKey);
                             }}
                             title="Copy value from row above (Ctrl+D)"
-                            className="h-6 px-2 text-[11px] font-medium text-zinc-600 bg-white border border-zinc-200/90 rounded-md hover:bg-zinc-100 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                            className="h-7 sm:h-6 px-2 text-xs font-medium text-zinc-600 bg-white border border-zinc-200/90 rounded-md hover:bg-zinc-100 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                           >
-                            <Copy className="w-3 h-3 text-zinc-400" />
+                            <Copy className="w-3 h-3 text-zinc-500" />
                             <span>Copy above</span>
                           </button>
                         )}
@@ -2827,7 +2838,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                             onClick={() =>
                               focusCell(activeCell.rowIdx, activeCell.colKey, { editText: false })
                             }
-                            className="h-6 px-2 text-[11px] font-medium text-sky-900 bg-sky-50 border border-sky-200 rounded-md cursor-pointer whitespace-nowrap"
+                            className="h-7 sm:h-6 px-2 text-xs font-medium text-zinc-800 bg-zinc-100 border border-zinc-200 rounded-md cursor-pointer whitespace-nowrap"
                           >
                             Editing (Esc)
                           </button>
@@ -2836,7 +2847,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                     </>
                   ) : (
                     <>
-                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11.5px] text-zinc-500 tabular-nums">
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-zinc-500 tabular-nums">
                         <span>
                           <strong className="font-semibold text-zinc-800">{visibleStudents.length}</strong>{' '}
                           {visibleStudents.length === 1 ? 'student' : 'students'}
@@ -2854,20 +2865,20 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
 
                       {dirtySummary.dirtyCount > 0 ? (
                         <div className="flex items-center gap-2 shrink-0">
-                          <span className="text-[11.5px] font-medium text-amber-800 tabular-nums">
+                          <span className="text-xs font-medium text-amber-800 tabular-nums">
                             {dirtySummary.dirtyCount} unsaved
                           </span>
                           <button
                             type="button"
                             onClick={() => void handleSave(false)}
                             disabled={isSaving}
-                            className="h-6 px-2.5 text-[11px] font-semibold text-white bg-zinc-950 hover:bg-zinc-800 rounded-md cursor-pointer"
+                            className="h-7 sm:h-6 px-2.5 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 rounded-md cursor-pointer"
                           >
                             {isSaving ? 'Saving...' : 'Save'}
                           </button>
                         </div>
                       ) : (
-                        <span className="hidden md:inline text-[11px] text-zinc-400">
+                        <span className="hidden md:inline text-xs text-zinc-500">
                           Paste rows from Excel anytime
                         </span>
                       )}
@@ -2882,7 +2893,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
 
       {/* MOBILE: CLEAN CARD-BASED BULK ENTRY (NO CRAMPED HORIZONTAL SCROLLING) */}
       {visibleStudents.length > 0 && (
-        <div className="sm:hidden space-y-2.5">
+        <div className={`sm:hidden space-y-2.5 ${dirtySummary.dirtyCount > 0 ? 'pb-4' : ''}`}>
             {visibleStudents.map((stu) => {
               const base = baselinesById.get(stu.student_id)!;
               const draft = drafts[stu.student_id];
@@ -2909,6 +2920,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                   ? (calculateBmi(hNum, wNum) ?? null)
                   : null;
               const hasConditionText = condVal.trim().length > 0;
+              const idPrefix = `mob-sheet-${stu.student_id}`;
 
               return (
                 <div
@@ -2923,28 +2935,36 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0 flex items-center gap-2">
-                      <span className="text-xs font-semibold tabular-nums text-zinc-400">
+                      <span className="text-xs font-semibold tabular-nums text-zinc-500">
                         {stu.roll_number || '—'}
                       </span>
                       <span className="text-sm font-semibold text-zinc-950 truncate">
                         {stu.full_name}
                       </span>
                       {showClassColumn && (
-                        <span className="text-xs text-zinc-400 shrink-0">{stu.section}</span>
+                        <span className="text-xs text-zinc-500 shrink-0">{stu.section}</span>
                       )}
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex items-center gap-1 shrink-0">
                       {liveBmi !== null && (
-                        <span className="text-[11px] font-semibold tabular-nums text-zinc-600">
+                        <span className="text-xs font-semibold tabular-nums text-zinc-600 mr-0.5">
                           BMI {liveBmi.toFixed(1)}
                         </span>
                       )}
+                      <button
+                        type="button"
+                        onClick={() => onOpenStudentProfile(stu.student_id)}
+                        aria-label={`Open profile for ${stu.full_name}`}
+                        className="h-8 px-2 text-xs font-medium text-zinc-500 hover:text-zinc-950 hover:bg-zinc-100 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </button>
                       {evalRes.isDirty && (
                         <button
                           type="button"
                           onClick={() => undoRow(stu.student_id)}
                           aria-label={`Revert ${stu.full_name}`}
-                          className="p-1 text-amber-700 hover:bg-amber-100 rounded-md"
+                          className="w-8 h-8 flex items-center justify-center text-amber-700 hover:bg-amber-100 rounded-lg cursor-pointer"
                         >
                           <RotateCcw className="w-3.5 h-3.5" />
                         </button>
@@ -2953,15 +2973,16 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                   </div>
 
                   {evalRes.error && (
-                    <p className="text-[11px] font-medium text-rose-600">{evalRes.error}</p>
+                    <p role="alert" className="text-xs font-medium text-rose-600">{evalRes.error}</p>
                   )}
 
                   <div className="grid grid-cols-3 gap-2 text-center">
                     <div>
-                      <label className="block text-[10px] font-medium text-zinc-500 mb-1">
-                        GR Number
+                      <label htmlFor={`${idPrefix}-gr`} className="block text-xs font-medium text-zinc-500 mb-1">
+                        GR No.
                       </label>
                       <input
+                        id={`${idPrefix}-gr`}
                         type="text"
                         value={grVal}
                         maxLength={40}
@@ -2971,10 +2992,11 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                       />
                     </div>
                     <div>
-                      <label className="block text-[10px] font-medium text-zinc-500 mb-1">
+                      <label htmlFor={`${idPrefix}-ht`} className="block text-xs font-medium text-zinc-500 mb-1">
                         Height (cm)
                       </label>
                       <input
+                        id={`${idPrefix}-ht`}
                         type="text"
                         inputMode="decimal"
                         value={heightVal}
@@ -2989,10 +3011,11 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                       />
                     </div>
                     <div>
-                      <label className="block text-[10px] font-medium text-zinc-500 mb-1">
+                      <label htmlFor={`${idPrefix}-wt`} className="block text-xs font-medium text-zinc-500 mb-1">
                         Weight (kg)
                       </label>
                       <input
+                        id={`${idPrefix}-wt`}
                         type="text"
                         inputMode="decimal"
                         value={weightVal}
@@ -3010,10 +3033,11 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
 
                   <div className="grid grid-cols-12 gap-2 text-center">
                     <div className="col-span-4">
-                      <label className="block text-[10px] font-medium text-zinc-500 mb-1">
+                      <label htmlFor={`${idPrefix}-temp`} className="block text-xs font-medium text-zinc-500 mb-1">
                         Temp
                       </label>
                       <input
+                        id={`${idPrefix}-temp`}
                         type="text"
                         value={tempVal}
                         maxLength={24}
@@ -3023,10 +3047,11 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                       />
                     </div>
                     <div className="col-span-4">
-                      <label className="block text-[10px] font-medium text-zinc-500 mb-1">
+                      <label htmlFor={`${idPrefix}-hb`} className="block text-xs font-medium text-zinc-500 mb-1">
                         HB (g/dl)
                       </label>
                       <input
+                        id={`${idPrefix}-hb`}
                         type="text"
                         inputMode="decimal"
                         value={hbVal}
@@ -3041,11 +3066,12 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                       />
                     </div>
                     <div className="col-span-4">
-                      <label className="block text-[10px] font-medium text-zinc-500 mb-1">
-                        Skin Problem
+                      <label htmlFor={`${idPrefix}-skin`} className="block text-xs font-medium text-zinc-500 mb-1">
+                        Skin
                       </label>
                       <div className="relative flex items-center">
                         <input
+                          id={`${idPrefix}-skin`}
                           type="text"
                           autoComplete="off"
                           value={skinVal}
@@ -3068,7 +3094,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                               });
                             }
                           }}
-                          className="w-full h-9 pl-2.5 pr-7 text-xs text-center bg-zinc-50/70 border border-zinc-200/90 rounded-lg focus:bg-white focus:outline-none focus:border-zinc-900"
+                          className="w-full h-9 pl-2 pr-8 text-xs text-center bg-zinc-50/70 border border-zinc-200/90 rounded-lg focus:bg-white focus:outline-none focus:border-zinc-900"
                         />
                         <button
                           type="button"
@@ -3089,7 +3115,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                               });
                             }
                           }}
-                          className="no-press absolute right-1 top-1/2 -translate-y-1/2 w-6 h-6 rounded-md flex items-center justify-center text-zinc-400 hover:text-zinc-800"
+                          className="no-press absolute right-0.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-md flex items-center justify-center text-zinc-500 hover:text-zinc-900"
                         >
                           <ChevronDown
                             className={`w-3.5 h-3.5 transition-transform duration-150 ease-out ${
@@ -3107,11 +3133,23 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
 
                   <div className="grid grid-cols-12 gap-2 text-center">
                     <div className="col-span-8">
-                      <label className="block text-[10px] font-medium text-zinc-500 mb-1">
-                        Medical Condition / Allergy
-                      </label>
+                      <div className="flex items-center justify-center gap-1.5 mb-1">
+                        <label htmlFor={`${idPrefix}-cond`} className="block text-xs font-medium text-zinc-500">
+                          Condition / Allergy
+                        </label>
+                        {base.extraConditionsCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenStudentProfile(stu.student_id)}
+                            className="px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-zinc-600 bg-zinc-100 hover:bg-zinc-200 rounded cursor-pointer leading-none"
+                          >
+                            +{base.extraConditionsCount}
+                          </button>
+                        )}
+                      </div>
                       <div className="relative flex items-center">
                         <input
+                          id={`${idPrefix}-cond`}
                           type="text"
                           autoComplete="off"
                           value={condVal}
@@ -3134,7 +3172,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                               });
                             }
                           }}
-                          className="w-full h-9 pl-2.5 pr-7 text-xs text-center bg-zinc-50/70 border border-zinc-200/90 rounded-lg placeholder:italic placeholder:text-zinc-400 focus:bg-white focus:outline-none focus:border-zinc-900"
+                          className="w-full h-9 pl-2.5 pr-8 text-xs text-center bg-zinc-50/70 border border-zinc-200/90 rounded-lg placeholder:italic placeholder:text-zinc-400 focus:bg-white focus:outline-none focus:border-zinc-900"
                         />
                         <button
                           type="button"
@@ -3155,7 +3193,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                               });
                             }
                           }}
-                          className="no-press absolute right-1 top-1/2 -translate-y-1/2 w-6 h-6 rounded-md flex items-center justify-center text-zinc-400 hover:text-zinc-800"
+                          className="no-press absolute right-0.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-md flex items-center justify-center text-zinc-500 hover:text-zinc-900"
                         >
                           <ChevronDown
                             className={`w-3.5 h-3.5 transition-transform duration-150 ease-out ${
@@ -3170,7 +3208,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                       </div>
                     </div>
                     <div className="col-span-4">
-                      <label className="block text-[10px] font-medium text-zinc-500 mb-1">
+                      <label htmlFor={`${idPrefix}-status`} className="block text-xs font-medium text-zinc-500 mb-1">
                         Status
                       </label>
                       {(() => {
@@ -3178,6 +3216,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                         return (
                           <div className="relative flex items-center">
                             <select
+                              id={`${idPrefix}-status`}
                               disabled={statusDisabled}
                               value={statusDisabled ? '' : statusVal}
                               onChange={(e) => {
@@ -3196,7 +3235,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                               <option value="Resolved">Resolved</option>
                             </select>
                             {!statusDisabled && (
-                              <ChevronDown className="w-3.5 h-3.5 text-zinc-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+                              <ChevronDown className="w-3.5 h-3.5 text-zinc-500 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
                             )}
                           </div>
                         );
@@ -3205,7 +3244,11 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                   </div>
 
                   <div>
+                    <label htmlFor={`${idPrefix}-notes`} className="sr-only">
+                      Checkup note for {stu.full_name}
+                    </label>
                     <SmartAutocompleteInput
+                      id={`${idPrefix}-notes`}
                       domain="notes"
                       value={notesVal}
                       maxLength={300}
@@ -3213,7 +3256,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                       onValueChange={(val) =>
                         updateCell(stu.student_id, 'measurement_notes', val)
                       }
-                      className="w-full h-8 px-2.5 text-xs text-center focus:text-left bg-zinc-50/50 border border-zinc-200/80 rounded-lg placeholder:text-zinc-400 focus:bg-white focus:outline-none focus:border-zinc-900"
+                      className="w-full h-9 px-2.5 text-xs text-center focus:text-left bg-zinc-50/50 border border-zinc-200/80 rounded-lg placeholder:text-zinc-400 focus:bg-white focus:outline-none focus:border-zinc-900"
                     />
                   </div>
                 </div>
@@ -3221,7 +3264,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
             })}
 
             {dirtySummary.dirtyCount > 0 && (
-              <div className="bg-white border border-zinc-200/90 rounded-2xl p-3 flex items-center justify-between gap-2">
+              <div className="sticky bottom-2 z-20 bg-white/95 backdrop-blur-md border border-zinc-200/90 shadow-[0_8px_24px_-8px_rgba(15,23,42,0.22)] rounded-2xl p-3 flex items-center justify-between gap-2">
                 <span className="text-xs font-medium text-amber-800 tabular-nums">
                   {dirtySummary.dirtyCount} {dirtySummary.dirtyCount === 1 ? 'student' : 'students'} edited
                 </span>
@@ -3230,7 +3273,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                     type="button"
                     onClick={discardAllChanges}
                     disabled={isSaving}
-                    className="h-8 px-3 text-xs font-medium text-zinc-700 bg-zinc-50 border border-zinc-200 rounded-xl cursor-pointer"
+                    className="h-10 px-3.5 text-xs font-medium text-zinc-700 bg-zinc-50 border border-zinc-200 rounded-xl cursor-pointer"
                   >
                     Undo
                   </button>
@@ -3238,7 +3281,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                     type="button"
                     onClick={() => void handleSave(false)}
                     disabled={isSaving}
-                    className="h-8 px-3.5 text-xs font-semibold text-white bg-zinc-950 rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+                    className="h-10 px-4 text-xs font-semibold text-white bg-zinc-900 rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <Save className="w-3.5 h-3.5" />
                     <span>{isSaving ? 'Saving...' : `Save (${dirtySummary.dirtyCount})`}</span>
@@ -3288,7 +3331,7 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                   onMouseDown={(e) => e.preventDefault()}
                   onMouseEnter={() => setSuggestionHighlightIdx(idx)}
                   onClick={() => selectSuggestionOption(opt)}
-                  className={`w-full px-2.5 py-2 rounded-lg text-left text-xs flex items-center justify-between gap-2 transition-colors duration-150 cursor-pointer ${
+                  className={`w-full px-2.5 py-2.5 sm:py-2 rounded-lg text-left text-xs flex items-center justify-between gap-2 transition-colors duration-150 cursor-pointer ${
                     isSelected
                       ? 'bg-zinc-100 text-zinc-950 font-semibold'
                       : isHighlighted
@@ -3308,9 +3351,9 @@ export const StudentSheetEntryView: React.FC<StudentSheetEntryViewProps> = ({
                 aria-selected={false}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => selectSuggestionOption(suggestionCurrentValue.trim())}
-                className="w-full mt-0.5 px-2.5 py-2 rounded-lg text-left text-xs font-medium text-teal-800 bg-teal-50/70 hover:bg-teal-100/80 flex items-center gap-1.5 transition-colors cursor-pointer"
+                className="w-full mt-0.5 px-2.5 py-2.5 sm:py-2 rounded-lg text-left text-xs font-medium text-zinc-800 bg-zinc-100/80 hover:bg-zinc-200/70 flex items-center gap-1.5 transition-colors cursor-pointer"
               >
-                <Plus className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                <Plus className="w-3.5 h-3.5 text-zinc-700 shrink-0" />
                 <span className="truncate">
                   Add &amp; use &ldquo;{suggestionCurrentValue.trim()}&rdquo;
                 </span>

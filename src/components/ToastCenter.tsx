@@ -97,12 +97,12 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           {toasts.map((toast) => {
             const toneStyles =
               toast.variant === 'error'
-                ? 'border-rose-200/90 bg-white text-zinc-950'
+                ? 'border-rose-200/80 bg-white/95 backdrop-blur-md text-slate-900'
                 : toast.variant === 'warning'
-                  ? 'border-amber-200/90 bg-white text-zinc-950'
+                  ? 'border-slate-200/85 bg-white/95 backdrop-blur-md text-slate-900'
                   : toast.variant === 'info'
-                    ? 'border-zinc-200/90 bg-white text-zinc-950'
-                    : 'border-teal-200/90 bg-white text-zinc-950';
+                    ? 'border-slate-200/80 bg-white/95 backdrop-blur-md text-slate-900'
+                    : 'border-[#B0DEC5]/70 bg-white/95 backdrop-blur-md text-slate-900';
 
             const IconComp =
               toast.variant === 'error'
@@ -117,25 +117,25 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               toast.variant === 'error'
                 ? 'text-rose-600'
                 : toast.variant === 'warning'
-                  ? 'text-amber-600'
+                  ? 'text-slate-600'
                   : toast.variant === 'info'
-                    ? 'text-zinc-600'
-                    : 'text-teal-700';
+                    ? 'text-slate-600'
+                    : 'text-[#2E8B63]';
 
             return (
               <div
                 key={toast.id}
                 role={toast.variant === 'error' ? 'alert' : 'status'}
                 data-testid="global-toast-item"
-                className={`pointer-events-auto toast-enter rounded-2xl border shadow-[0_12px_32px_-8px_rgba(9,9,11,0.14)] px-3.5 py-3 flex items-start gap-2.5 ${toneStyles}`}
+                className={`pointer-events-auto toast-enter rounded-[18px] border shadow-[0_12px_32px_-8px_rgba(15,23,42,0.12)] px-4 py-3 flex items-start gap-2.5 ${toneStyles}`}
               >
                 <IconComp className={`w-4 h-4 shrink-0 mt-0.5 ${iconColor}`} />
                 <div className="min-w-0 flex-1">
-                  <div className="text-xs font-semibold text-zinc-950 leading-snug">
+                  <div className="text-xs font-semibold text-slate-900 leading-snug">
                     {toast.title}
                   </div>
                   {toast.description && (
-                    <div className="text-xs text-zinc-500 mt-0.5 leading-relaxed">
+                    <div className="text-xs text-slate-500 mt-0.5 leading-relaxed">
                       {toast.description}
                     </div>
                   )}
@@ -148,7 +148,7 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                           toast.onAction?.();
                           dismissToast(toast.id);
                         }}
-                        className="h-7 px-2.5 rounded-lg text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 transition-colors cursor-pointer"
+                        className="h-8 sm:h-7 px-2.5 rounded-lg text-xs font-semibold text-[#14593C] bg-[#E4F5EC] border border-[#B0DEC5] hover:bg-[#D2EEDF] hover:text-[#0F462F] transition-colors cursor-pointer"
                       >
                         {toast.actionLabel}
                       </button>
@@ -159,7 +159,7 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                   type="button"
                   onClick={() => dismissToast(toast.id)}
                   aria-label="Dismiss notification"
-                  className="p-1 rounded-lg text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 shrink-0 transition-colors cursor-pointer"
+                  className="w-8 h-8 sm:w-7 sm:h-7 flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-900 hover:bg-[#F2F5F7] shrink-0 transition-colors cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>

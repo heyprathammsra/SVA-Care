@@ -7,11 +7,21 @@ import { fileURLToPath } from 'url';
 import { createInitialSeedDatabase } from './src/utils/seedData.ts';
 import {
   SERVER_DEFAULT_USERS,
+  AUTO_LOGIN_COOKIE_NAME,
   authenticateServerUserWithMeta,
   createSession,
   getSessionByToken,
+  extendSessionLifetime,
   revokeSession,
   revokeSessionsForUsername,
+  parseCookieHeader,
+  buildAutoLoginCookieHeader,
+  issueTrustedDeviceToken,
+  verifyTrustedDeviceToken,
+  revokeTrustedDeviceToken,
+  revokeTrustedDevicesForUsername,
+  exportTrustedDevices,
+  importTrustedDevices,
   createStreamTicket,
   consumeStreamTicket,
   checkLoginRateLimit,
@@ -27,6 +37,7 @@ import {
   recordSecurityEvent,
   getRecentSecurityEvents,
   getActiveSessionCount,
+  type TrustedDeviceRecord,
 } from './serverAuth.ts';
 import {
   RUNTIME_DATA_DIR,
@@ -58,9 +69,22 @@ import {
   applyStoreMutation,
 } from './serverStore.ts';
 import {
+  ALLOWED_STORE_EXCEL_TABS,
+  generateStoreExcelWorkbook,
+  type StoreExcelTab,
+} from './serverStoreExcel.ts';
+import {
+  buildStoreBillsCsv,
   buildStoreInventoryCsv,
   buildStoreLedgerCsv,
+  isValidStoreYearMonth,
+  mergeStoreDatabasesFromRemote,
+  type StoreBillRecord,
   type StoreDatabase,
+  type StoreItemRecord,
+  type StoreSettings,
+  type StoreStaffRecord,
+  type StoreTransactionRecord,
 } from './src/utils/storeLogic.ts';
 import type { AuthRole, AuthUser } from './src/utils/auth.ts';
 import {
@@ -175,6 +199,7 @@ interface ServerState {
   classRenames?: Record<string, string>;
   adminSettingsOverride?: InfirmarySettings | null;
   pendingSheetQueue?: QueuedSheetWrite[];
+  trustedDevices?: TrustedDeviceRecord[];
 }
 
 function normalizeDbSections(db: NurseDatabase): NurseDatabase {
@@ -405,7 +430,11 @@ type DeletableEntityType =
   | 'campScreenings'
   | 'annualCheckups'
   | 'menstrualLogs'
-  | 'medicalReports';
+  | 'medicalReports'
+  | 'storeItems'
+  | 'storeStaff'
+  | 'storeBills'
+  | 'storeTransactions';
 
 function recordDeletedEntityIds(entityType: DeletableEntityType, ids: string[]): void {
   const cleanIds = ids.map((id) => String(id || '').trim()).filter(Boolean);
@@ -772,7 +801,9 @@ function loadServerState(): ServerState {
           classRenames: parsed.classRenames || {},
           adminSettingsOverride: parsed.adminSettingsOverride || null,
           pendingSheetQueue: Array.isArray(parsed.pendingSheetQueue) ? parsed.pendingSheetQueue : [],
+          trustedDevices: Array.isArray(parsed.trustedDevices) ? parsed.trustedDevices : [],
         };
+        importTrustedDevices(loaded.trustedDevices);
         loaded.db = normalizeDbSections(applyAdminOverridesToDb(loaded.db, loaded));
         // Self-heal any medicine/item stock balances reverted by an earlier stale Google Sheets pull
         loaded.db = normalizeDbSections(normalizeSheetSyncPayload({}, loaded.db));
@@ -827,7 +858,9 @@ function loadServerState(): ServerState {
     classRenames: {},
     adminSettingsOverride: null,
     pendingSheetQueue: [],
+    trustedDevices: [],
   };
+  importTrustedDevices([]);
   saveServerState(initial, true);
   return initial;
 }
@@ -863,6 +896,7 @@ function writeEncryptedStateAtomically(state: ServerState): void {
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
   }
+  state.trustedDevices = exportTrustedDevices();
   const encryptedEnvelope = encryptStateFileEnvelope(JSON.stringify(state));
   const tmpFile = `${STATE_FILE}.tmp.${process.pid}.${Date.now()}`;
   fs.writeFileSync(tmpFile, encryptedEnvelope, { encoding: 'utf-8', mode: 0o600 });
@@ -1350,6 +1384,14 @@ function onSheetWriteSucceeded(item: QueuedSheetWrite): void {
     clearDeletedEntityIds('menstrualLogs', [String(item.payload.menstrual_id)]);
   } else if (item.action === 'deleteMedicalReport' && item.payload.report_id) {
     clearDeletedEntityIds('medicalReports', [String(item.payload.report_id)]);
+  } else if (item.action === 'storeDeleteItem' && item.payload.item_id) {
+    clearDeletedEntityIds('storeItems', [String(item.payload.item_id)]);
+  } else if (item.action === 'storeDeleteStaff' && item.payload.staff_id) {
+    clearDeletedEntityIds('storeStaff', [String(item.payload.staff_id)]);
+  } else if (item.action === 'storeDeleteBill' && item.payload.bill_id) {
+    clearDeletedEntityIds('storeBills', [String(item.payload.bill_id)]);
+  } else if (item.action === 'storeDeleteTransaction' && item.payload.txn_id) {
+    clearDeletedEntityIds('storeTransactions', [String(item.payload.txn_id)]);
   }
 }
 
@@ -1475,6 +1517,11 @@ interface RemoteBackfillPayload {
   annualCheckups?: Array<Partial<AnnualCheckupRecord>>;
   menstrualLogs?: Array<Partial<MenstrualLogRecord>>;
   medicalReports?: Array<Partial<MedicalReportRecord>>;
+  storeItems?: Array<Partial<StoreItemRecord>>;
+  storeStaff?: Array<Partial<StoreStaffRecord>>;
+  storeTransactions?: Array<Partial<StoreTransactionRecord>>;
+  storeBills?: Array<Partial<StoreBillRecord>>;
+  storeSettings?: Partial<StoreSettings> | null;
 }
 
 function isTimestampNewer(localTs?: string, remoteTs?: string): boolean {
@@ -1512,7 +1559,7 @@ const ALLOWED_CLINICAL_UPLOAD_MIMES = new Set([
 ]);
 
 async function uploadImageDataUrlToDrive(params: {
-  action: 'uploadBillImage' | 'uploadOpdImage' | 'uploadMedicalReportImage';
+  action: 'uploadBillImage' | 'uploadOpdImage' | 'uploadMedicalReportImage' | 'uploadStoreBillImage';
   idField: 'bill_id' | 'opd_id' | 'report_id';
   recordId: string;
   filenameBase: string;
@@ -1730,6 +1777,43 @@ async function retryPendingAttachmentDriveUploads(maxUploads: number = 6): Promi
       serverState.db.bills = nextBills;
     }
 
+    // 4. Pending School Store bill receipt images (stored in SVAI Docs / School Store Bills)
+    let storeBillsChanged = false;
+    const nextStoreBills = [...(storeDb.bills || [])];
+    for (let idx = 0; idx < nextStoreBills.length && uploadedCount < maxUploads; idx++) {
+      const bill = nextStoreBills[idx];
+      if (!bill.image_data_url || bill.drive_file_id || bill.image_url) continue;
+      const safeVendorSlug =
+        (bill.vendor_name || 'StoreBill').replace(/[^a-zA-Z0-9]+/g, '_').slice(0, 28) || 'StoreBill';
+      const uploaded = await uploadImageDataUrlToDrive({
+        action: 'uploadStoreBillImage',
+        idField: 'bill_id',
+        recordId: bill.bill_id,
+        filenameBase: `${bill.bill_id}_${safeVendorSlug}`,
+        imageDataUrl: bill.image_data_url,
+      });
+      if (uploaded) {
+        uploadedCount++;
+        const updatedBill: StoreBillRecord = {
+          ...bill,
+          drive_file_id: uploaded.drive_file_id,
+          image_url: uploaded.image_url,
+        };
+        nextStoreBills[idx] = updatedBill;
+        storeBillsChanged = true;
+      }
+    }
+    if (storeBillsChanged) {
+      storeDb = {
+        ...storeDb,
+        bills: nextStoreBills,
+        revision: (storeDb.revision || 0) + 1,
+        updatedAt: new Date().toISOString(),
+      };
+      saveStoreDatabase(storeDb);
+      broadcastStoreUpdate('drive-backfill');
+    }
+
     if (stateChanged) {
       saveServerState(serverState, true);
       broadcastStateUpdate('drive-backfill');
@@ -1738,6 +1822,25 @@ async function retryPendingAttachmentDriveUploads(maxUploads: number = 6): Promi
     pendingDriveUploadInFlight = false;
   }
   return uploadedCount;
+}
+
+function sanitizeStoreBillForSheet(bill: StoreBillRecord) {
+  const { image_data_url: _omit, ...rest } = bill;
+  return rest;
+}
+
+function serializeStoreDbForSheet(sdb: StoreDatabase) {
+  return {
+    items: sdb.items || [],
+    staff: sdb.staff || [],
+    transactions: (sdb.transactions || []).map((t) => ({
+      ...t,
+      is_reversal: t.is_reversal ? 'true' : '',
+    })),
+    bills: (sdb.bills || []).map(sanitizeStoreBillForSheet),
+    settings: sdb.settings,
+    updatedAt: sdb.updatedAt,
+  };
 }
 
 async function pushMissingToAppsScript(remoteData: RemoteBackfillPayload): Promise<number> {
@@ -1926,6 +2029,85 @@ async function pushMissingToAppsScript(remoteData: RemoteBackfillPayload): Promi
       };
     });
 
+  // School Store backfill diff (only sends missing/newer items, staff, transactions, bills, and settings)
+  const remoteStoreItemById = new Map<string, Partial<StoreItemRecord>>();
+  for (const si of Array.isArray(remoteData.storeItems) ? remoteData.storeItems : []) {
+    const id = String(si?.item_id || '').trim();
+    if (id) remoteStoreItemById.set(id, si);
+  }
+  const changedStoreItems = (storeDb.items || []).filter((it) => {
+    const remote = remoteStoreItemById.get(it.item_id);
+    if (!remote) return true;
+    const remoteStock = Number(remote.current_stock);
+    return (
+      isTimestampNewer(it.updated_at, String(remote.updated_at || '')) ||
+      (Number.isFinite(remoteStock) &&
+        remoteStock !== it.current_stock &&
+        !isTimestampNewer(String(remote.updated_at || ''), it.updated_at))
+    );
+  });
+
+  const remoteStoreStaffById = new Map<string, Partial<StoreStaffRecord>>();
+  for (const ss of Array.isArray(remoteData.storeStaff) ? remoteData.storeStaff : []) {
+    const id = String(ss?.staff_id || '').trim();
+    if (id) remoteStoreStaffById.set(id, ss);
+  }
+  const changedStoreStaff = (storeDb.staff || []).filter((st) => {
+    const remote = remoteStoreStaffById.get(st.staff_id);
+    if (!remote) return true;
+    return isTimestampNewer(st.updated_at, String(remote.updated_at || ''));
+  });
+
+  const remoteStoreTxnById = new Map<string, Partial<StoreTransactionRecord>>();
+  for (const stx of Array.isArray(remoteData.storeTransactions) ? remoteData.storeTransactions : []) {
+    const id = String(stx?.txn_id || '').trim();
+    if (id) remoteStoreTxnById.set(id, stx);
+  }
+  const changedStoreTxns = [...(storeDb.transactions || [])]
+    .filter((t) => {
+      if (!t.txn_id) return false;
+      const remote = remoteStoreTxnById.get(t.txn_id);
+      if (!remote) return true;
+      return Boolean(t.reversed_by_txn_id && !remote.reversed_by_txn_id);
+    })
+    .reverse()
+    .map((t) => ({
+      ...t,
+      is_reversal: t.is_reversal ? 'true' : '',
+    }));
+
+  const remoteStoreBillById = new Map<string, Partial<StoreBillRecord>>();
+  for (const sb of Array.isArray(remoteData.storeBills) ? remoteData.storeBills : []) {
+    const id = String(sb?.bill_id || '').trim();
+    if (id) remoteStoreBillById.set(id, sb);
+  }
+  const changedStoreBills = (storeDb.bills || [])
+    .filter((b) => {
+      if (!b.bill_id) return false;
+      const remote = remoteStoreBillById.get(b.bill_id);
+      if (!remote) return true;
+      return Boolean(b.drive_file_id && String(remote.drive_file_id || '').trim() !== b.drive_file_id);
+    })
+    .map(sanitizeStoreBillForSheet);
+
+  const remoteStoreSettingsEmpty =
+    !remoteData.storeSettings ||
+    !Array.isArray(remoteData.storeSettings.categories) ||
+    remoteData.storeSettings.categories.length === 0;
+  const hasLocalStoreData =
+    (storeDb.items || []).length > 0 ||
+    (storeDb.staff || []).length > 0 ||
+    (storeDb.transactions || []).length > 0 ||
+    (storeDb.bills || []).length > 0;
+  const storeSettingsNeedPush = remoteStoreSettingsEmpty && hasLocalStoreData;
+
+  const totalStoreMissing =
+    changedStoreItems.length +
+    changedStoreStaff.length +
+    changedStoreTxns.length +
+    changedStoreBills.length +
+    (storeSettingsNeedPush ? 1 : 0);
+
   const totalMissing =
     missingVisits.length +
     missingMeasurements.length +
@@ -1941,12 +2123,13 @@ async function pushMissingToAppsScript(remoteData: RemoteBackfillPayload): Promi
     missingCampScreenings.length +
     missingAnnualCheckups.length +
     missingMenstrualLogs.length +
-    missingMedicalReports.length;
+    missingMedicalReports.length +
+    totalStoreMissing;
 
   if (totalMissing === 0) return 0;
 
   // Use a single atomic syncFullDatabase batch call whenever records need backfill
-  // (avoids dozens of sequential LockService round-trips and covers every clinical & stock tab)
+  // (avoids dozens of sequential LockService round-trips and covers every clinical, stock & store tab)
   const batchRes = await forwardToAppsScriptWithData(
     {
       action: 'syncFullDatabase',
@@ -1967,6 +2150,17 @@ async function pushMissingToAppsScript(remoteData: RemoteBackfillPayload): Promi
         menstrualLogs: missingMenstrualLogs,
         medicalReports: missingMedicalReports,
       },
+      storeDb:
+        totalStoreMissing > 0
+          ? {
+              items: changedStoreItems,
+              staff: changedStoreStaff,
+              transactions: changedStoreTxns,
+              bills: changedStoreBills,
+              ...(storeSettingsNeedPush ? { settings: storeDb.settings } : {}),
+              updatedAt: storeDb.updatedAt,
+            }
+          : undefined,
     },
     60000
   );
@@ -2186,6 +2380,22 @@ async function pullFromAppsScript(
         settings: data.settings as
           | Partial<InfirmarySettings>
           | Array<{ setting_key?: string; setting_value?: string }>,
+        storeItems: Array.isArray(data.storeItems)
+          ? (data.storeItems as Array<Partial<StoreItemRecord>>)
+          : undefined,
+        storeStaff: Array.isArray(data.storeStaff)
+          ? (data.storeStaff as Array<Partial<StoreStaffRecord>>)
+          : undefined,
+        storeTransactions: Array.isArray(data.storeTransactions)
+          ? (data.storeTransactions as Array<Partial<StoreTransactionRecord>>)
+          : undefined,
+        storeBills: Array.isArray(data.storeBills)
+          ? (data.storeBills as Array<Partial<StoreBillRecord>>)
+          : undefined,
+        storeSettings:
+          data.storeSettings && typeof data.storeSettings === 'object'
+            ? (data.storeSettings as Partial<StoreSettings>)
+            : undefined,
       };
 
       // Transparently decrypt any AES-256-GCM encrypted clinical fields from Google Sheets
@@ -2204,6 +2414,11 @@ async function pullFromAppsScript(
         menstrualLogs: rawRemotePayload.menstrualLogs,
         medicalReports: rawRemotePayload.medicalReports,
         settings: rawRemotePayload.settings,
+        storeItems: rawRemotePayload.storeItems,
+        storeStaff: rawRemotePayload.storeStaff,
+        storeTransactions: rawRemotePayload.storeTransactions,
+        storeBills: rawRemotePayload.storeBills,
+        storeSettings: rawRemotePayload.storeSettings,
       };
 
       const previousUsers = serverState.db.users || [];
@@ -2214,6 +2429,37 @@ async function pullFromAppsScript(
       const changed = saveServerState(serverState);
       if (changed) {
         broadcastStateUpdate('sheets-sync');
+      }
+
+      // Merge School Store data from Google Sheets if Code.gs v3.11.0+ returned Store tabs
+      if (
+        Array.isArray(rawRemotePayload.storeItems) ||
+        Array.isArray(rawRemotePayload.storeStaff) ||
+        Array.isArray(rawRemotePayload.storeTransactions) ||
+        Array.isArray(rawRemotePayload.storeBills) ||
+        rawRemotePayload.storeSettings
+      ) {
+        const mergedStore = mergeStoreDatabasesFromRemote(
+          storeDb,
+          {
+            items: rawRemotePayload.storeItems as StoreItemRecord[] | undefined,
+            staff: rawRemotePayload.storeStaff as StoreStaffRecord[] | undefined,
+            transactions: rawRemotePayload.storeTransactions as StoreTransactionRecord[] | undefined,
+            bills: rawRemotePayload.storeBills as StoreBillRecord[] | undefined,
+            settings: rawRemotePayload.storeSettings,
+          },
+          {
+            items: serverState.deletedRecords?.storeItems,
+            staff: serverState.deletedRecords?.storeStaff,
+            bills: serverState.deletedRecords?.storeBills,
+            transactions: serverState.deletedRecords?.storeTransactions,
+          }
+        );
+        if (mergedStore.changed) {
+          storeDb = mergedStore.db;
+          saveStoreDatabase(storeDb);
+          broadcastStoreUpdate('sheets-sync');
+        }
       }
 
       // Record which visit & stock-transaction IDs currently exist on Google Sheets so health counts are exact
@@ -2262,6 +2508,10 @@ async function pullFromAppsScript(
           annualCheckups: new Set((remotePayload.annualCheckups || []).map((r) => String(r?.checkup_id || '').trim()).filter(Boolean)),
           menstrualLogs: new Set((remotePayload.menstrualLogs || []).map((r) => String(r?.menstrual_id || '').trim()).filter(Boolean)),
           medicalReports: new Set((remotePayload.medicalReports || []).map((r) => String(r?.report_id || '').trim()).filter(Boolean)),
+          storeItems: new Set((remotePayload.storeItems || []).map((r) => String(r?.item_id || '').trim()).filter(Boolean)),
+          storeStaff: new Set((remotePayload.storeStaff || []).map((r) => String(r?.staff_id || '').trim()).filter(Boolean)),
+          storeBills: new Set((remotePayload.storeBills || []).map((r) => String(r?.bill_id || '').trim()).filter(Boolean)),
+          storeTransactions: new Set((remotePayload.storeTransactions || []).map((r) => String(r?.txn_id || '').trim()).filter(Boolean)),
         };
         const nextDeleted: Record<string, string[]> = {};
         let tombstonesChanged = false;
@@ -2493,6 +2743,14 @@ async function startServer() {
     next();
   };
 
+  const isHttpsRequest = (req: express.Request): boolean => {
+    const xfProto = String(req.headers['x-forwarded-proto'] || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    return Boolean(req.secure || xfProto === 'https');
+  };
+
   // Minimal health check (contains zero school or student data)
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok' });
@@ -2573,6 +2831,34 @@ async function startServer() {
     if (userKey) clearLoginFailures(userKey);
 
     const { token, expiresAt } = createSession(user, userAgent);
+    const existingAutoToken = parseCookieHeader(req.headers.cookie)[AUTO_LOGIN_COOKIE_NAME];
+    const isHttps = isHttpsRequest(req);
+    let autoLoginEnabled = false;
+
+    if (body.autoLogin === true) {
+      if (existingAutoToken) {
+        revokeTrustedDeviceToken(existingAutoToken);
+      }
+      const issued = issueTrustedDeviceToken(user.username, userAgent);
+      saveServerState(serverState, true);
+      res.setHeader('Set-Cookie', buildAutoLoginCookieHeader(issued.token, isHttps));
+      autoLoginEnabled = true;
+      recordSecurityEvent('auto_login_enabled', user.username, 'Enabled Auto Login on sign-in', clientIp);
+    } else if (body.autoLogin === false) {
+      if (existingAutoToken) {
+        if (revokeTrustedDeviceToken(existingAutoToken)) {
+          saveServerState(serverState, true);
+        }
+        res.setHeader('Set-Cookie', buildAutoLoginCookieHeader('', isHttps, true));
+      }
+      autoLoginEnabled = false;
+    } else if (existingAutoToken) {
+      const existingTrusted = verifyTrustedDeviceToken(existingAutoToken, userAgent);
+      autoLoginEnabled = Boolean(
+        existingTrusted && existingTrusted.record.username === user.username.toLowerCase()
+      );
+    }
+
     const safeState = sanitizeStateForRole(serverState, user.role, DEFAULT_APPS_SCRIPT_URL);
     recordSecurityEvent('login_success', user.username, `Authenticated as ${user.role}`, clientIp);
 
@@ -2581,6 +2867,7 @@ async function startServer() {
       token,
       expiresAt,
       user,
+      autoLoginEnabled,
       ...safeState,
       ...(user.role === 'admin' || user.role === 'nurse'
         ? { sheetsSyncHealth: getSheetsSyncHealth() }
@@ -2591,12 +2878,169 @@ async function startServer() {
     });
   });
 
+  // Seamless trusted-device resume via HttpOnly cookie + UA fingerprint + CSRF custom header
+  app.post('/api/auth/auto-login/resume', (req, res) => {
+    if (String(req.headers['x-requested-with'] || '').toLowerCase() !== 'fetch') {
+      return res.status(403).json({
+        status: 'error',
+        message: 'Forbidden request.',
+      });
+    }
+
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    const userAgent = req.headers['user-agent'] || '';
+    const isHttps = isHttpsRequest(req);
+    const cookieToken = parseCookieHeader(req.headers.cookie)[AUTO_LOGIN_COOKIE_NAME];
+    const verified = verifyTrustedDeviceToken(cookieToken, userAgent);
+
+    if (!verified) {
+      if (cookieToken) {
+        res.setHeader('Set-Cookie', buildAutoLoginCookieHeader('', isHttps, true));
+      }
+      return res.status(401).json({
+        status: 'error',
+        reason: 'no_trusted_device',
+        message: 'Please sign in to continue.',
+      });
+    }
+
+    const candidateUsers =
+      Array.isArray(serverState.db.users) && serverState.db.users.length > 0
+        ? serverState.db.users
+        : SERVER_DEFAULT_USERS;
+    const matched = candidateUsers.find(
+      (u) => String(u.username || '').trim().toLowerCase() === verified.record.username
+    );
+
+    if (
+      !matched ||
+      matched.active_status === 'Inactive' ||
+      (matched.role !== 'admin' && matched.role !== 'nurse' && matched.role !== 'store')
+    ) {
+      revokeTrustedDevicesForUsername(verified.record.username);
+      saveServerState(serverState, true);
+      res.setHeader('Set-Cookie', buildAutoLoginCookieHeader('', isHttps, true));
+      return res.status(401).json({
+        status: 'error',
+        reason: 'account_revoked',
+        message: 'Account access has changed. Please sign in again.',
+      });
+    }
+
+    const user: AuthUser = {
+      username: matched.username.trim().toLowerCase(),
+      role: matched.role,
+      displayName:
+        matched.display_name ||
+        (matched.role === 'admin'
+          ? 'Infirmary Administrator'
+          : matched.role === 'nurse'
+            ? 'School Nurse'
+            : 'School Storekeeper'),
+      badgeTitle:
+        matched.badge_title ||
+        (matched.role === 'admin'
+          ? 'System Admin'
+          : matched.role === 'nurse'
+            ? 'Infirmary Nurse'
+            : 'School Store'),
+      loginTime: new Date().toISOString(),
+    };
+
+    const now = Date.now();
+    if (now - verified.previousLastUsedAt > 5 * 60 * 1000) {
+      saveServerState(serverState, true);
+    }
+    if (now - verified.previousLastUsedAt > 15 * 60 * 1000) {
+      recordSecurityEvent(
+        'auto_login_resumed',
+        user.username,
+        `Resumed Auto Login as ${user.role}`,
+        clientIp
+      );
+    }
+
+    const { token, expiresAt } = createSession(user, userAgent);
+    const safeState = sanitizeStateForRole(serverState, user.role, DEFAULT_APPS_SCRIPT_URL);
+
+    return res.json({
+      status: 'ok',
+      token,
+      expiresAt,
+      user,
+      autoLoginEnabled: true,
+      ...safeState,
+      ...(user.role === 'admin' || user.role === 'nurse'
+        ? { sheetsSyncHealth: getSheetsSyncHealth() }
+        : {}),
+      ...(user.role === 'admin'
+        ? { lastSheetsSyncAt, lastSheetsSyncMessage }
+        : {}),
+    });
+  });
+
+  // Enable or turn off Auto Login on the current device for the signed-in staff user
+  app.post('/api/auth/auto-login', requireAuth, (req: AuthedRequest, res) => {
+    const body = req.body || {};
+    if (typeof body.enabled !== 'boolean') {
+      return res.status(400).json({
+        status: 'error',
+        message: 'Expected boolean "enabled" flag.',
+      });
+    }
+
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    const userAgent = req.headers['user-agent'] || '';
+    const isHttps = isHttpsRequest(req);
+    const existingCookieToken = parseCookieHeader(req.headers.cookie)[AUTO_LOGIN_COOKIE_NAME];
+
+    if (body.enabled) {
+      if (existingCookieToken) {
+        revokeTrustedDeviceToken(existingCookieToken);
+      }
+      const issued = issueTrustedDeviceToken(req.authUser!.username, userAgent);
+      saveServerState(serverState, true);
+      res.setHeader('Set-Cookie', buildAutoLoginCookieHeader(issued.token, isHttps));
+      recordSecurityEvent(
+        'auto_login_enabled',
+        req.authUser!.username,
+        'Enabled Auto Login from account menu',
+        clientIp
+      );
+      return res.json({ status: 'ok', autoLoginEnabled: true });
+    }
+
+    const revoked = revokeTrustedDeviceToken(existingCookieToken);
+    if (revoked) {
+      saveServerState(serverState, true);
+    }
+    res.setHeader('Set-Cookie', buildAutoLoginCookieHeader('', isHttps, true));
+    recordSecurityEvent(
+      'auto_login_revoked',
+      req.authUser!.username,
+      'Turned off Auto Login from account menu',
+      clientIp
+    );
+    return res.json({ status: 'ok', autoLoginEnabled: false });
+  });
+
   app.post('/api/auth/logout', (req, res) => {
     const token = extractBearerToken(req);
     const session = getSessionByToken(token, undefined);
     revokeSession(token);
+    const isHttps = isHttpsRequest(req);
+    const cookieToken = parseCookieHeader(req.headers.cookie)[AUTO_LOGIN_COOKIE_NAME];
+    const revokedTrusted = revokeTrustedDeviceToken(cookieToken);
+    if (cookieToken) {
+      res.setHeader('Set-Cookie', buildAutoLoginCookieHeader('', isHttps, true));
+    }
+    if (revokedTrusted) {
+      saveServerState(serverState, true);
+    }
     if (session) {
       recordSecurityEvent('logout', session.user.username, 'Session revoked on sign-out', req.ip);
+    } else if (revokedTrusted) {
+      recordSecurityEvent('auto_login_revoked', 'staff', 'Auto Login revoked on sign-out', req.ip);
     }
     res.json({ status: 'ok' });
   });
@@ -2607,8 +3051,16 @@ async function startServer() {
     res.json({ status: 'ok', ticket });
   });
 
-  // Extends active session lifetime when staff click "Stay Signed In" on the idle timeout warning
-  app.post('/api/auth/keepalive', requireAuth, (_req: AuthedRequest, res) => {
+  // Extends active session lifetime when staff click "Stay Signed In" or when Auto Login is active
+  app.post('/api/auth/keepalive', requireAuth, (req: AuthedRequest, res) => {
+    const userAgent = req.headers['user-agent'] || '';
+    const cookieToken = parseCookieHeader(req.headers.cookie)[AUTO_LOGIN_COOKIE_NAME];
+    if (cookieToken && req.authUser) {
+      const trusted = verifyTrustedDeviceToken(cookieToken, userAgent);
+      if (trusted && trusted.record.username === req.authUser.username.toLowerCase()) {
+        extendSessionLifetime(req.authToken, userAgent);
+      }
+    }
     res.json({ status: 'ok', serverTime: new Date().toISOString() });
   });
 
@@ -5196,9 +5648,7 @@ async function startServer() {
           ...(serverState.adminUserOverrides || {}),
           [username]: userRecord,
         };
-        saveServerState(serverState, true);
-
-        // Revoke active sessions if password, role, or account status changed (except self password edit keeps current session only if active admin)
+        // Revoke active sessions & trusted Auto Login devices if password, role, or account status changed (except self password edit keeps current session only if active admin)
         const roleChanged = Boolean(existingUser && existingUser.role !== targetRole);
         if (
           userRecord.active_status === 'Inactive' ||
@@ -5206,7 +5656,9 @@ async function startServer() {
           (passwordChanged && username !== req.authUser!.username.toLowerCase())
         ) {
           revokeSessionsForUsername(username);
+          revokeTrustedDevicesForUsername(username);
         }
+        saveServerState(serverState, true);
         recordSecurityEvent(
           'user_updated',
           req.authUser!.username,
@@ -5246,6 +5698,7 @@ async function startServer() {
         deletedSet.add(target);
         serverState.deletedUsernames = Array.from(deletedSet);
         revokeSessionsForUsername(target);
+        revokeTrustedDevicesForUsername(target);
         recordSecurityEvent('user_deleted', req.authUser!.username, `Deleted account "${target}"`, req.ip);
         saveServerState(serverState, true);
         broadcastStateUpdate(deviceId);
@@ -5516,13 +5969,13 @@ async function startServer() {
           ? existingList.map((m) => (m.medicine_id === medId ? record : m))
           : [record, ...existingList];
 
-        let openingTxn: StockTransactionRecord | null = null;
+        let stockAuditTxn: StockTransactionRecord | null = null;
         if (!existingMed && record.current_stock > 0) {
           const txnId = generatePermanentId(
             'TXN',
             (serverState.db.stockTransactions || []).map((t) => t.txn_id)
           );
-          openingTxn = {
+          stockAuditTxn = {
             txn_id: txnId,
             target_type: 'medicine',
             target_id: record.medicine_id,
@@ -5535,9 +5988,33 @@ async function startServer() {
             created_at: nowIso,
           };
           serverState.db.stockTransactions = [
-            openingTxn,
+            stockAuditTxn,
             ...(serverState.db.stockTransactions || []),
           ];
+        } else if (existingMed) {
+          const stockDiff = roundStockQty(record.current_stock - Number(existingMed.current_stock || 0));
+          if (stockDiff !== 0) {
+            const txnId = generatePermanentId(
+              'TXN',
+              (serverState.db.stockTransactions || []).map((t) => t.txn_id)
+            );
+            stockAuditTxn = {
+              txn_id: txnId,
+              target_type: 'medicine',
+              target_id: record.medicine_id,
+              target_name: record.name,
+              change_qty: stockDiff,
+              balance_after: record.current_stock,
+              reason: 'adjustment',
+              notes: 'Direct inventory edit',
+              recorded_by: req.authUser!.displayName,
+              created_at: nowIso,
+            };
+            serverState.db.stockTransactions = [
+              stockAuditTxn,
+              ...(serverState.db.stockTransactions || []),
+            ];
+          }
         }
         saveServerState(serverState, true);
         broadcastStateUpdate(deviceId);
@@ -5545,10 +6022,10 @@ async function startServer() {
           { action: 'upsertMedicine', medicine: record },
           `medicine:${record.medicine_id}`
         );
-        if (openingTxn) {
+        if (stockAuditTxn) {
           enqueueSheetWrite(
-            { action: 'addStockTransaction', transaction: openingTxn },
-            `txn:${openingTxn.txn_id}`
+            { action: 'addStockTransaction', transaction: stockAuditTxn },
+            `txn:${stockAuditTxn.txn_id}`
           );
         }
         return res.json({
@@ -5602,8 +6079,8 @@ async function startServer() {
           name,
           category: String(raw.category || 'First Aid').trim().slice(0, 60) || 'First Aid',
           unit: String(raw.unit || 'pcs').trim().slice(0, 30) || 'pcs',
-          current_stock: Math.max(0, Number(raw.current_stock) || 0),
-          min_stock_alert: Math.max(0, Number(raw.min_stock_alert) || 0),
+          current_stock: roundStockQty(Math.max(0, Number(raw.current_stock) || 0)),
+          min_stock_alert: roundStockQty(Math.max(0, Number(raw.min_stock_alert) || 0)),
           notes: String(raw.notes || '').trim().slice(0, 240) || undefined,
           updated_at: nowIso,
         };
@@ -5611,13 +6088,13 @@ async function startServer() {
           ? existingList.map((it) => (it.item_id === itemId ? record : it))
           : [record, ...existingList];
 
-        let openingTxn: StockTransactionRecord | null = null;
+        let itemStockTxn: StockTransactionRecord | null = null;
         if (!existingItem && record.current_stock > 0) {
           const txnId = generatePermanentId(
             'TXN',
             (serverState.db.stockTransactions || []).map((t) => t.txn_id)
           );
-          openingTxn = {
+          itemStockTxn = {
             txn_id: txnId,
             target_type: 'item',
             target_id: record.item_id,
@@ -5630,17 +6107,41 @@ async function startServer() {
             created_at: nowIso,
           };
           serverState.db.stockTransactions = [
-            openingTxn,
+            itemStockTxn,
             ...(serverState.db.stockTransactions || []),
           ];
+        } else if (existingItem) {
+          const stockDiff = roundStockQty(record.current_stock - Number(existingItem.current_stock || 0));
+          if (stockDiff !== 0) {
+            const txnId = generatePermanentId(
+              'TXN',
+              (serverState.db.stockTransactions || []).map((t) => t.txn_id)
+            );
+            itemStockTxn = {
+              txn_id: txnId,
+              target_type: 'item',
+              target_id: record.item_id,
+              target_name: record.name,
+              change_qty: stockDiff,
+              balance_after: record.current_stock,
+              reason: 'adjustment',
+              notes: 'Direct inventory edit',
+              recorded_by: req.authUser!.displayName,
+              created_at: nowIso,
+            };
+            serverState.db.stockTransactions = [
+              itemStockTxn,
+              ...(serverState.db.stockTransactions || []),
+            ];
+          }
         }
         saveServerState(serverState, true);
         broadcastStateUpdate(deviceId);
         enqueueSheetWrite({ action: 'upsertItem', item: record }, `item:${record.item_id}`);
-        if (openingTxn) {
+        if (itemStockTxn) {
           enqueueSheetWrite(
-            { action: 'addStockTransaction', transaction: openingTxn },
-            `txn:${openingTxn.txn_id}`
+            { action: 'addStockTransaction', transaction: itemStockTxn },
+            `txn:${itemStockTxn.txn_id}`
           );
         }
         return res.json({
@@ -7518,6 +8019,7 @@ async function startServer() {
             users: ensureUsersHashed(serverState.db.users || []).users,
             settings: safeSettingsForSheet,
           },
+          storeDb: serializeStoreDbForSheet(storeDb),
         });
       }
       const syncResult = await pullFromAppsScript(false, true);
@@ -7608,6 +8110,7 @@ async function startServer() {
           users: ensureUsersHashed(serverState.db.users || []).users,
           settings: safeSettingsForSheet,
         },
+        storeDb: serializeStoreDbForSheet(storeDb),
       },
       60000
     );
@@ -7649,6 +8152,11 @@ async function startServer() {
         'upsertMenstrualLog',
         'upsertMedicalReport',
         'updateSettings',
+        'storeUpsertItem',
+        'storeUpsertStaff',
+        'storeAddTransactions',
+        'storeUpsertBill',
+        'storeUpdateSettings',
       ]);
       const beforeLen = serverState.pendingSheetQueue.length;
       serverState.pendingSheetQueue = serverState.pendingSheetQueue.filter(
@@ -7715,9 +8223,7 @@ async function startServer() {
       recordSecurityEvent(
         'excel_exported',
         req.authUser!.username,
-        tab === 'Menstrual Log'
-          ? `Downloaded password-protected Excel sheet: ${tab}${periodNote}`
-          : `Downloaded Excel sheet: ${tab}${periodNote}`,
+        `Downloaded Excel sheet: ${tab}${periodNote}`,
         req.ip
       );
       res.setHeader(
@@ -7736,7 +8242,7 @@ async function startServer() {
     }
   });
 
-  // 8. Download password-protected Menstrual Log PDF (Admin & Nurse ONLY — encrypted server-side)
+  // 8. Download Menstrual Log PDF (Admin & Nurse ONLY)
   app.post('/api/export/menstrual-pdf', requireAuth, async (req: AuthedRequest, res) => {
     const role = req.authUser!.role;
     if (role !== 'admin' && role !== 'nurse') {
@@ -7769,7 +8275,7 @@ async function startServer() {
       recordSecurityEvent(
         'pdf_exported',
         req.authUser!.username,
-        `Downloaded password-protected PDF register: Menstrual Log${periodNote}`,
+        `Downloaded PDF register: Menstrual Log${periodNote}`,
         req.ip
       );
       res.setHeader('Content-Type', 'application/pdf');
@@ -7781,7 +8287,7 @@ async function startServer() {
       console.error('Menstrual PDF export error:', err);
       return res.status(500).json({
         status: 'error',
-        message: 'Unable to generate password-protected Menstrual Log PDF right now.',
+        message: 'Unable to generate Menstrual Log PDF right now.',
       });
     }
   });
@@ -8360,6 +8866,64 @@ async function startServer() {
   // =========================================================================
   // 10. ISOLATED SCHOOL STORE API (Store & Admin ONLY · Separate DB File)
   // =========================================================================
+  app.get('/api/store/drive-image/:fileId', requireAuth, requireStoreOrAdmin, async (req: AuthedRequest, res) => {
+    const fileId = String(req.params.fileId || '').trim();
+    if (!/^[a-zA-Z0-9_-]{10,120}$/.test(fileId)) {
+      return res.status(400).json({ status: 'error', message: 'Invalid Store bill image reference.' });
+    }
+    const extractDriveIdFromUrl = (rawUrl: string | undefined): string | null => {
+      if (!rawUrl) return null;
+      const trimmed = rawUrl.trim();
+      const qMatch = trimmed.match(/[?&]id=([a-zA-Z0-9_-]{10,120})/);
+      if (qMatch) return qMatch[1];
+      const pMatch = trimmed.match(/\/file\/d\/([a-zA-Z0-9_-]{10,120})/);
+      if (pMatch) return pMatch[1];
+      return null;
+    };
+    const matchedBill = (storeDb.bills || []).find(
+      (b) => b.drive_file_id === fileId || extractDriveIdFromUrl(b.image_url) === fileId
+    );
+    if (!matchedBill) {
+      return res.status(404).json({ status: 'error', message: 'Store bill image not found.' });
+    }
+    if (matchedBill.image_data_url) {
+      const m = matchedBill.image_data_url.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,(.+)$/i);
+      if (m) {
+        const mime = m[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : m[1].toLowerCase();
+        const buf = Buffer.from(m[2], 'base64');
+        res.setHeader('Content-Type', mime);
+        res.setHeader('Content-Disposition', `inline; filename="${matchedBill.bill_id}.jpg"`);
+        res.setHeader('Cache-Control', 'private, max-age=86400');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        return res.send(buf);
+      }
+    }
+    if (serverState.appsScriptUrl.trim()) {
+      try {
+        const scriptImg = await forwardToAppsScriptWithData(
+          { action: 'getDriveImage', file_id: fileId },
+          20000
+        );
+        if (scriptImg.ok && scriptImg.data && typeof scriptImg.data.base64Data === 'string') {
+          const mime = String(scriptImg.data.mimeType || 'image/jpeg').split(';')[0].trim().toLowerCase();
+          if (mime.startsWith('image/')) {
+            const buf = Buffer.from(scriptImg.data.base64Data, 'base64');
+            if (buf.byteLength > 0 && buf.byteLength <= 8 * 1024 * 1024) {
+              res.setHeader('Content-Type', mime);
+              res.setHeader('Content-Disposition', `inline; filename="${matchedBill.bill_id}.jpg"`);
+              res.setHeader('Cache-Control', 'private, max-age=86400');
+              res.setHeader('X-Content-Type-Options', 'nosniff');
+              return res.send(buf);
+            }
+          }
+        }
+      } catch {
+        // Fall through to 502 error
+      }
+    }
+    return res.status(502).json({ status: 'error', message: 'Unable to load bill image right now.' });
+  });
+
   app.get('/api/store/state', requireAuth, requireStoreOrAdmin, (_req: AuthedRequest, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json({
@@ -8369,7 +8933,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/store/mutate', requireAuth, requireStoreOrAdmin, (req: AuthedRequest, res) => {
+  app.post('/api/store/mutate', requireAuth, requireStoreOrAdmin, async (req: AuthedRequest, res) => {
     try {
       const body = (req.body || {}) as Record<string, unknown>;
       if (hasForbiddenPrototypeKeys(body) || hasDangerousControlChars(body)) {
@@ -8380,6 +8944,19 @@ async function startServer() {
       if (!action) {
         return res.status(400).json({ status: 'error', message: 'Store action is required.' });
       }
+      if (action === 'deleteTransaction' && req.authUser!.role !== 'admin') {
+        const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+        recordSecurityEvent(
+          'rbac_blocked',
+          req.authUser!.username,
+          `Role "${req.authUser!.role}" blocked from deleting School Store transaction`,
+          clientIp
+        );
+        return res.status(403).json({
+          status: 'error',
+          message: 'Administrator access is required to delete stock entries.',
+        });
+      }
 
       const result = applyStoreMutation(storeDb, action, body, req.authUser!.username);
       if (!result.ok || !result.db) {
@@ -8389,10 +8966,148 @@ async function startServer() {
         });
       }
 
+      let nextDb = result.db;
+      let savedBill = result.bill;
+
+      // Upload attached vendor bill photo to Google Drive ("SVA Infirmary Documents / School Store Bills")
+      if (
+        savedBill &&
+        savedBill.image_data_url &&
+        !savedBill.drive_file_id &&
+        serverState.appsScriptUrl.trim() &&
+        !isSheetsWriteBlocked()
+      ) {
+        const safeVendorSlug =
+          (savedBill.vendor_name || 'StoreBill').replace(/[^a-zA-Z0-9]+/g, '_').slice(0, 28) || 'StoreBill';
+        const uploaded = await uploadImageDataUrlToDrive({
+          action: 'uploadStoreBillImage',
+          idField: 'bill_id',
+          recordId: savedBill.bill_id,
+          filenameBase: `${savedBill.bill_id}_${safeVendorSlug}`,
+          imageDataUrl: savedBill.image_data_url,
+        });
+        if (uploaded) {
+          savedBill = {
+            ...savedBill,
+            drive_file_id: uploaded.drive_file_id,
+            image_url: uploaded.image_url,
+          };
+          nextDb = {
+            ...nextDb,
+            bills: nextDb.bills.map((b) => (b.bill_id === savedBill!.bill_id ? savedBill! : b)),
+          };
+        }
+      }
+
       // Persist atomically to isolated school-store-state.json before updating in-memory state
-      saveStoreDatabase(result.db);
-      storeDb = result.db;
+      saveStoreDatabase(nextDb);
+      storeDb = nextDb;
+      markLocalMutation();
       broadcastStoreUpdate(deviceId);
+
+      // Enqueue persistent Google Sheets sync for every touched Store tab (server-only, strictly hidden from UI/nurse)
+      const sheetBatch: Array<{ payload: Record<string, unknown>; entityKey?: string }> = [];
+
+      if (result.items && result.items.length > 0) {
+        clearDeletedEntityIds('storeItems', result.items.map((it) => it.item_id));
+        sheetBatch.push({
+          payload: { action: 'storeUpsertItem', items: result.items },
+          entityKey:
+            result.items.length === 1
+              ? `storeItem:${result.items[0].item_id}`
+              : `storeItems:batch:${result.slipId || Date.now()}`,
+        });
+      }
+      if (action === 'deleteItem' && body.item_id && (!result.items || result.items.length === 0)) {
+        const deletedId = String(body.item_id).trim();
+        recordDeletedEntityIds('storeItems', [deletedId]);
+        sheetBatch.push({
+          payload: { action: 'storeDeleteItem', item_id: deletedId },
+          entityKey: `storeItem:${deletedId}`,
+        });
+      }
+
+      if (result.staff) {
+        clearDeletedEntityIds('storeStaff', [result.staff.staff_id]);
+        sheetBatch.push({
+          payload: { action: 'storeUpsertStaff', staff: result.staff },
+          entityKey: `storeStaff:${result.staff.staff_id}`,
+        });
+      }
+      if (action === 'deleteStaff' && body.staff_id && !result.staff) {
+        const deletedStaffId = String(body.staff_id).trim();
+        recordDeletedEntityIds('storeStaff', [deletedStaffId]);
+        sheetBatch.push({
+          payload: { action: 'storeDeleteStaff', staff_id: deletedStaffId },
+          entityKey: `storeStaff:${deletedStaffId}`,
+        });
+      }
+
+      if (result.transactions && result.transactions.length > 0) {
+        sheetBatch.push({
+          payload: {
+            action: 'storeAddTransactions',
+            transactions: result.transactions.map((t) => ({
+              ...t,
+              is_reversal: t.is_reversal ? 'true' : '',
+            })),
+          },
+          entityKey:
+            result.transactions.length === 1
+              ? `storeTxn:${result.transactions[0].txn_id}`
+              : `storeTxns:${result.slipId || Date.now()}`,
+        });
+      }
+      if (result.deletedTxnIds && result.deletedTxnIds.length > 0) {
+        recordDeletedEntityIds('storeTransactions', result.deletedTxnIds);
+        for (const deletedTxnId of result.deletedTxnIds) {
+          sheetBatch.push({
+            payload: { action: 'storeDeleteTransaction', txn_id: deletedTxnId },
+            entityKey: `storeTxn:${deletedTxnId}`,
+          });
+        }
+      }
+
+      if (savedBill) {
+        clearDeletedEntityIds('storeBills', [savedBill.bill_id]);
+        sheetBatch.push({
+          payload: { action: 'storeUpsertBill', bill: sanitizeStoreBillForSheet(savedBill) },
+          entityKey: `storeBill:${savedBill.bill_id}`,
+        });
+      }
+      if (action === 'deleteBill' && body.bill_id) {
+        const deletedBillId = String(body.bill_id).trim();
+        recordDeletedEntityIds('storeBills', [deletedBillId]);
+        sheetBatch.push({
+          payload: { action: 'storeDeleteBill', bill_id: deletedBillId },
+          entityKey: `storeBill:${deletedBillId}`,
+        });
+      }
+
+      if (
+        action === 'updateSettings' ||
+        action === 'upsertItem' ||
+        action === 'upsertStaff' ||
+        action === 'deleteStaff' ||
+        action === 'recordIssueSlip' ||
+        action === 'recordReceiveSlip' ||
+        action === 'upsertBill'
+      ) {
+        sheetBatch.push({
+          payload: {
+            action: 'storeUpdateSettings',
+            settings: storeDb.settings,
+            updated_at: storeDb.updatedAt,
+          },
+          entityKey: 'storeSettings:all',
+        });
+      }
+
+      if (sheetBatch.length > 0) {
+        enqueueSheetWritesBatch(sheetBatch);
+      } else {
+        persistStateMetadataOnly();
+      }
 
       return res.json({
         status: 'ok',
@@ -8400,7 +9115,8 @@ async function startServer() {
         storeDb,
         slipId: result.slipId,
         item: result.item,
-        bill: result.bill,
+        staff: result.staff,
+        bill: savedBill,
         transactions: result.transactions,
         updatedAt: storeDb.updatedAt,
       });
@@ -8431,6 +9147,63 @@ async function startServer() {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     return res.send(`\uFEFF${csv}`);
+  });
+
+  app.get('/api/store/export/bills', requireAuth, requireStoreOrAdmin, (_req: AuthedRequest, res) => {
+    const csv = buildStoreBillsCsv(storeDb.bills);
+    const stamp = new Date().toISOString().slice(0, 10);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="school-store-bills-${stamp}.csv"`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    return res.send(`\uFEFF${csv}`);
+  });
+
+  app.post('/api/store/export/excel', requireAuth, requireStoreOrAdmin, async (req: AuthedRequest, res) => {
+    const tab = String(req.body?.tab || '').trim() as StoreExcelTab;
+    if (!ALLOWED_STORE_EXCEL_TABS.has(tab)) {
+      return res.status(400).json({
+        status: 'error',
+        message:
+          'Invalid Store report requested. Allowed sheets: Inventory, Staff, Stock Ledger, Monthly Issuance, Monthly Receiving, Bills, Monthly Summary, or All.',
+      });
+    }
+
+    const rawMonth = req.body?.month != null ? String(req.body.month).trim() : '';
+    if (rawMonth && !isValidStoreYearMonth(rawMonth)) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'Invalid month format. Expected YYYY-MM (for example, 2026-11).',
+      });
+    }
+    const validMonth = rawMonth || null;
+
+    try {
+      const { buffer, filename } = await generateStoreExcelWorkbook(storeDb, tab, {
+        month: validMonth,
+      });
+      const periodNote = validMonth ? ` (${validMonth})` : '';
+      recordSecurityEvent(
+        'excel_exported',
+        req.authUser!.username,
+        `Downloaded School Store Excel report: ${tab}${periodNote}`,
+        req.ip
+      );
+      res.setHeader(
+        'Content-Type',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      );
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      return res.send(buffer);
+    } catch (err) {
+      console.error('Store Excel export error:', err);
+      return res.status(500).json({
+        status: 'error',
+        message: 'Unable to generate School Store Excel report right now.',
+      });
+    }
   });
 
   // Explicit JSON 404 for unknown API routes before Vite / static SPA fallback

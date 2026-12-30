@@ -28,6 +28,10 @@ import {
   TrendingUp,
   X,
   FileSpreadsheet,
+  Calendar,
+  ChevronLeft,
+  ChevronRight,
+  Printer,
 } from 'lucide-react';
 import {
   GOOGLE_APPS_SCRIPT_CODE,
@@ -39,14 +43,21 @@ import {
   getCurrentLocalYearMonth,
   filterDatabaseByMonth,
   formatYearMonthLabel,
+  shiftYearMonth,
   type NurseDatabase,
   type SheetsSyncHealth,
 } from '../utils/nurseLogic';
 import {
+  downloadPrintReportPdf,
   downloadSheetPdf,
   type DownloadableExcelTab,
   type DownloadableSheetTab,
 } from '../utils/pdfExport';
+import { buildMonthlyPrincipalReportData } from '../utils/principalReport';
+import { downloadPrincipalReportDocx } from '../utils/principalReportDocx';
+import { buildBursarMonthlyStockReport } from '../utils/bursarStockReport';
+import { downloadBursarStockReportExcel } from '../utils/bursarStockReportExcel';
+import { CustomSelect } from './CustomSelect';
 import { ExportPeriodPicker, type ExportPeriodMode } from './ExportPeriodPicker';
 
 export type { DownloadableExcelTab, DownloadableSheetTab };
@@ -99,6 +110,8 @@ interface SheetsSetupViewProps {
     month?: string | null
   ) => Promise<SheetsActionResult>;
   onDownloadMenstrualPdf?: (month?: string | null) => Promise<SheetsActionResult>;
+  onOpenPrincipalReport?: (month: string) => void;
+  onOpenBursarReport?: (month: string) => void;
   onDownloadImportTemplate?: (kind: ExcelImportKind) => Promise<SheetsActionResult>;
   onPreviewExcelImport?: (payload: {
     kind: ExcelImportKind;
@@ -144,6 +157,8 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
   onPushFullBackup,
   onDownloadExcelSheet,
   onDownloadMenstrualPdf,
+  onOpenPrincipalReport,
+  onOpenBursarReport,
   onDownloadImportTemplate,
   onPreviewExcelImport,
   onCommitExcelImport,
@@ -188,8 +203,126 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
 
   const [exportPeriodMode, setExportPeriodMode] = useState<ExportPeriodMode>('all');
   const [exportMonth, setExportMonth] = useState<string>(() => getCurrentLocalYearMonth());
+  const [principalMonth, setPrincipalMonth] = useState<string>(() => getCurrentLocalYearMonth());
+  const [isDownloadingPrincipalPdf, setIsDownloadingPrincipalPdf] = useState(false);
+  const [isDownloadingPrincipalWord, setIsDownloadingPrincipalWord] = useState(false);
+  const [bursarMonth, setBursarMonth] = useState<string>(() => getCurrentLocalYearMonth());
+  const [isDownloadingBursarPdf, setIsDownloadingBursarPdf] = useState(false);
+  const [isDownloadingBursarExcel, setIsDownloadingBursarExcel] = useState(false);
 
+  const currentYearMonth = getCurrentLocalYearMonth();
   const availableMonths = useMemo(() => getAvailableMonths(db), [db]);
+  const principalMonthOptions = useMemo(() => {
+    const list = availableMonths.includes(principalMonth)
+      ? availableMonths
+      : [principalMonth, ...availableMonths].sort((a, b) => b.localeCompare(a));
+    return list.map((ym) => ({
+      value: ym,
+      label: formatYearMonthLabel(ym),
+    }));
+  }, [availableMonths, principalMonth]);
+  const principalReportPreview = useMemo(
+    () => buildMonthlyPrincipalReportData(db, principalMonth),
+    [db, principalMonth]
+  );
+  const canStepPrincipalForward = shiftYearMonth(principalMonth, 1) <= currentYearMonth;
+
+  const bursarMonthOptions = useMemo(() => {
+    const list = availableMonths.includes(bursarMonth)
+      ? availableMonths
+      : [bursarMonth, ...availableMonths].sort((a, b) => b.localeCompare(a));
+    return list.map((ym) => ({
+      value: ym,
+      label: formatYearMonthLabel(ym),
+    }));
+  }, [availableMonths, bursarMonth]);
+  const bursarReportPreview = useMemo(
+    () => buildBursarMonthlyStockReport(db, bursarMonth),
+    [db, bursarMonth]
+  );
+  const canStepBursarForward = shiftYearMonth(bursarMonth, 1) <= currentYearMonth;
+
+  const handleDownloadPrincipalPdf = async () => {
+    if (isDownloadingPrincipalPdf) return;
+    setIsDownloadingPrincipalPdf(true);
+    try {
+      const filename = await downloadPrintReportPdf({
+        type: 'monthly-principal-report',
+        report: principalReportPreview,
+      });
+      setDownloadFeedback({
+        type: 'success',
+        text: `Downloaded ${principalReportPreview.monthLabel} report: ${filename}`,
+      });
+    } catch (err) {
+      setDownloadFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Could not download report PDF.',
+      });
+    } finally {
+      setIsDownloadingPrincipalPdf(false);
+    }
+  };
+
+  const handleDownloadPrincipalWord = async () => {
+    if (isDownloadingPrincipalWord) return;
+    setIsDownloadingPrincipalWord(true);
+    try {
+      const filename = await downloadPrincipalReportDocx(principalReportPreview);
+      setDownloadFeedback({
+        type: 'success',
+        text: `Downloaded ${principalReportPreview.monthLabel} Word report: ${filename}`,
+      });
+    } catch (err) {
+      setDownloadFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Could not download Word report.',
+      });
+    } finally {
+      setIsDownloadingPrincipalWord(false);
+    }
+  };
+
+  const handleDownloadBursarPdf = async () => {
+    if (isDownloadingBursarPdf) return;
+    setIsDownloadingBursarPdf(true);
+    try {
+      const filename = await downloadPrintReportPdf({
+        type: 'monthly-bursar-stock-report',
+        report: bursarReportPreview,
+      });
+      setDownloadFeedback({
+        type: 'success',
+        text: `Downloaded ${bursarReportPreview.monthLabel} stock report: ${filename}`,
+      });
+    } catch (err) {
+      setDownloadFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Could not download stock report PDF.',
+      });
+    } finally {
+      setIsDownloadingBursarPdf(false);
+    }
+  };
+
+  const handleDownloadBursarExcel = async () => {
+    if (isDownloadingBursarExcel) return;
+    setIsDownloadingBursarExcel(true);
+    try {
+      const filename = await downloadBursarStockReportExcel(bursarReportPreview);
+      setDownloadFeedback({
+        type: 'success',
+        text: `Downloaded ${bursarReportPreview.monthLabel} Excel report: ${filename}`,
+      });
+    } catch (err) {
+      setDownloadFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Could not download Excel stock report.',
+      });
+    } finally {
+      setIsDownloadingBursarExcel(false);
+    }
+  };
   const activeMonth = exportPeriodMode === 'month' ? exportMonth : null;
   const activeMonthLabel = activeMonth ? formatYearMonthLabel(activeMonth) : null;
   const activeMonthShortLabel = activeMonth ? formatYearMonthLabel(activeMonth, true) : null;
@@ -597,7 +730,7 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
     {
       tab: 'Menstrual Log',
       title: 'Menstrual Log (Private)',
-      description: 'Private Nurse & Admin download only — password-protected and not included in Download All.',
+      description: 'Private Nurse & Admin download only — excluded from Download All.',
       countLabel: `${(previewDb.menstrualLogs || []).length} ${(previewDb.menstrualLogs || []).length === 1 ? 'entry' : 'entries'}`,
       supportsPdf: Boolean(onDownloadMenstrualPdf),
       supportsExcel: true,
@@ -610,9 +743,9 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
     : 0;
 
   return (
-    <div className="max-w-4xl mx-auto space-y-5">
+    <div className="max-w-5xl mx-auto space-y-5">
       {/* Page Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div>
           <h1 className="text-xl sm:text-2xl font-semibold text-zinc-950 font-display tracking-tight">
             {isAdmin ? 'Sheets & Downloads' : 'Registers & Excel'}
@@ -628,7 +761,7 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
             type="button"
             disabled={isAnyDownloadBusy}
             onClick={() => handleDownloadTabPdf('All')}
-            className="h-9 px-3.5 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 active:scale-[0.99] rounded-xl transition-all inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-60 cursor-pointer"
+            className="h-9 px-3.5 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 active:scale-[0.99] rounded-xl transition-all inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-60 cursor-pointer shadow-[0_1px_2px_rgba(0,0,0,0.18)]"
           >
             {downloadingPdfTab === 'All' ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -668,13 +801,225 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
         </div>
       </div>
 
+      {/* PRINCIPAL MONTHLY REPORT: HEALTH AND INFIRMARY LOG */}
+      <section
+        data-testid="principal-report-card"
+        className="bg-white border border-slate-200/80 rounded-2xl p-5 sm:p-6 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.025)]"
+      >
+        <div className="min-w-0 space-y-1.5">
+          <h2 className="text-base font-semibold text-slate-900 font-display">
+            Health and Infirmary Log (Principal Report)
+          </h2>
+          <p className="text-xs text-slate-500 leading-relaxed max-w-2xl">
+            Monthly summary comparing OPD consultations, overnight admissions, and external hospital visits with the previous month.
+          </p>
+          <p className="text-xs text-slate-600 pt-0.5 tabular-nums">
+            <span className="font-semibold text-slate-900">{principalReportPreview.monthLabel}:</span>{' '}
+            {principalReportPreview.totals.opdConsultations} OPD ·{' '}
+            {principalReportPreview.totals.overnightAdmissions} overnight ·{' '}
+            {principalReportPreview.totals.externalHospitalVisits} external hospital ·{' '}
+            {principalReportPreview.totals.totalReferrals}{' '}
+            {principalReportPreview.totals.totalReferrals === 1 ? 'referral' : 'referrals'}
+          </p>
+        </div>
+
+        <div className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="inline-flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setPrincipalMonth((m) => shiftYearMonth(m, -1))}
+                aria-label="Previous month"
+                title="Previous month"
+                className="w-9 h-9 flex items-center justify-center rounded-xl bg-white hover:bg-zinc-50 border border-zinc-200/90 text-zinc-500 hover:text-zinc-950 transition-colors cursor-pointer shrink-0"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+              <div className="w-[168px]">
+                <CustomSelect
+                  ariaLabel="Select report month"
+                  value={principalMonth}
+                  onChange={setPrincipalMonth}
+                  options={principalMonthOptions}
+                  size="sm"
+                  leadingIcon={<Calendar className="w-3.5 h-3.5 text-zinc-400" />}
+                  menuMinWidth={176}
+                />
+              </div>
+              <button
+                type="button"
+                disabled={!canStepPrincipalForward}
+                onClick={() => {
+                  if (canStepPrincipalForward) {
+                    setPrincipalMonth((m) => shiftYearMonth(m, 1));
+                  }
+                }}
+                aria-label="Next month"
+                title="Next month"
+                className="w-9 h-9 flex items-center justify-center rounded-xl bg-white hover:bg-zinc-50 border border-zinc-200/90 text-zinc-500 hover:text-zinc-950 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed shrink-0"
+              >
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {onOpenPrincipalReport && (
+              <button
+                type="button"
+                onClick={() => onOpenPrincipalReport(principalMonth)}
+                className="h-9 px-3.5 text-xs font-medium text-zinc-800 bg-white hover:bg-zinc-50 border border-zinc-200/90 rounded-xl inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5 text-zinc-500" />
+                <span>Preview &amp; Print</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              disabled={isDownloadingPrincipalWord}
+              onClick={() => void handleDownloadPrincipalWord()}
+              className="h-9 px-3.5 text-xs font-medium text-zinc-800 bg-white hover:bg-zinc-50 border border-zinc-200/90 rounded-xl inline-flex items-center gap-1.5 whitespace-nowrap transition-colors disabled:opacity-60 cursor-pointer"
+            >
+              {isDownloadingPrincipalWord ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-zinc-500" />
+              ) : (
+                <FileText className="w-3.5 h-3.5 text-zinc-500" />
+              )}
+              <span>{isDownloadingPrincipalWord ? 'Building Word...' : 'Download Word'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={isDownloadingPrincipalPdf}
+              onClick={() => void handleDownloadPrincipalPdf()}
+              className="h-9 px-3.5 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 rounded-xl inline-flex items-center gap-1.5 whitespace-nowrap transition-colors disabled:opacity-60 cursor-pointer shadow-[0_1px_2px_rgba(0,0,0,0.18)]"
+            >
+              {isDownloadingPrincipalPdf ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <FileText className="w-3.5 h-3.5" />
+              )}
+              <span>{isDownloadingPrincipalPdf ? 'Building PDF...' : 'Download PDF'}</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* BURSAR MONTHLY REPORT: MONTHLY STOCK REPORT */}
+      <section
+        data-testid="bursar-report-card"
+        className="bg-white border border-slate-200/80 rounded-2xl p-5 sm:p-6 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.025)]"
+      >
+        <div className="min-w-0 space-y-1.5">
+          <h2 className="text-base font-semibold text-slate-900 font-display">
+            Monthly Stock Report (Bursar Report)
+          </h2>
+          <p className="text-xs text-slate-500 leading-relaxed max-w-2xl">
+            Monthly medicine stock balance sheet with opening stock, received quantities, issued counts, closing balances, and student medicines.
+          </p>
+          <p className="text-xs text-slate-600 pt-0.5 tabular-nums">
+            <span className="font-semibold text-slate-900">{bursarReportPreview.monthLabel}:</span>{' '}
+            {bursarReportPreview.totals.totalItems}{' '}
+            {bursarReportPreview.totals.totalItems === 1 ? 'item' : 'items'} ·{' '}
+            {bursarReportPreview.totals.totalReceived} received ·{' '}
+            {bursarReportPreview.totals.totalIssued} issued ·{' '}
+            {bursarReportPreview.totals.totalBalance} balance
+            {bursarReportPreview.totals.studentMedicineCount > 0 && (
+              <>
+                {' '}· {bursarReportPreview.totals.studentMedicineCount} student{' '}
+                {bursarReportPreview.totals.studentMedicineCount === 1 ? 'medicine' : 'medicines'}
+              </>
+            )}
+          </p>
+        </div>
+
+        <div className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="inline-flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setBursarMonth((m) => shiftYearMonth(m, -1))}
+                aria-label="Previous month"
+                title="Previous month"
+                className="w-9 h-9 flex items-center justify-center rounded-xl bg-white hover:bg-zinc-50 border border-zinc-200/90 text-zinc-500 hover:text-zinc-950 transition-colors cursor-pointer shrink-0"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+              <div className="w-[168px]">
+                <CustomSelect
+                  ariaLabel="Select stock report month"
+                  value={bursarMonth}
+                  onChange={setBursarMonth}
+                  options={bursarMonthOptions}
+                  size="sm"
+                  leadingIcon={<Calendar className="w-3.5 h-3.5 text-zinc-400" />}
+                  menuMinWidth={176}
+                />
+              </div>
+              <button
+                type="button"
+                disabled={!canStepBursarForward}
+                onClick={() => {
+                  if (canStepBursarForward) {
+                    setBursarMonth((m) => shiftYearMonth(m, 1));
+                  }
+                }}
+                aria-label="Next month"
+                title="Next month"
+                className="w-9 h-9 flex items-center justify-center rounded-xl bg-white hover:bg-zinc-50 border border-zinc-200/90 text-zinc-500 hover:text-zinc-950 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed shrink-0"
+              >
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {onOpenBursarReport && (
+              <button
+                type="button"
+                onClick={() => onOpenBursarReport(bursarMonth)}
+                className="h-9 px-3.5 text-xs font-medium text-zinc-800 bg-white hover:bg-zinc-50 border border-zinc-200/90 rounded-xl inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5 text-zinc-500" />
+                <span>Preview &amp; Print</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              disabled={isDownloadingBursarExcel}
+              onClick={() => void handleDownloadBursarExcel()}
+              className="h-9 px-3.5 text-xs font-medium text-zinc-800 bg-white hover:bg-zinc-50 border border-zinc-200/90 rounded-xl inline-flex items-center gap-1.5 whitespace-nowrap transition-colors disabled:opacity-60 cursor-pointer"
+            >
+              {isDownloadingBursarExcel ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-zinc-500" />
+              ) : (
+                <FileSpreadsheet className="w-3.5 h-3.5 text-zinc-500" />
+              )}
+              <span>{isDownloadingBursarExcel ? 'Building Excel...' : 'Download Excel'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={isDownloadingBursarPdf}
+              onClick={() => void handleDownloadBursarPdf()}
+              className="h-9 px-3.5 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 rounded-xl inline-flex items-center gap-1.5 whitespace-nowrap transition-colors disabled:opacity-60 cursor-pointer shadow-[0_1px_2px_rgba(0,0,0,0.18)]"
+            >
+              {isDownloadingBursarPdf ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <FileText className="w-3.5 h-3.5" />
+              )}
+              <span>{isDownloadingBursarPdf ? 'Building PDF...' : 'Download PDF'}</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
       {/* UPLOAD FROM EXCEL (.XLSX / .CSV) */}
       {onPreviewExcelImport && onCommitExcelImport && (
         <section
           data-testid="excel-import-section"
           className="bg-white border border-zinc-200/80 rounded-2xl p-5 sm:p-6 space-y-4"
         >
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-semibold text-zinc-950 font-display">
                 Upload from Excel
@@ -925,7 +1270,7 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
                       <tbody className="divide-y divide-zinc-100 bg-white">
                         {importPreview.previewRows.map((row) => (
                           <tr key={row.Row} className="text-zinc-800">
-                            <td className="py-2 px-3 text-zinc-400 tabular-nums">#{row.Row}</td>
+                            <td className="py-2 px-3 text-zinc-500 tabular-nums">#{row.Row}</td>
                             <td className="py-2 px-3 tabular-nums whitespace-nowrap">
                               {row.Date}
                             </td>
@@ -958,7 +1303,7 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
                       <tbody className="divide-y divide-zinc-100 bg-white">
                         {importPreview.previewRows.map((row) => (
                           <tr key={row.Row} className="text-zinc-800">
-                            <td className="py-2 px-3 text-zinc-400 tabular-nums">#{row.Row}</td>
+                            <td className="py-2 px-3 text-zinc-500 tabular-nums">#{row.Row}</td>
                             <td className="py-2 px-3 font-medium text-zinc-950">
                               {row['Student Name']}
                             </td>
@@ -1041,14 +1386,14 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
                   <li>
                     Open your school Google Sheet and confirm the Google account that owns the Apps Script has{' '}
                     <strong>Editor</strong> access (and remove any Protected Sheet/Range locks on the{' '}
-                    <code className="font-mono text-[11px]">Visits</code>,{' '}
-                    <code className="font-mono text-[11px]">Medicines</code>,{' '}
-                    <code className="font-mono text-[11px]">Items</code>, and{' '}
-                    <code className="font-mono text-[11px]">Stock Transactions</code> tabs).
+                    <code className="font-mono text-xs">Visits</code>,{' '}
+                    <code className="font-mono text-xs">Medicines</code>,{' '}
+                    <code className="font-mono text-xs">Items</code>, and{' '}
+                    <code className="font-mono text-xs">Stock Transactions</code> tabs).
                   </li>
                   <li>
                     In Google Sheets go to <strong>Extensions &rarr; Apps Script</strong>, paste the updated{' '}
-                    <code className="font-mono text-[11px]">Code.gs</code> below, and click{' '}
+                    <code className="font-mono text-xs">Code.gs</code> below, and click{' '}
                     <strong>Deploy &rarr; Manage deployments &rarr; Edit &rarr; New version</strong> with{' '}
                     <strong>Execute as: Me</strong> and <strong>Who has access: Anyone</strong>.
                   </li>
@@ -1069,7 +1414,7 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
       {/* ADMIN-ONLY: School Google Sheet Connection Status */}
       {isAdmin && (
         <section className="bg-white border border-zinc-200/80 rounded-2xl p-5 sm:p-6 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-semibold text-zinc-950 font-display">
                 School Google Sheet Connection
@@ -1122,12 +1467,12 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
       {/* Downloadable PDF & Protected Excel Sheets List */}
       <section className="bg-white border border-zinc-200/80 rounded-2xl overflow-hidden">
         {/* Export Period Bar (All Time vs Monthly) */}
-        <div className="px-4 sm:px-6 py-3.5 bg-zinc-50/70 border-b border-zinc-200/80 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="px-4 sm:px-6 py-4 bg-slate-50/60 border-b border-slate-200/75 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
           <div className="min-w-0">
             <h2 className="text-sm font-semibold text-zinc-950">
               {activeMonthLabel ? `Monthly Registers · ${activeMonthLabel}` : 'Downloadable Registers · All Time'}
             </h2>
-            <p className="text-[11px] text-zinc-500 mt-0.5">
+            <p className="text-xs text-zinc-500 mt-0.5">
               {activeMonthLabel
                 ? `Exports include records dated in ${activeMonthLabel} (Students & Stock show current snapshots).`
                 : 'Switch to Monthly to download any register or combined report for a specific calendar month.'}
@@ -1151,25 +1496,27 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
 
         {downloadFeedback && (
           <div
-            className={`banner-enter px-5 py-2.5 text-xs border-b flex items-center justify-between gap-2 ${
+            role={downloadFeedback.type === 'error' ? 'alert' : 'status'}
+            aria-live={downloadFeedback.type === 'error' ? 'assertive' : 'polite'}
+            className={`banner-enter px-4 sm:px-5 py-2.5 text-xs border-b flex items-start sm:items-center justify-between gap-2 ${
               downloadFeedback.type === 'success'
                 ? 'bg-emerald-50/70 border-emerald-200/70 text-emerald-900'
                 : 'bg-rose-50/80 border-rose-200/70 text-rose-900'
             }`}
           >
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex items-start sm:items-center gap-2 min-w-0">
               {downloadFeedback.type === 'success' ? (
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0 mt-0.5 sm:mt-0" />
               ) : (
-                <AlertCircle className="w-3.5 h-3.5 text-rose-700 shrink-0" />
+                <AlertCircle className="w-3.5 h-3.5 text-rose-700 shrink-0 mt-0.5 sm:mt-0" />
               )}
-              <span className="truncate">{downloadFeedback.text}</span>
+              <span className="leading-snug break-words">{downloadFeedback.text}</span>
             </div>
             <button
               type="button"
               onClick={() => setDownloadFeedback(null)}
               aria-label="Dismiss notification"
-              className="p-1 rounded-lg text-current opacity-60 hover:opacity-100 hover:bg-black/5 transition-opacity shrink-0 cursor-pointer"
+              className="w-8 h-8 sm:w-7 sm:h-7 flex items-center justify-center rounded-lg text-current opacity-70 hover:opacity-100 hover:bg-black/5 transition-opacity shrink-0 cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -1206,17 +1553,13 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
                       type="button"
                       disabled={isAnyDownloadBusy}
                       onClick={() => void handleDownloadTabPdf(sheet.tab)}
-                      title={
-                        sheet.tab === 'Menstrual Log'
-                          ? 'Download password-protected Menstrual Log PDF (.pdf)'
-                          : `Download ${sheet.title} PDF (.pdf)`
-                      }
+                      title={`Download ${sheet.title} PDF (.pdf)`}
                       className="h-8 px-3 text-xs font-medium text-zinc-800 bg-white hover:bg-zinc-50 active:scale-[0.99] border border-zinc-200/90 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all disabled:opacity-60 cursor-pointer"
                     >
                       {isBusyPdf ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
                       ) : (
-                        <FileText className="w-3.5 h-3.5 text-zinc-400" />
+                        <FileText className="w-3.5 h-3.5 text-zinc-500" />
                       )}
                       <span>{isBusyPdf ? 'Building...' : 'PDF'}</span>
                     </button>
@@ -1227,11 +1570,7 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
                       type="button"
                       disabled={isAnyDownloadBusy}
                       onClick={() => void handleDownloadTabExcel(sheet.tab as DownloadableExcelTab)}
-                      title={
-                        sheet.tab === 'Menstrual Log'
-                          ? 'Download password-protected Menstrual Log Excel (.xlsx)'
-                          : `Download ${sheet.title} Excel (.xlsx)`
-                      }
+                      title={`Download ${sheet.title} Excel (.xlsx)`}
                       className="h-8 px-3 text-xs font-medium text-zinc-700 bg-zinc-100/80 hover:bg-zinc-200/70 active:scale-[0.99] rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all disabled:opacity-60 cursor-pointer"
                     >
                       {isBusyExcel ? (
@@ -1265,7 +1604,7 @@ export const SheetsSetupView: React.FC<SheetsSetupViewProps> = ({
               </span>
             </div>
             <p className="text-xs text-zinc-500 mt-0.5 leading-relaxed">
-              Updated with all 18 tabs (Students, Visits, Measurements, Health Profiles, Users, Medicines, Items, Stock Transactions, Bills, Settings, Doctor Visits, Doctor Visit Cases, OPD, Medical Camps, Camp Screenings, Annual Checkups, Medical Reports, and private Menstrual Log) plus automatic Google Drive photo archiving in &ldquo;SVA Infirmary Documents&rdquo; (including &ldquo;Student Medical Reports&rdquo;). Paste this updated Code.gs into Apps Script, run <code className="font-mono text-zinc-700">setupSpreadsheet</code> once (existing tabs stay untouched), and redeploy a new Web App version.
+              Updated with all 23 tabs (18 Infirmary tabs plus 5 School Store tabs: Store Items, Store Staff, Store Transactions, Store Bills, and Store Settings) plus automatic Google Drive photo archiving in &ldquo;SVA Infirmary Documents&rdquo; and &ldquo;School Store Bills&rdquo;. Paste this updated Code.gs into Apps Script, run <code className="font-mono text-zinc-700">setupSpreadsheet</code> once (existing tabs stay untouched), and redeploy a new Web App version.
             </p>
           </div>
 

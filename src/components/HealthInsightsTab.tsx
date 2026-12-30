@@ -1,10 +1,12 @@
 import React, { useMemo, useState, useEffect } from 'react';
+import { matchesFuzzySearch } from '../utils/fuzzySearch';
 import {
   ChevronDown,
   ChevronUp,
   ArrowUpRight,
   Search,
   X,
+  FileText,
 } from 'lucide-react';
 import {
   computeFrequentVisitors,
@@ -28,6 +30,7 @@ interface HealthInsightsTabProps {
   doctorVisitCases: DoctorVisitCase[];
   opdRecords: OpdRecord[];
   onSelectStudent?: (student: StudentRecord) => void;
+  onOpenPrincipalReport?: () => void;
 }
 
 const TIMEFRAME_OPTIONS: Array<{
@@ -59,6 +62,7 @@ export const HealthInsightsTab: React.FC<HealthInsightsTabProps> = ({
   doctorVisitCases,
   opdRecords,
   onSelectStudent,
+  onOpenPrincipalReport,
 }) => {
   const [timeframe, setTimeframe] = useState<HealthInsightsTimeframe>('30d');
   const [selectedClass, setSelectedClass] = useState<string>('ALL');
@@ -111,13 +115,13 @@ export const HealthInsightsTab: React.FC<HealthInsightsTabProps> = ({
       .filter((v) => v.totalVisits >= minVisitsFilter)
       .filter((v) => {
         if (!q) return true;
-        return (
-          v.student.full_name.toLowerCase().includes(q) ||
-          v.student.section.toLowerCase().includes(q) ||
-          v.student.roll_number.toLowerCase().includes(q) ||
-          v.topReasons.some((r) => r.label.toLowerCase().includes(q)) ||
-          v.recentReasons.some((r) => r.toLowerCase().includes(q))
-        );
+        return matchesFuzzySearch(q, [
+          v.student.full_name,
+          v.student.section,
+          v.student.roll_number,
+          ...v.topReasons.map((r) => r.label),
+          ...v.recentReasons,
+        ]);
       });
   }, [allVisitorsInRange, minVisitsFilter, searchQuery]);
 
@@ -133,16 +137,13 @@ export const HealthInsightsTab: React.FC<HealthInsightsTabProps> = ({
       includePrograms,
       referenceDate: todayRef,
     });
-    const q = searchQuery.trim().toLowerCase();
+    const q = searchQuery.trim();
     if (!q) return raw;
-    return raw.filter(
-      (issue) =>
-        issue.label.toLowerCase().includes(q) ||
-        issue.affectedStudents.some(
-          (a) =>
-            a.student.full_name.toLowerCase().includes(q) ||
-            a.student.section.toLowerCase().includes(q)
-        )
+    return raw.filter((issue) =>
+      matchesFuzzySearch(q, [
+        issue.label,
+        ...issue.affectedStudents.flatMap((a) => [a.student.full_name, a.student.section]),
+      ])
     );
   }, [
     students,
@@ -173,7 +174,7 @@ export const HealthInsightsTab: React.FC<HealthInsightsTabProps> = ({
           <div className="mt-1.5 text-2xl font-semibold tracking-tight text-zinc-950 font-display tabular-nums leading-none">
             {summary.totalCases}
           </div>
-          <p className="mt-1.5 text-xs text-zinc-400">
+          <p className="mt-1.5 text-xs text-zinc-500">
             {activeTimeframeMeta.subtitle}
             {selectedClass !== 'ALL' ? ` · ${selectedClass}` : ''}
           </p>
@@ -184,7 +185,7 @@ export const HealthInsightsTab: React.FC<HealthInsightsTabProps> = ({
           <div className="mt-1.5 text-2xl font-semibold tracking-tight text-zinc-950 font-display tabular-nums leading-none">
             {summary.repeatVisitors}
           </div>
-          <p className="mt-1.5 text-xs text-zinc-400">
+          <p className="mt-1.5 text-xs text-zinc-500">
             Students with 2 or more visits
           </p>
         </div>
@@ -194,7 +195,7 @@ export const HealthInsightsTab: React.FC<HealthInsightsTabProps> = ({
           <div className="mt-1.5 text-2xl font-semibold tracking-tight text-zinc-950 font-display leading-none truncate">
             {summary.topIssue ? summary.topIssue.label.split(' / ')[0] : '—'}
           </div>
-          <p className="mt-1.5 text-xs text-zinc-400 tabular-nums truncate">
+          <p className="mt-1.5 text-xs text-zinc-500 tabular-nums truncate">
             {summary.topIssue
               ? `${summary.topIssue.totalCases} ${
                   summary.topIssue.totalCases === 1 ? 'case' : 'cases'
@@ -217,8 +218,9 @@ export const HealthInsightsTab: React.FC<HealthInsightsTabProps> = ({
             <button
               key={opt.value}
               type="button"
+              aria-pressed={timeframe === opt.value}
               onClick={() => setTimeframe(opt.value)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors duration-100 whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`h-8 px-3 text-xs font-medium rounded-lg transition-colors duration-100 whitespace-nowrap shrink-0 cursor-pointer ${
                 timeframe === opt.value
                   ? 'bg-white text-zinc-950 font-semibold shadow-2xs'
                   : 'text-zinc-600 hover:text-zinc-950'
@@ -231,14 +233,15 @@ export const HealthInsightsTab: React.FC<HealthInsightsTabProps> = ({
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative flex-1 min-w-[180px] sm:w-56 sm:flex-none">
-            <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
+              aria-label="Search insights by student or symptom"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search student or symptom..."
-              className={`w-full h-9 pl-8.5 ${
-                searchQuery ? 'pr-8' : 'pr-3'
+              className={`w-full h-10 sm:h-9 pl-8.5 ${
+                searchQuery ? 'pr-9 sm:pr-8' : 'pr-3'
               } rounded-xl border border-zinc-200/90 bg-white text-xs text-zinc-950 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900`}
             />
             {searchQuery && (
@@ -246,7 +249,7 @@ export const HealthInsightsTab: React.FC<HealthInsightsTabProps> = ({
                 type="button"
                 onClick={() => setSearchQuery('')}
                 aria-label="Clear filter"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 text-zinc-400 hover:text-zinc-700 cursor-pointer"
+                className="absolute right-1 top-1/2 -translate-y-1/2 w-8 h-8 sm:w-6 sm:h-6 flex items-center justify-center rounded-md text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -269,7 +272,7 @@ export const HealthInsightsTab: React.FC<HealthInsightsTabProps> = ({
           <button
             type="button"
             onClick={() => setIncludePrograms((v) => !v)}
-            className={`h-9 px-3 rounded-xl border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors duration-100 ${
+            className={`h-10 sm:h-9 px-3 rounded-xl border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors duration-100 ${
               includePrograms
                 ? 'bg-zinc-100 text-zinc-950 border-zinc-200/90 hover:bg-zinc-200/70 font-semibold'
                 : 'bg-white text-zinc-600 border-zinc-200/90 hover:text-zinc-950 hover:bg-zinc-50'
@@ -277,6 +280,17 @@ export const HealthInsightsTab: React.FC<HealthInsightsTabProps> = ({
           >
             {includePrograms ? 'Visits + Doctor + OPD' : 'Infirmary Only'}
           </button>
+
+          {onOpenPrincipalReport && (
+            <button
+              type="button"
+              onClick={onOpenPrincipalReport}
+              className="h-10 sm:h-9 px-3 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors duration-100"
+            >
+              <FileText className="w-3.5 h-3.5 shrink-0" />
+              <span>Principal Report</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -368,13 +382,13 @@ export const HealthInsightsTab: React.FC<HealthInsightsTabProps> = ({
                       >
                         <div className="min-w-0 flex-1">
                           <div className="flex items-baseline gap-2 flex-wrap">
-                            <span className="text-xs tabular-nums text-zinc-400 w-5 shrink-0">
+                            <span className="text-xs tabular-nums text-zinc-500 w-5 shrink-0">
                               {String(idx + 1).padStart(2, '0')}
                             </span>
                             <span className="text-sm font-medium text-zinc-950">
                               {displayName}
                             </span>
-                            <span className="text-xs text-zinc-400 tabular-nums">
+                            <span className="text-xs text-zinc-500 tabular-nums">
                               {item.student.section} · Roll {item.student.roll_number}
                             </span>
                           </div>
@@ -402,7 +416,7 @@ export const HealthInsightsTab: React.FC<HealthInsightsTabProps> = ({
                           </div>
 
                           {item.topReasons.length > 0 && (
-                            <p className="mt-1 pl-7 text-xs text-zinc-400 truncate">
+                            <p className="mt-1 pl-7 text-xs text-zinc-500 truncate">
                               {item.topReasons
                                 .map((r) => `${r.label.split(' / ')[0]} (${r.count})`)
                                 .join(' · ')}
@@ -414,7 +428,7 @@ export const HealthInsightsTab: React.FC<HealthInsightsTabProps> = ({
                           <button
                             type="button"
                             onClick={() => onSelectStudent(item.student)}
-                            className="h-8 px-2.5 text-xs font-medium text-zinc-600 hover:text-zinc-950 bg-zinc-100 hover:bg-zinc-200/70 rounded-lg inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors duration-75"
+                            className="h-9 sm:h-8 px-2.5 text-xs font-medium text-zinc-600 hover:text-zinc-950 bg-zinc-100 hover:bg-zinc-200/70 rounded-lg inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors duration-75"
                           >
                             <span>Profile</span>
                             <ArrowUpRight className="w-3.5 h-3.5" />
@@ -434,7 +448,7 @@ export const HealthInsightsTab: React.FC<HealthInsightsTabProps> = ({
                     <button
                       type="button"
                       onClick={() => setVisibleVisitorsCount((c) => c + 40)}
-                      className="text-xs font-medium text-zinc-700 hover:text-zinc-950 transition-colors duration-75 cursor-pointer"
+                      className="h-8 px-2 text-xs font-medium text-zinc-700 hover:text-zinc-950 hover:bg-zinc-200/50 rounded-md transition-colors duration-75 cursor-pointer"
                     >
                       Load more
                     </button>
@@ -457,7 +471,7 @@ export const HealthInsightsTab: React.FC<HealthInsightsTabProps> = ({
                   Grouped symptoms and class-wise breakdown
                 </p>
               </div>
-              <span className="text-xs tabular-nums text-zinc-400 shrink-0">
+              <span className="text-xs tabular-nums text-zinc-500 shrink-0">
                 {commonIssues.length} {commonIssues.length === 1 ? 'category' : 'categories'}
               </span>
             </div>
@@ -516,7 +530,7 @@ export const HealthInsightsTab: React.FC<HealthInsightsTabProps> = ({
                                 )}
                               </div>
 
-                              <p className="mt-1 text-xs text-zinc-400 truncate">
+                              <p className="mt-1 text-xs text-zinc-500 truncate">
                                 {issue.classBreakdown
                                   .slice(0, 5)
                                   .map((c) => `${c.section} (${c.count})`)
@@ -527,7 +541,7 @@ export const HealthInsightsTab: React.FC<HealthInsightsTabProps> = ({
                               </p>
                             </div>
 
-                            <span className="text-zinc-400 mt-0.5 shrink-0">
+                            <span className="text-zinc-500 mt-0.5 shrink-0">
                               {isExpanded ? (
                                 <ChevronUp className="w-4 h-4" />
                               ) : (
@@ -577,7 +591,7 @@ export const HealthInsightsTab: React.FC<HealthInsightsTabProps> = ({
                                       <button
                                         type="button"
                                         onClick={() => onSelectStudent(entry.student)}
-                                        className="px-2 py-1 text-xs font-medium text-zinc-600 hover:text-zinc-950 hover:bg-zinc-200/60 rounded-md inline-flex items-center gap-0.5 shrink-0 transition-colors duration-75 cursor-pointer"
+                                        className="h-8 sm:h-7 px-2.5 text-xs font-medium text-zinc-600 hover:text-zinc-950 hover:bg-zinc-200/60 rounded-md inline-flex items-center gap-0.5 shrink-0 transition-colors duration-75 cursor-pointer"
                                       >
                                         <span>Profile</span>
                                         <ArrowUpRight className="w-3 h-3" />
@@ -598,7 +612,7 @@ export const HealthInsightsTab: React.FC<HealthInsightsTabProps> = ({
                   <span className="tabular-nums">
                     {commonIssues.length} {commonIssues.length === 1 ? 'issue category' : 'issue categories'}
                   </span>
-                  <span className="text-zinc-400">Click any row to inspect students</span>
+                  <span className="text-zinc-500">Click any row to inspect students</span>
                 </div>
               </>
             )}

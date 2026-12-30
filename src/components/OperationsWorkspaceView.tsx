@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
+import { matchesFuzzySearch } from '../utils/fuzzySearch';
 import {
   Pill,
   Package,
@@ -43,6 +44,7 @@ import {
 } from '../utils/pdfExport';
 import { getTodayLocalDateString } from '../utils/seedData';
 import { CustomSelect } from './CustomSelect';
+import { DateTimePicker } from './DateTimePicker';
 import { ModalDialog } from './ModalDialog';
 import { ExportPeriodPicker, type ExportPeriodMode } from './ExportPeriodPicker';
 import { SmartAutocompleteInput } from './SmartAutocomplete';
@@ -474,42 +476,28 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
         return false;
       }
       if (!q) return true;
-      return (
-        m.name.toLowerCase().includes(q) ||
-        m.category.toLowerCase().includes(q) ||
-        m.form_strength.toLowerCase().includes(q) ||
-        m.batch_number.toLowerCase().includes(q)
-      );
+      return matchesFuzzySearch(q, [m.name, m.category, m.form_strength, m.batch_number]);
     });
   }, [medicines, medSearch, medFilter]);
 
   const filteredItems = useMemo(() => {
-    const q = itemSearch.trim().toLowerCase();
+    const q = itemSearch.trim();
     return items.filter((it) => {
       if (itemFilter === 'low' && getStockStatus(it.current_stock, it.min_stock_alert) === 'ok') {
         return false;
       }
       if (!q) return true;
-      return (
-        it.name.toLowerCase().includes(q) ||
-        it.category.toLowerCase().includes(q) ||
-        (it.notes || '').toLowerCase().includes(q)
-      );
+      return matchesFuzzySearch(q, [it.name, it.category, it.notes]);
     });
   }, [items, itemSearch, itemFilter]);
 
   const filteredBills = useMemo(() => {
-    const q = billSearch.trim().toLowerCase();
+    const q = billSearch.trim();
     return bills
       .filter((b) => {
         if (billCatFilter !== 'ALL' && b.category !== billCatFilter) return false;
         if (!q) return true;
-        return (
-          b.vendor_name.toLowerCase().includes(q) ||
-          b.bill_number.toLowerCase().includes(q) ||
-          b.category.toLowerCase().includes(q) ||
-          (b.notes || '').toLowerCase().includes(q)
-        );
+        return matchesFuzzySearch(q, [b.vendor_name, b.bill_number, b.category, b.notes]);
       })
       .sort((a, b) => {
         const dateCmp = String(b.bill_date || '').localeCompare(String(a.bill_date || ''));
@@ -866,7 +854,7 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
           <h1 className="text-xl sm:text-2xl font-semibold text-zinc-950 font-display tracking-tight truncate">
             Stock &amp; Bills
           </h1>
-          <span className="text-xs text-zinc-400 tabular-nums">
+          <span className="text-xs text-zinc-500 tabular-nums">
             {medicines.length} medicines · {items.length} supplies · {bills.length} bills
           </span>
         </div>
@@ -886,12 +874,12 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
             disabled={exportingFormat !== null}
             onClick={handleDownloadCurrentPdf}
             title={`Download ${activeExportTab} as PDF${activeExportMonthLabel ? ` (${activeExportMonthLabel})` : ''}`}
-            className="h-8 px-2.5 text-xs font-medium text-zinc-700 bg-white hover:bg-zinc-50 border border-zinc-200/90 rounded-xl inline-flex items-center gap-1.5 whitespace-nowrap transition-all disabled:opacity-60 cursor-pointer"
+            className="h-9 sm:h-8 px-2.5 text-xs font-medium text-zinc-700 bg-white hover:bg-zinc-50 border border-zinc-200/90 rounded-xl inline-flex items-center gap-1.5 whitespace-nowrap transition-all disabled:opacity-60 cursor-pointer"
           >
             {exportingFormat === 'pdf' ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
             ) : (
-              <FileText className="w-3.5 h-3.5 text-zinc-400" />
+              <FileText className="w-3.5 h-3.5 text-zinc-500" />
             )}
             <span>PDF</span>
           </button>
@@ -902,12 +890,12 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
               disabled={exportingFormat !== null}
               onClick={() => void handleDownloadCurrentExcel()}
               title={`Download ${activeExportTab} Excel (.xlsx)${activeExportMonthLabel ? ` (${activeExportMonthLabel})` : ''}`}
-              className="h-8 px-2.5 text-xs font-medium text-zinc-700 bg-white hover:bg-zinc-50 border border-zinc-200/90 rounded-xl inline-flex items-center gap-1.5 whitespace-nowrap transition-all disabled:opacity-60 cursor-pointer"
+              className="h-9 sm:h-8 px-2.5 text-xs font-medium text-zinc-700 bg-white hover:bg-zinc-50 border border-zinc-200/90 rounded-xl inline-flex items-center gap-1.5 whitespace-nowrap transition-all disabled:opacity-60 cursor-pointer"
             >
               {exportingFormat === 'xlsx' ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
               ) : (
-                <Download className="w-3.5 h-3.5 text-zinc-400" />
+                <Download className="w-3.5 h-3.5 text-zinc-500" />
               )}
               <span>Excel</span>
             </button>
@@ -917,7 +905,7 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
             <button
               type="button"
               onClick={openAddMedicine}
-              className="h-8 px-3 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 active:scale-[0.98] rounded-xl inline-flex items-center gap-1.5 whitespace-nowrap transition-all cursor-pointer"
+              className="h-8 px-3 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 active:scale-[0.98] rounded-xl inline-flex items-center gap-1.5 whitespace-nowrap transition-all cursor-pointer shadow-[0_1px_2px_rgba(0,0,0,0.18)]"
             >
               <Plus className="w-3.5 h-3.5" />
               <span className="sm:hidden">Add Med</span>
@@ -928,7 +916,7 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
             <button
               type="button"
               onClick={openAddItem}
-              className="h-8 px-3 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 active:scale-[0.98] rounded-xl inline-flex items-center gap-1.5 whitespace-nowrap transition-all cursor-pointer"
+              className="h-8 px-3 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 active:scale-[0.98] rounded-xl inline-flex items-center gap-1.5 whitespace-nowrap transition-all cursor-pointer shadow-[0_1px_2px_rgba(0,0,0,0.18)]"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>Add Supply</span>
@@ -938,7 +926,7 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
             <button
               type="button"
               onClick={openAddBill}
-              className="h-8 px-3 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 active:scale-[0.98] rounded-xl inline-flex items-center gap-1.5 whitespace-nowrap transition-all cursor-pointer"
+              className="h-8 px-3 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 active:scale-[0.98] rounded-xl inline-flex items-center gap-1.5 whitespace-nowrap transition-all cursor-pointer shadow-[0_1px_2px_rgba(0,0,0,0.18)]"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>Add Bill</span>
@@ -977,12 +965,12 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
       )}
 
       {/* UNIFIED SINGLE-SURFACE WORKSPACE CARD */}
-      <div className="bg-white border border-zinc-200/80 rounded-2xl overflow-hidden">
+      <div className="bg-white border border-zinc-200/85 rounded-2xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.025)]">
         {/* Strip 1: Underline Section Tabs */}
         <div
           role="tablist"
           aria-label="Inventory and bills sections"
-          className="px-2.5 sm:px-4 pt-2 bg-zinc-50/70 border-b border-zinc-200/80 flex items-center gap-0.5 sm:gap-1 overflow-x-auto no-scrollbar"
+          className="px-2.5 sm:px-4 pt-2 bg-zinc-50/75 border-b border-zinc-200/80 flex items-center gap-0.5 sm:gap-1 overflow-x-auto no-scrollbar"
         >
           {(
             [
@@ -1024,17 +1012,17 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
                 role="tab"
                 aria-selected={isSelected}
                 onClick={() => setActiveTab(tab.id)}
-                className={`relative px-2 sm:px-3 py-2 text-xs whitespace-nowrap transition-all duration-150 inline-flex items-center gap-1 sm:gap-1.5 shrink-0 cursor-pointer rounded-t-lg border-b-2 ${
+                className={`relative px-2.5 sm:px-3.5 py-2 text-xs whitespace-nowrap transition-all duration-150 inline-flex items-center gap-1 sm:gap-1.5 shrink-0 cursor-pointer rounded-t-lg border-b-2 ${
                   isSelected
-                    ? 'border-zinc-900 text-zinc-950 font-semibold bg-white shadow-[0_-1px_2px_rgba(0,0,0,0.03)]'
-                    : 'border-transparent text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100/60 font-medium'
+                    ? 'border-zinc-900 text-zinc-900 font-semibold bg-white shadow-[0_-1px_2px_rgba(0,0,0,0.03)]'
+                    : 'border-transparent text-zinc-500 hover:text-zinc-950 hover:bg-zinc-100/60 font-medium'
                 }`}
               >
                 <span className="sm:hidden">{tab.mobileLabel}</span>
                 <span className="hidden sm:inline">{tab.label}</span>
                 <span
-                  className={`tabular-nums text-[11px] ${
-                    isSelected ? 'text-zinc-600' : 'text-zinc-400'
+                  className={`tabular-nums text-xs ${
+                    isSelected ? 'text-zinc-900/70' : 'text-zinc-500'
                   }`}
                 >
                   {tab.count}
@@ -1053,20 +1041,20 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
             {/* Integrated Search & Status Filter Strip */}
             <div className="px-3.5 py-2.5 border-b border-zinc-200/80 bg-zinc-50/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div className="relative flex-1">
-                <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   value={medSearch}
                   onChange={(e) => setMedSearch(e.target.value)}
                   placeholder="Search medicine, category, or strength..."
-                  className="w-full h-8 pl-8.5 pr-8 text-xs bg-white border border-zinc-200/90 rounded-lg focus:outline-none focus:border-zinc-900 transition-colors"
+                  className="w-full h-9 sm:h-8 pl-8.5 pr-8 text-xs bg-white border border-zinc-200/90 rounded-lg placeholder:text-zinc-500 focus:outline-none focus:border-zinc-900 focus:ring-2 focus:ring-zinc-900/10 transition-colors"
                 />
                 {medSearch && (
                   <button
                     type="button"
                     onClick={() => setMedSearch('')}
                     aria-label="Clear medicine search"
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 cursor-pointer"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 w-7 h-7 sm:w-6 sm:h-6 flex items-center justify-center rounded-md text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/60 cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -1089,7 +1077,7 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
                     onClick={() => setMedFilter(opt.key)}
                     className={`h-7 px-2.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap text-center cursor-pointer tabular-nums ${
                       medFilter === opt.key
-                        ? 'bg-white text-zinc-950 shadow-2xs font-semibold'
+                        ? 'bg-white text-zinc-900 shadow-2xs font-semibold'
                         : 'text-zinc-600 hover:text-zinc-950'
                     }`}
                   >
@@ -1167,7 +1155,7 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
                                 ? 'text-rose-700 font-semibold'
                                 : stockState === 'low'
                                   ? 'text-amber-700 font-semibold'
-                                  : 'text-zinc-400 font-normal'
+                                  : 'text-zinc-500 font-normal'
                             }`}
                           >
                             {stockState === 'out'
@@ -1240,7 +1228,7 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
                           }
                           className="h-8 sm:h-7 px-2 text-xs font-medium text-zinc-600 hover:text-zinc-950 hover:bg-zinc-100 rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer"
                         >
-                          <ArrowUpDown className="w-3 h-3 text-zinc-400" />
+                          <ArrowUpDown className="w-3 h-3 text-zinc-500" />
                           <span>Stock</span>
                         </button>
                         <button
@@ -1248,7 +1236,7 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
                           onClick={() => openEditMedicine(med)}
                           className="h-8 sm:h-7 px-2 text-xs font-medium text-zinc-600 hover:text-zinc-950 hover:bg-zinc-100 rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer"
                         >
-                          <Pencil className="w-3 h-3 text-zinc-400" />
+                          <Pencil className="w-3 h-3 text-zinc-500" />
                           <span>Edit</span>
                         </button>
                         {confirmDeleteMedId === med.medicine_id ? (
@@ -1283,7 +1271,7 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
                             type="button"
                             onClick={() => setConfirmDeleteMedId(med.medicine_id)}
                             aria-label={`Delete ${med.name}`}
-                            className="h-8 sm:h-7 w-8 sm:w-7 ml-auto sm:ml-0 text-zinc-400 hover:text-rose-700 hover:bg-rose-50 rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer"
+                            className="h-9 sm:h-7 w-9 sm:w-7 ml-auto sm:ml-0 text-zinc-500 hover:text-rose-700 hover:bg-rose-50 rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -1305,20 +1293,20 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
             {/* Integrated Search & Status Filter Strip */}
             <div className="px-3.5 py-2.5 border-b border-zinc-200/80 bg-zinc-50/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div className="relative flex-1">
-                <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   value={itemSearch}
                   onChange={(e) => setItemSearch(e.target.value)}
                   placeholder="Search bandages, cotton, pads, thermometer, ice packs..."
-                  className="w-full h-8 pl-8.5 pr-8 text-xs bg-white border border-zinc-200/90 rounded-lg focus:outline-none focus:border-zinc-900 transition-colors"
+                  className="w-full h-9 sm:h-8 pl-8.5 pr-8 text-xs bg-white border border-zinc-200/90 rounded-lg placeholder:text-zinc-500 focus:outline-none focus:border-zinc-900 transition-colors"
                 />
                 {itemSearch && (
                   <button
                     type="button"
                     onClick={() => setItemSearch('')}
                     aria-label="Clear item search"
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 cursor-pointer"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 w-7 h-7 sm:w-6 sm:h-6 flex items-center justify-center rounded-md text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/60 cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -1326,7 +1314,7 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
               </div>
 
               <div className="flex items-center justify-between sm:justify-end gap-2.5 shrink-0">
-                <span className="hidden md:inline text-xs text-zinc-400 tabular-nums">
+                <span className="hidden md:inline text-xs text-zinc-500 tabular-nums">
                   {itemStats.totalUnits} total units
                 </span>
                 <div className="grid grid-cols-2 sm:inline-flex items-center gap-0.5 p-0.5 bg-zinc-200/70 rounded-lg w-full sm:w-auto shrink-0">
@@ -1410,7 +1398,7 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
                                 ? 'text-rose-700 font-semibold'
                                 : stockState === 'low'
                                   ? 'text-amber-700 font-semibold'
-                                  : 'text-zinc-400 font-normal'
+                                  : 'text-zinc-500 font-normal'
                             }`}
                           >
                             {stockState === 'out'
@@ -1469,7 +1457,7 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
                           }
                           className="h-8 sm:h-7 px-2 text-xs font-medium text-zinc-600 hover:text-zinc-950 hover:bg-zinc-100 rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer"
                         >
-                          <ArrowUpDown className="w-3 h-3 text-zinc-400" />
+                          <ArrowUpDown className="w-3 h-3 text-zinc-500" />
                           <span>Stock</span>
                         </button>
                         <button
@@ -1477,7 +1465,7 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
                           onClick={() => openEditItem(it)}
                           className="h-8 sm:h-7 px-2 text-xs font-medium text-zinc-600 hover:text-zinc-950 hover:bg-zinc-100 rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer"
                         >
-                          <Pencil className="w-3 h-3 text-zinc-400" />
+                          <Pencil className="w-3 h-3 text-zinc-500" />
                           <span>Edit</span>
                         </button>
                         {confirmDeleteItemId === it.item_id ? (
@@ -1512,7 +1500,7 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
                             type="button"
                             onClick={() => setConfirmDeleteItemId(it.item_id)}
                             aria-label={`Delete ${it.name}`}
-                            className="h-8 sm:h-7 w-8 sm:w-7 ml-auto sm:ml-0 text-zinc-400 hover:text-rose-700 hover:bg-rose-50 rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer"
+                            className="h-9 sm:h-7 w-9 sm:w-7 ml-auto sm:ml-0 text-zinc-500 hover:text-rose-700 hover:bg-rose-50 rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -1534,20 +1522,20 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
             {/* Integrated Search, Spend Summary & Category Filter Strip */}
             <div className="px-3.5 py-2.5 border-b border-zinc-200/80 bg-zinc-50/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div className="relative flex-1">
-                <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   value={billSearch}
                   onChange={(e) => setBillSearch(e.target.value)}
                   placeholder="Search pharmacy, vendor, bill number, or notes..."
-                  className="w-full h-8 pl-8.5 pr-8 text-xs bg-white border border-zinc-200/90 rounded-lg focus:outline-none focus:border-zinc-900 transition-colors"
+                  className="w-full h-9 sm:h-8 pl-8.5 pr-8 text-xs bg-white border border-zinc-200/90 rounded-lg placeholder:text-zinc-500 focus:outline-none focus:border-zinc-900 transition-colors"
                 />
                 {billSearch && (
                   <button
                     type="button"
                     onClick={() => setBillSearch('')}
                     aria-label="Clear bill search"
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 cursor-pointer"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 w-7 h-7 sm:w-6 sm:h-6 flex items-center justify-center rounded-md text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/60 cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -1620,7 +1608,7 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
                             />
                           </button>
                         ) : (
-                          <div className="w-10 h-10 rounded-xl border border-zinc-200/80 bg-zinc-50 shrink-0 flex items-center justify-center text-zinc-400">
+                          <div className="w-10 h-10 rounded-xl border border-zinc-200/80 bg-zinc-50 shrink-0 flex items-center justify-center text-zinc-500">
                             <Receipt className="w-4 h-4" />
                           </div>
                         )}
@@ -1646,7 +1634,7 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
                             {billDriveLink && (
                               <>
                                 <span className="text-zinc-300">·</span>
-                                <span className="text-xs text-teal-700 font-medium">
+                                <span className="text-xs text-zinc-700 font-medium">
                                   Saved on Drive
                                 </span>
                               </>
@@ -1790,7 +1778,7 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
                           <span className="text-zinc-300">·</span>
                           <span className="text-zinc-500 capitalize">{txn.target_type}</span>
                           <span className="text-zinc-300">·</span>
-                          <span className="text-teal-800 font-medium">{reasonLabel}</span>
+                          <span className="text-zinc-800 font-medium">{reasonLabel}</span>
                         </div>
                         <div className="flex flex-wrap items-center gap-x-2 text-xs text-zinc-500">
                           <span className="tabular-nums">
@@ -1810,7 +1798,7 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
                           {isAdd ? `+${txn.change_qty}` : `${txn.change_qty}`}
                         </span>
                         {txn.balance_after !== undefined && (
-                          <span className="block text-xs text-zinc-400">
+                          <span className="block text-xs text-zinc-500">
                             Bal: {txn.balance_after}
                           </span>
                         )}
@@ -1833,7 +1821,7 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
         onClose={() => setShowMedModal(false)}
         title={editingMed ? `Edit Medicine · ${editingMed.medicine_id}` : 'Add Medicine to Stock'}
         subtitle="Updates automatically when used in visits or restocked"
-        icon={<Pill className="w-4 h-4 text-teal-700" />}
+        icon={<Pill className="w-4 h-4 text-zinc-700" />}
         titleId="medicine-modal-title"
         footer={
           <div className="flex items-center justify-end gap-2.5 w-full sm:w-auto">
@@ -1888,7 +1876,7 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
                       setIsCustomMedCategory(false);
                       setCustomMedCategoryInput('');
                     }}
-                    className="text-xs font-medium text-teal-700 hover:text-teal-800 cursor-pointer"
+                    className="text-xs font-medium text-zinc-700 hover:text-zinc-950 cursor-pointer"
                   >
                     Choose from list
                   </button>
@@ -1998,12 +1986,14 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
               <label htmlFor="med-expiry" className="block text-xs font-medium text-zinc-700 mb-1">
                 Expiry Date
               </label>
-              <input
+              <DateTimePicker
                 id="med-expiry"
-                type="date"
+                mode="date"
+                ariaLabel="Expiry Date"
                 value={medExpiry}
-                onChange={(e) => setMedExpiry(e.target.value)}
-                className="w-full h-10 px-3 text-sm tabular-nums bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900"
+                onChange={setMedExpiry}
+                clearable
+                placeholder="Optional"
               />
             </div>
             <div>
@@ -2045,7 +2035,7 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
         onClose={() => setShowItemModal(false)}
         title={editingItem ? `Edit Item · ${editingItem.item_id}` : 'Add Infirmary Item'}
         subtitle="Bandages, gauze, cotton, ice packs, hygiene supplies, and equipment"
-        icon={<Package className="w-4 h-4 text-teal-700" />}
+        icon={<Package className="w-4 h-4 text-zinc-700" />}
         titleId="item-modal-title"
         footer={
           <div className="flex items-center justify-end gap-2.5 w-full sm:w-auto">
@@ -2100,7 +2090,7 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
                       setIsCustomItemCategory(false);
                       setCustomItemCategoryInput('');
                     }}
-                    className="text-xs font-medium text-teal-700 hover:text-teal-800 cursor-pointer"
+                    className="text-xs font-medium text-zinc-700 hover:text-zinc-950 cursor-pointer"
                   >
                     Choose from list
                   </button>
@@ -2220,7 +2210,7 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
             ? `Current balance: ${adjustTarget.currentStock} ${adjustTarget.unit}`
             : undefined
         }
-        icon={<SlidersHorizontal className="w-4 h-4 text-teal-700" />}
+        icon={<SlidersHorizontal className="w-4 h-4 text-zinc-700" />}
         titleId="adjust-stock-modal-title"
         maxWidthClass="max-w-md"
         footer={
@@ -2329,7 +2319,7 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
         onClose={() => setShowBillModal(false)}
         title={editingBill ? `Edit Bill · ${editingBill.bill_id}` : 'Record Infirmary Bill'}
         subtitle="Bill photos are saved safely to Google Drive"
-        icon={<Receipt className="w-4 h-4 text-teal-700" />}
+        icon={<Receipt className="w-4 h-4 text-zinc-700" />}
         titleId="bill-modal-title"
         maxWidthClass="max-w-xl"
         footer={
@@ -2389,13 +2379,13 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
               <label htmlFor="bill-date" className="block text-xs font-medium text-zinc-700 mb-1">
                 Bill Date *
               </label>
-              <input
+              <DateTimePicker
                 id="bill-date"
-                type="date"
-                required
+                mode="date"
+                ariaLabel="Bill Date"
                 value={billDate}
-                onChange={(e) => setBillDate(e.target.value)}
-                className="w-full h-10 px-2.5 text-xs tabular-nums bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900"
+                onChange={setBillDate}
+                required
               />
             </div>
             <div>
@@ -2497,7 +2487,7 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
                 onClick={() => fileInputRef.current?.click()}
                 className="w-full py-4 px-4 border border-dashed border-zinc-300 hover:border-zinc-500 bg-zinc-50/70 hover:bg-zinc-100/70 rounded-xl flex items-center justify-center gap-2 text-xs font-medium text-zinc-700 transition-colors cursor-pointer"
               >
-                <Camera className="w-4 h-4 text-teal-700" />
+                <Camera className="w-4 h-4 text-zinc-700" />
                 <span>
                   {compressingImage
                     ? 'Compressing photo...'
@@ -2651,7 +2641,7 @@ export const OperationsWorkspaceView: React.FC<OperationsWorkspaceViewProps> = (
             ? `${previewBill.bill_date}${previewBill.bill_number ? ` · #${previewBill.bill_number}` : ''} · ${previewBill.category}`
             : undefined
         }
-        icon={<Receipt className="w-4 h-4 text-teal-700" />}
+        icon={<Receipt className="w-4 h-4 text-zinc-700" />}
         titleId="bill-photo-preview-title"
         maxWidthClass="max-w-2xl"
         footer={

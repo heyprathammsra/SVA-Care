@@ -1,5 +1,4 @@
 import ExcelJS from 'exceljs';
-import officeCryptoModule from 'officecrypto-tool';
 import type {
   NurseDatabase,
   StudentRecord,
@@ -36,13 +35,6 @@ import {
   filterDatabaseByMonth,
 } from './src/utils/nurseLogic.ts';
 import { stripRichFormatting } from './src/utils/richText.ts';
-
-const officeCrypto =
-  (officeCryptoModule as unknown as {
-    encrypt: (input: Buffer, options: { password: string }) => Promise<Buffer>;
-    decrypt: (input: Buffer, options: { password: string }) => Promise<Buffer>;
-    isEncrypted: (input: Buffer) => boolean;
-  });
 
 export type ClinicalExcelTab =
   | 'Students'
@@ -118,7 +110,7 @@ function setupStyledSheet(
   title: string,
   recordCount: number,
   columns: Array<{ header: string; key: string; width: number; alignment?: Partial<ExcelJS.Alignment> }>,
-  options?: { isPasswordProtected?: boolean }
+  options?: { isConfidential?: boolean }
 ): ExcelJS.Worksheet {
   const ws = workbook.addWorksheet(sheetName, {
     views: [{ state: 'frozen', ySplit: 4, showGridLines: false }],
@@ -161,8 +153,8 @@ function setupStyledSheet(
   // Row 2: Quiet Metadata Line with Crisp Black Bottom Rule
   ws.mergeCells(2, 1, 2, colCount);
   const metaCell = ws.getCell(2, 1);
-  const confidentialityLabel = options?.isPasswordProtected
-    ? 'Confidential · Nurse & Admin Only · Password Protected'
+  const confidentialityLabel = options?.isConfidential
+    ? 'Confidential · Nurse & Admin Only'
     : 'School Infirmary & Student Health Register';
   metaCell.value = `${confidentialityLabel}    ·    ${recordCount} ${recordCount === 1 ? 'record' : 'records'}    ·    Generated ${generatedStr}`;
   metaCell.font = { name: 'Calibri', size: 9.5, color: { argb: 'FF6B7280' } };
@@ -417,7 +409,6 @@ function addVisitsWorksheet(
 
   const columns = [
     { header: 'Sr No', key: 'sr', width: 8, alignment: { horizontal: 'center' as const } },
-    { header: 'Visit ID', key: 'visit_id', width: 16, alignment: { horizontal: 'center' as const } },
     { header: 'Date', key: 'date', width: 13, alignment: { horizontal: 'center' as const } },
     { header: 'Time', key: 'time', width: 12, alignment: { horizontal: 'center' as const } },
     { header: 'Shift', key: 'shift', width: 18, alignment: { horizontal: 'center' as const } },
@@ -439,22 +430,21 @@ function addVisitsWorksheet(
     const shiftLabel = formatShiftPeriodLabel(resolveVisitShiftPeriod(v, settings));
     const itemUsed = v.item_name
       ? `${v.item_name}${v.item_qty ? ` (x${v.item_qty})` : ''}`
-      : '-';
+      : '';
     const row = ws.addRow({
       sr: idx + 1,
-      visit_id: sanitizeExcelText(v.visit_id),
       date: extractDatePart(v.visit_datetime),
       time: formatTimeFromDatetime(v.visit_datetime),
       shift: sanitizeExcelText(shiftLabel),
       student_name: sanitizeExcelText(formatStudentName(v.student_name || stu?.full_name) || 'Unknown'),
-      section: sanitizeExcelText(v.class || v.section || stu?.section || '-'),
-      roll_no: sanitizeExcelText(v.roll_no || v.roll_number || stu?.roll_number || '-'),
+      section: sanitizeExcelText(v.class || v.section || stu?.section || ''),
+      roll_no: sanitizeExcelText(v.roll_no || v.roll_number || stu?.roll_number || ''),
       reason: sanitizeExcelText(v.reason),
-      observations: sanitizeExcelText(v.observations || '-'),
+      observations: sanitizeExcelText(v.observations || ''),
       action_taken: sanitizeExcelText(v.action_taken),
       medicine: sanitizeExcelText(formatMedicineDisplay(v)),
       item_used: sanitizeExcelText(itemUsed),
-      notes: sanitizeExcelText(v.notes || '-'),
+      notes: sanitizeExcelText(v.notes || ''),
       recorded_by: sanitizeExcelText(v.recorded_by || 'Staff on Duty'),
     });
     styleDataRow(row, idx, columns);
@@ -482,7 +472,6 @@ function addMeasurementsWorksheet(
 
   const columns = [
     { header: 'Sr No', key: 'sr', width: 8, alignment: { horizontal: 'center' as const } },
-    { header: 'Record ID', key: 'measurement_id', width: 17, alignment: { horizontal: 'center' as const } },
     { header: 'Date', key: 'measurement_date', width: 14, alignment: { horizontal: 'center' as const } },
     { header: 'Student Name', key: 'student_name', width: 28 },
     { header: 'Class', key: 'section', width: 14, alignment: { horizontal: 'center' as const } },
@@ -514,18 +503,17 @@ function addMeasurementsWorksheet(
         : '';
     const row = ws.addRow({
       sr: idx + 1,
-      measurement_id: sanitizeExcelText(m.measurement_id),
       measurement_date: extractDatePart(m.measurement_date),
       student_name: sanitizeExcelText(formatStudentName(stu?.full_name) || m.student_id),
-      section: sanitizeExcelText(stu?.section || '-'),
-      roll_no: sanitizeExcelText(stu?.roll_number || '-'),
-      height_cm: hVal > 0 ? hVal : '-',
-      weight_kg: wVal > 0 ? wVal : '-',
+      section: sanitizeExcelText(stu?.section || ''),
+      roll_no: sanitizeExcelText(stu?.roll_number || ''),
+      height_cm: hVal > 0 ? hVal : '',
+      weight_kg: wVal > 0 ? wVal : '',
       bmi,
-      temperature: sanitizeExcelText(m.temperature || '-'),
-      hb_g_dl: typeof m.hb_g_dl === 'number' && m.hb_g_dl > 0 ? m.hb_g_dl : '-',
-      skin_problem: sanitizeExcelText(m.skin_problem || '-'),
-      notes: sanitizeExcelText(m.notes || '-'),
+      temperature: sanitizeExcelText(m.temperature || ''),
+      hb_g_dl: typeof m.hb_g_dl === 'number' && m.hb_g_dl > 0 ? m.hb_g_dl : '',
+      skin_problem: sanitizeExcelText(m.skin_problem || ''),
+      notes: sanitizeExcelText(m.notes || ''),
     });
     styleDataRow(row, idx, columns);
   });
@@ -544,7 +532,6 @@ function addHealthProfilesWorksheet(
 
   const columns = [
     { header: 'Sr No', key: 'sr', width: 8, alignment: { horizontal: 'center' as const } },
-    { header: 'Profile ID', key: 'health_record_id', width: 17, alignment: { horizontal: 'center' as const } },
     { header: 'Student Name', key: 'student_name', width: 28 },
     { header: 'Class', key: 'section', width: 14, alignment: { horizontal: 'center' as const } },
     { header: 'Roll No', key: 'roll_no', width: 10, alignment: { horizontal: 'center' as const } },
@@ -565,16 +552,15 @@ function addHealthProfilesWorksheet(
     const stu = studentMap.get(h.student_id);
     const row = ws.addRow({
       sr: idx + 1,
-      health_record_id: sanitizeExcelText(h.health_record_id),
       student_name: sanitizeExcelText(formatStudentName(stu?.full_name) || h.student_id),
-      section: sanitizeExcelText(stu?.section || '-'),
-      roll_no: sanitizeExcelText(stu?.roll_number || '-'),
+      section: sanitizeExcelText(stu?.section || ''),
+      roll_no: sanitizeExcelText(stu?.roll_number || ''),
       condition_or_note: sanitizeExcelText(h.condition_or_note),
       status: sanitizeExcelText(h.status || 'Active'),
       date_recorded: extractDatePart(h.date_recorded),
       last_reviewed: extractDatePart(h.last_reviewed || h.date_recorded),
     });
-    styleDataRow(row, idx, columns, 6);
+    styleDataRow(row, idx, columns, 5);
     if ((h.condition_or_note || '').length > 45) {
       row.height = Math.min(64, 22 + Math.ceil(h.condition_or_note.length / 42) * 12);
     }
@@ -606,8 +592,8 @@ function addMedicinesWorksheet(
       sr: idx + 1,
       name: sanitizeExcelText(m.name),
       category: sanitizeExcelText(m.category || 'General'),
-      form_strength: sanitizeExcelText(m.form_strength || '-'),
-      expiry_date: m.expiry_date ? extractDatePart(m.expiry_date) : '-',
+      form_strength: sanitizeExcelText(m.form_strength || ''),
+      expiry_date: m.expiry_date ? extractDatePart(m.expiry_date) : '',
       current_stock: Number(m.current_stock) || 0,
       unit: sanitizeExcelText(m.unit || 'tablets'),
       min_stock_alert: Number(m.min_stock_alert) || 0,
@@ -624,14 +610,13 @@ function addItemsWorksheet(
   const sorted = [...items].sort((a, b) => a.name.localeCompare(b.name));
   const columns = [
     { header: 'Sr No', key: 'sr', width: 8, alignment: { horizontal: 'center' as const } },
-    { header: 'Item ID', key: 'item_id', width: 16, alignment: { horizontal: 'center' as const } },
-    { header: 'Item Name', key: 'name', width: 30 },
+    { header: 'Item Name', key: 'name', width: 32 },
     { header: 'Category', key: 'category', width: 18 },
     { header: 'Current Stock', key: 'current_stock', width: 14, alignment: { horizontal: 'right' as const } },
     { header: 'Unit', key: 'unit', width: 12, alignment: { horizontal: 'center' as const } },
     { header: 'Min Alert', key: 'min_stock_alert', width: 12, alignment: { horizontal: 'right' as const } },
     { header: 'Stock Status', key: 'status', width: 14, alignment: { horizontal: 'center' as const } },
-    { header: 'Notes', key: 'notes', width: 32 },
+    { header: 'Notes', key: 'notes', width: 34 },
   ];
 
   const ws = setupStyledSheet(workbook, 'Items', 'Infirmary Supplies & Items Inventory', sorted.length, columns);
@@ -640,16 +625,15 @@ function addItemsWorksheet(
     const statusLabel = st === 'out' ? 'Out of Stock' : st === 'low' ? 'Low Stock' : 'In Stock';
     const row = ws.addRow({
       sr: idx + 1,
-      item_id: sanitizeExcelText(it.item_id),
       name: sanitizeExcelText(it.name),
       category: sanitizeExcelText(it.category || 'First Aid'),
       current_stock: Number(it.current_stock) || 0,
       unit: sanitizeExcelText(it.unit || 'pcs'),
       min_stock_alert: Number(it.min_stock_alert) || 0,
       status: statusLabel,
-      notes: sanitizeExcelText(it.notes || '-'),
+      notes: sanitizeExcelText(it.notes || ''),
     });
-    styleDataRow(row, idx, columns, 7);
+    styleDataRow(row, idx, columns, 6);
   });
 }
 
@@ -660,14 +644,13 @@ function addBillsWorksheet(
   const sorted = [...bills].sort((a, b) => (b.bill_date || '').localeCompare(a.bill_date || ''));
   const columns = [
     { header: 'Sr No', key: 'sr', width: 8, alignment: { horizontal: 'center' as const } },
-    { header: 'Bill ID', key: 'bill_id', width: 16, alignment: { horizontal: 'center' as const } },
     { header: 'Bill Date', key: 'bill_date', width: 14, alignment: { horizontal: 'center' as const } },
     { header: 'Invoice / Bill No.', key: 'bill_number', width: 18 },
     { header: 'Vendor / Pharmacy', key: 'vendor_name', width: 28 },
     { header: 'Category', key: 'category', width: 15, alignment: { horizontal: 'center' as const } },
     { header: 'Total Amount (INR)', key: 'total_amount', width: 18, alignment: { horizontal: 'right' as const } },
     { header: 'Bill Photo Link', key: 'image_url', width: 34 },
-    { header: 'Notes', key: 'notes', width: 28 },
+    { header: 'Notes', key: 'notes', width: 30 },
   ];
 
   const ws = setupStyledSheet(workbook, 'Bills', 'Infirmary Bills & Pharmacy Receipts', sorted.length, columns);
@@ -675,18 +658,17 @@ function addBillsWorksheet(
     const safeLink = isSafeHttpsUrl(b.image_url) ? b.image_url.trim() : undefined;
     const row = ws.addRow({
       sr: idx + 1,
-      bill_id: sanitizeExcelText(b.bill_id),
       bill_date: extractDatePart(b.bill_date),
-      bill_number: sanitizeExcelText(b.bill_number || '-'),
+      bill_number: sanitizeExcelText(b.bill_number || ''),
       vendor_name: sanitizeExcelText(b.vendor_name),
       category: sanitizeExcelText(b.category),
       total_amount: Number(b.total_amount) || 0,
-      image_url: safeLink ? 'View Receipt Photo' : b.image_data_url || b.drive_file_id ? 'Attached in App' : '-',
-      notes: sanitizeExcelText(b.notes || '-'),
+      image_url: safeLink ? 'View Receipt Photo' : b.image_data_url || b.drive_file_id ? 'Attached in App' : '',
+      notes: sanitizeExcelText(b.notes || ''),
     });
     styleDataRow(row, idx, columns);
     if (safeLink) {
-      const linkCell = row.getCell(8);
+      const linkCell = row.getCell(7);
       linkCell.value = { text: 'View Receipt Photo', hyperlink: safeLink };
       linkCell.font = {
         name: 'Calibri',
@@ -707,16 +689,14 @@ function addStockLedgerWorksheet(
   );
   const columns = [
     { header: 'Sr No', key: 'sr', width: 8, alignment: { horizontal: 'center' as const } },
-    { header: 'Transaction ID', key: 'txn_id', width: 17, alignment: { horizontal: 'center' as const } },
     { header: 'Date & Time', key: 'created_at', width: 19, alignment: { horizontal: 'center' as const } },
     { header: 'Type', key: 'target_type', width: 13, alignment: { horizontal: 'center' as const } },
-    { header: 'Medicine / Item', key: 'target_name', width: 28 },
+    { header: 'Medicine / Item', key: 'target_name', width: 30 },
     { header: 'Change Qty', key: 'change_qty', width: 13, alignment: { horizontal: 'right' as const } },
     { header: 'Balance After', key: 'balance_after', width: 14, alignment: { horizontal: 'right' as const } },
     { header: 'Reason', key: 'reason', width: 18, alignment: { horizontal: 'center' as const } },
-    { header: 'Reference ID', key: 'reference_id', width: 17, alignment: { horizontal: 'center' as const } },
     { header: 'Recorded By', key: 'recorded_by', width: 18 },
-    { header: 'Notes', key: 'notes', width: 30 },
+    { header: 'Notes', key: 'notes', width: 34 },
   ];
 
   const ws = setupStyledSheet(
@@ -739,16 +719,14 @@ function addStockLedgerWorksheet(
     const qty = Number(t.change_qty) || 0;
     const row = ws.addRow({
       sr: idx + 1,
-      txn_id: sanitizeExcelText(t.txn_id),
       created_at: sanitizeExcelText((t.created_at || '').slice(0, 16).replace('T', ' ')),
       target_type: t.target_type === 'medicine' ? 'Medicine' : 'Item',
       target_name: sanitizeExcelText(t.target_name || t.target_id),
       change_qty: qty > 0 ? `+${qty}` : `${qty}`,
-      balance_after: t.balance_after !== undefined ? Number(t.balance_after) : '-',
+      balance_after: t.balance_after !== undefined ? Number(t.balance_after) : '',
       reason: sanitizeExcelText(reasonLabel),
-      reference_id: sanitizeExcelText(t.reference_id || '-'),
       recorded_by: sanitizeExcelText(t.recorded_by || 'Staff on Duty'),
-      notes: sanitizeExcelText(t.notes || '-'),
+      notes: sanitizeExcelText(t.notes || ''),
     });
     styleDataRow(row, idx, columns);
   });
@@ -805,17 +783,17 @@ function addDoctorVisitsWorksheet(
     const row = ws.addRow({
       sr: idx + 1,
       visit_date: extractDatePart(sess?.visit_date || c.created_at),
-      session_time: sanitizeExcelText(sess?.session_time || '-'),
-      doctor_name: sanitizeExcelText(sess?.doctor_name || '-'),
-      specialization: sanitizeExcelText(sess?.specialization || '-'),
+      session_time: sanitizeExcelText(sess?.session_time || ''),
+      doctor_name: sanitizeExcelText(sess?.doctor_name || ''),
+      specialization: sanitizeExcelText(sess?.specialization || ''),
       student_name: sanitizeExcelText(formatStudentName(c.student_name || stu?.full_name) || c.student_id),
-      section: sanitizeExcelText(c.section || stu?.section || '-'),
-      roll_no: sanitizeExcelText(c.roll_number || stu?.roll_number || '-'),
+      section: sanitizeExcelText(c.section || stu?.section || ''),
+      roll_no: sanitizeExcelText(c.roll_number || stu?.roll_number || ''),
       complaint: sanitizeExcelText(c.complaint),
-      findings: sanitizeExcelText(c.findings || '-'),
-      prescription_or_advice: sanitizeExcelText(c.prescription_or_advice || '-'),
+      findings: sanitizeExcelText(c.findings || ''),
+      prescription_or_advice: sanitizeExcelText(c.prescription_or_advice || ''),
       follow_up: c.follow_up_needed ? 'Yes' : 'No',
-      notes: sanitizeExcelText(c.notes || sess?.campus_notes || '-'),
+      notes: sanitizeExcelText(c.notes || sess?.campus_notes || ''),
     });
     styleDataRow(row, idx, columns, 11);
     idx++;
@@ -825,17 +803,17 @@ function addDoctorVisitsWorksheet(
     const row = ws.addRow({
       sr: idx + 1,
       visit_date: extractDatePart(sess.visit_date),
-      session_time: sanitizeExcelText(sess.session_time || '-'),
+      session_time: sanitizeExcelText(sess.session_time || ''),
       doctor_name: sanitizeExcelText(sess.doctor_name),
-      specialization: sanitizeExcelText(sess.specialization || '-'),
+      specialization: sanitizeExcelText(sess.specialization || ''),
       student_name: '— No cases logged yet —',
-      section: '-',
-      roll_no: '-',
-      complaint: '-',
-      findings: '-',
-      prescription_or_advice: '-',
+      section: '',
+      roll_no: '',
+      complaint: '',
+      findings: '',
+      prescription_or_advice: '',
       follow_up: 'No',
-      notes: sanitizeExcelText(sess.campus_notes || '-'),
+      notes: sanitizeExcelText(sess.campus_notes || ''),
     });
     styleDataRow(row, idx, columns);
     idx++;
@@ -852,7 +830,6 @@ function addOpdWorksheet(
   );
   const columns = [
     { header: 'Sr No', key: 'sr', width: 8, alignment: { horizontal: 'center' as const } },
-    { header: 'OPD ID', key: 'opd_id', width: 16, alignment: { horizontal: 'center' as const } },
     { header: 'Date', key: 'date', width: 13, alignment: { horizontal: 'center' as const } },
     { header: 'Time', key: 'time', width: 11, alignment: { horizontal: 'center' as const } },
     { header: 'Student Name', key: 'student_name', width: 24 },
@@ -891,28 +868,27 @@ function addOpdWorksheet(
           ? 'View OPD Photo'
           : opdImgs.length > 0
             ? `${opdImgs.length} photo${opdImgs.length === 1 ? '' : 's'} attached`
-            : '-';
+            : '';
     const row = ws.addRow({
       sr: idx + 1,
-      opd_id: sanitizeExcelText(o.opd_id),
       date: extractDatePart(o.referral_datetime),
       time: formatTimeFromDatetime(o.referral_datetime),
       student_name: sanitizeExcelText(formatStudentName(o.student_name || stu?.full_name) || o.student_id),
-      section: sanitizeExcelText(o.section || stu?.section || '-'),
-      roll_no: sanitizeExcelText(o.roll_number || stu?.roll_number || '-'),
+      section: sanitizeExcelText(o.section || stu?.section || ''),
+      roll_no: sanitizeExcelText(o.roll_number || stu?.roll_number || ''),
       hospital_or_clinic: sanitizeExcelText(o.hospital_or_clinic),
-      doctor_name: sanitizeExcelText(o.doctor_name || '-'),
+      doctor_name: sanitizeExcelText(o.doctor_name || ''),
       reason: sanitizeExcelText(o.reason),
-      escort_or_parent: sanitizeExcelText(o.escort_or_parent || '-'),
-      diagnosis_and_advice: sanitizeExcelText(o.diagnosis_and_advice || '-'),
-      follow_up_date: o.follow_up_date ? extractDatePart(o.follow_up_date) : '-',
+      escort_or_parent: sanitizeExcelText(o.escort_or_parent || ''),
+      diagnosis_and_advice: sanitizeExcelText(o.diagnosis_and_advice || ''),
+      follow_up_date: o.follow_up_date ? extractDatePart(o.follow_up_date) : '',
       status: sanitizeExcelText(o.status || 'Referred'),
       image_url: linkLabel,
-      notes: sanitizeExcelText(o.notes || '-'),
+      notes: sanitizeExcelText(o.notes || ''),
     });
-    styleDataRow(row, idx, columns, 13);
+    styleDataRow(row, idx, columns, 12);
     if (driveUrls[0]) {
-      const linkCell = row.getCell(15);
+      const linkCell = row.getCell(14);
       linkCell.value = {
         text: linkLabel,
         hyperlink: driveUrls[0],
@@ -978,13 +954,13 @@ function addMedicalCampsWorksheet(
       camp_date: extractDatePart(camp?.camp_date || sc.created_at),
       camp_title: sanitizeExcelText(camp?.camp_title || sc.camp_id),
       camp_type: sanitizeExcelText(camp?.camp_type || 'General Health'),
-      organizer: sanitizeExcelText(orgLabel || '-'),
+      organizer: sanitizeExcelText(orgLabel || ''),
       student_name: sanitizeExcelText(formatStudentName(sc.student_name || stu?.full_name) || sc.student_id),
-      section: sanitizeExcelText(sc.section || stu?.section || '-'),
-      roll_no: sanitizeExcelText(sc.roll_number || stu?.roll_number || '-'),
+      section: sanitizeExcelText(sc.section || stu?.section || ''),
+      roll_no: sanitizeExcelText(sc.roll_number || stu?.roll_number || ''),
       findings: sanitizeExcelText(sc.findings),
       referral: sc.referral_needed ? 'Yes' : 'No',
-      notes: sanitizeExcelText(sc.notes || '-'),
+      notes: sanitizeExcelText(sc.notes || ''),
     });
     styleDataRow(row, idx, columns, 9);
     idx++;
@@ -997,13 +973,13 @@ function addMedicalCampsWorksheet(
       camp_date: extractDatePart(camp.camp_date),
       camp_title: sanitizeExcelText(camp.camp_title),
       camp_type: sanitizeExcelText(camp.camp_type || 'General Health'),
-      organizer: sanitizeExcelText(orgLabel || '-'),
+      organizer: sanitizeExcelText(orgLabel || ''),
       student_name: '— No screenings logged yet —',
-      section: sanitizeExcelText(camp.target_classes || '-'),
-      roll_no: '-',
-      findings: sanitizeExcelText(camp.summary || '-'),
+      section: sanitizeExcelText(camp.target_classes || ''),
+      roll_no: '',
+      findings: sanitizeExcelText(camp.summary || ''),
       referral: 'No',
-      notes: '-',
+      notes: '',
     });
     styleDataRow(row, idx, columns);
     idx++;
@@ -1023,7 +999,6 @@ function addAnnualCheckupsWorksheet(
 
   const columns = [
     { header: 'Sr No', key: 'sr', width: 8, alignment: { horizontal: 'center' as const } },
-    { header: 'Checkup ID', key: 'checkup_id', width: 16, alignment: { horizontal: 'center' as const } },
     { header: 'Academic Year', key: 'academic_year', width: 14, alignment: { horizontal: 'center' as const } },
     { header: 'Checkup Date', key: 'checkup_date', width: 14, alignment: { horizontal: 'center' as const } },
     { header: 'Student Name', key: 'student_name', width: 26 },
@@ -1056,28 +1031,27 @@ function addAnnualCheckupsWorksheet(
     const visionStr =
       c.vision_left || c.vision_right
         ? `${c.vision_left || '-'} / ${c.vision_right || '-'}`
-        : '-';
+        : '';
     const row = ws.addRow({
       sr: idx + 1,
-      checkup_id: sanitizeExcelText(c.checkup_id),
       academic_year: sanitizeExcelText(c.academic_year),
       checkup_date: extractDatePart(c.checkup_date),
       student_name: sanitizeExcelText(formatStudentName(c.student_name || stu?.full_name) || c.student_id),
-      section: sanitizeExcelText(c.section || stu?.section || '-'),
-      roll_no: sanitizeExcelText(c.roll_number || stu?.roll_number || '-'),
+      section: sanitizeExcelText(c.section || stu?.section || ''),
+      roll_no: sanitizeExcelText(c.roll_number || stu?.roll_number || ''),
       height_cm: c.height_cm ?? '',
       weight_kg: c.weight_kg ?? '',
       bmi: bmi ?? '',
       vision: sanitizeExcelText(visionStr),
-      dental_status: sanitizeExcelText(c.dental_status || '-'),
-      ent_notes: sanitizeExcelText(c.ent_notes || '-'),
-      blood_group: sanitizeExcelText(c.blood_group || '-'),
-      hemoglobin: sanitizeExcelText(c.hemoglobin || '-'),
+      dental_status: sanitizeExcelText(c.dental_status || ''),
+      ent_notes: sanitizeExcelText(c.ent_notes || ''),
+      blood_group: sanitizeExcelText(c.blood_group || ''),
+      hemoglobin: sanitizeExcelText(c.hemoglobin || ''),
       general_fitness: sanitizeExcelText(c.general_fitness || 'Fit'),
       parent_referral: c.parent_referral ? 'Yes' : 'No',
-      doctor_remarks: sanitizeExcelText(c.doctor_remarks || '-'),
+      doctor_remarks: sanitizeExcelText(c.doctor_remarks || ''),
     });
-    styleDataRow(row, idx, columns, 15);
+    styleDataRow(row, idx, columns, 14);
   });
 }
 
@@ -1092,7 +1066,6 @@ function addMedicalReportsWorksheet(
 
   const columns = [
     { header: 'Sr No', key: 'sr', width: 8, alignment: { horizontal: 'center' as const } },
-    { header: 'Report ID', key: 'report_id', width: 15, alignment: { horizontal: 'center' as const } },
     { header: 'Report Date', key: 'report_date', width: 14, alignment: { horizontal: 'center' as const } },
     { header: 'Student Name', key: 'student_name', width: 26 },
     { header: 'Class', key: 'section', width: 12, alignment: { horizontal: 'center' as const } },
@@ -1129,28 +1102,27 @@ function addMedicalReportsWorksheet(
           ? 'View Report Image'
           : imgs.length > 0
             ? 'Local image attached'
-            : '-';
+            : '';
     const row = ws.addRow({
       sr: idx + 1,
-      report_id: sanitizeExcelText(r.report_id),
       report_date: extractDatePart(r.report_date || r.created_at),
       student_name: sanitizeExcelText(
         formatStudentName(r.student_name || stu?.full_name) || r.student_id
       ),
-      section: sanitizeExcelText(r.section || stu?.section || '-'),
-      roll_no: sanitizeExcelText(r.roll_number || stu?.roll_number || '-'),
+      section: sanitizeExcelText(r.section || stu?.section || ''),
+      roll_no: sanitizeExcelText(r.roll_number || stu?.roll_number || ''),
       report_title: sanitizeExcelText(r.report_title),
       category: sanitizeExcelText(r.category || 'Lab Test'),
-      hospital_or_lab: sanitizeExcelText(r.hospital_or_lab || '-'),
-      doctor_name: sanitizeExcelText(r.doctor_name || '-'),
+      hospital_or_lab: sanitizeExcelText(r.hospital_or_lab || ''),
+      doctor_name: sanitizeExcelText(r.doctor_name || ''),
       page_count: imgs.length,
       drive_link: linkLabel,
-      summary_notes: sanitizeExcelText(r.summary_notes || '-'),
+      summary_notes: sanitizeExcelText(r.summary_notes || ''),
       recorded_by: sanitizeExcelText(r.recorded_by || 'School Nurse'),
     });
     styleDataRow(row, idx, columns);
     if (driveUrls[0]) {
-      const linkCell = row.getCell(12);
+      const linkCell = row.getCell(11);
       linkCell.value = {
         text: linkLabel,
         hyperlink: driveUrls[0],
@@ -1176,7 +1148,6 @@ function addMenstrualLogWorksheet(
 
   const columns = [
     { header: 'Sr No', key: 'sr', width: 8, alignment: { horizontal: 'center' as const } },
-    { header: 'Log ID', key: 'menstrual_id', width: 16, alignment: { horizontal: 'center' as const } },
     { header: 'Cycle Start', key: 'cycle_start_date', width: 14, alignment: { horizontal: 'center' as const } },
     { header: 'Cycle End', key: 'cycle_end_date', width: 14, alignment: { horizontal: 'center' as const } },
     { header: 'Student Name', key: 'student_name', width: 26 },
@@ -1195,26 +1166,25 @@ function addMenstrualLogWorksheet(
     'Private Menstrual Health Register',
     sorted.length,
     columns,
-    { isPasswordProtected: true }
+    { isConfidential: true }
   );
 
   sorted.forEach((m, idx) => {
     const stu = studentMap.get(m.student_id);
     const row = ws.addRow({
       sr: idx + 1,
-      menstrual_id: sanitizeExcelText(m.menstrual_id),
       cycle_start_date: extractDatePart(m.cycle_start_date),
-      cycle_end_date: m.cycle_end_date ? extractDatePart(m.cycle_end_date) : '-',
+      cycle_end_date: m.cycle_end_date ? extractDatePart(m.cycle_end_date) : '',
       student_name: sanitizeExcelText(formatStudentName(m.student_name || stu?.full_name) || m.student_id),
-      section: sanitizeExcelText(m.section || stu?.section || '-'),
-      roll_no: sanitizeExcelText(m.roll_number || stu?.roll_number || '-'),
-      flow_or_pain_notes: sanitizeExcelText(m.flow_or_pain_notes || '-'),
+      section: sanitizeExcelText(m.section || stu?.section || ''),
+      roll_no: sanitizeExcelText(m.roll_number || stu?.roll_number || ''),
+      flow_or_pain_notes: sanitizeExcelText(m.flow_or_pain_notes || ''),
       pads_issued: Number(m.pads_issued) || 0,
       irregular_flag: m.irregular_flag ? 'Yes' : 'No',
-      private_notes: sanitizeExcelText(m.private_notes || '-'),
+      private_notes: sanitizeExcelText(m.private_notes || ''),
       recorded_by: sanitizeExcelText(m.recorded_by || 'School Nurse'),
     });
-    styleDataRow(row, idx, columns, 9);
+    styleDataRow(row, idx, columns, 8);
   });
 }
 
@@ -1223,10 +1193,6 @@ export async function generateEncryptedExcelWorkbook(
   tab: ClinicalExcelTab,
   passwordOrOptions?: string | { passwordOverride?: string; month?: string | null }
 ): Promise<{ buffer: Buffer; filename: string }> {
-  const passwordOverride =
-    typeof passwordOrOptions === 'string'
-      ? passwordOrOptions
-      : passwordOrOptions?.passwordOverride;
   const requestedMonth =
     typeof passwordOrOptions === 'object' && passwordOrOptions !== null
       ? passwordOrOptions.month
@@ -1308,14 +1274,6 @@ export async function generateEncryptedExcelWorkbook(
   }
 
   const rawBuffer = Buffer.from(await workbook.xlsx.writeBuffer());
-  // Privacy Safeguard: Only the private Menstrual Log workbook is AES-256 password-protected;
-  // all other operational and clinical Excel workbooks open directly without a password.
-  const finalBuffer =
-    tab === 'Menstrual Log'
-      ? await officeCrypto.encrypt(rawBuffer, {
-          password: (passwordOverride || '').trim() || getExcelExportPassword(),
-        })
-      : rawBuffer;
 
   const stamp = validMonth || new Date().toISOString().slice(0, 10);
   const filename =
@@ -1323,5 +1281,5 @@ export async function generateEncryptedExcelWorkbook(
       ? `SVA_Infirmary_All_Sheets_${stamp}.xlsx`
       : `SVA_${tab.replace(/\s+/g, '_')}_${stamp}.xlsx`;
 
-  return { buffer: finalBuffer, filename };
+  return { buffer: rawBuffer, filename };
 }

@@ -13,6 +13,7 @@ export interface LoginSuccessPayload {
   appsScriptUrl?: string;
   isCustomAppsScriptUrl?: boolean;
   autoSyncEnabled?: boolean;
+  autoLoginEnabled?: boolean;
   lastSheetsSyncAt?: string;
   lastSheetsSyncMessage?: string;
   sheetsSyncHealth?: SheetsSyncHealth;
@@ -26,6 +27,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [autoLogin, setAutoLogin] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -42,10 +44,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
     try {
       const res = await fetch('/api/auth/login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'fetch',
+        },
         body: JSON.stringify({
           username: username.trim(),
           password,
+          autoLogin,
         }),
       });
       const contentType = res.headers.get('content-type') || '';
@@ -72,6 +79,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
           typeof data.isCustomAppsScriptUrl === 'boolean' ? data.isCustomAppsScriptUrl : undefined,
         autoSyncEnabled:
           typeof data.autoSyncEnabled === 'boolean' ? data.autoSyncEnabled : undefined,
+        autoLoginEnabled:
+          typeof data.autoLoginEnabled === 'boolean' ? data.autoLoginEnabled : autoLogin,
         lastSheetsSyncAt:
           typeof data.lastSheetsSyncAt === 'string' ? data.lastSheetsSyncAt : undefined,
         lastSheetsSyncMessage:
@@ -89,24 +98,23 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
   };
 
   return (
-    <div className="min-h-screen bg-white flex flex-col justify-center items-center px-5 py-12">
-      <div className="w-full max-w-[340px]">
-        <div className="text-center mb-8">
-          <img
-            src={SCHOOL_LOGO_URL}
-            alt={`${SCHOOL_NAME} Crest`}
-            onError={(e) => {
-              e.currentTarget.onerror = null;
-              e.currentTarget.src = SCHOOL_LOGO_FALLBACK_URL;
-            }}
-            className="h-24 w-auto object-contain mx-auto mb-4 sva-logo-crisp"
-          />
-          <h1 className="text-xl font-semibold text-zinc-950 font-display tracking-tight">
+    <div className="min-h-screen bg-[#F4F6F7] flex flex-col justify-center items-center px-5 py-12 selection:bg-[#D4F0E1] selection:text-[#14593C]">
+      <div className="w-full max-w-[388px] bg-white border border-slate-200/75 rounded-[24px] px-7 py-7 sm:px-9 sm:py-8 shadow-[0_2px_6px_rgba(15,23,42,0.03),0_22px_50px_-24px_rgba(15,23,42,0.14)] page-enter">
+        <div className="text-center mb-6">
+          <div className="inline-flex items-center justify-center mb-3">
+            <img
+              src={SCHOOL_LOGO_URL}
+              alt={`${SCHOOL_NAME} Crest`}
+              onError={(e) => {
+                e.currentTarget.onerror = null;
+                e.currentTarget.src = SCHOOL_LOGO_FALLBACK_URL;
+              }}
+              className="h-16 w-auto object-contain sva-logo-crisp"
+            />
+          </div>
+          <h1 className="text-xl font-semibold text-slate-900 font-display tracking-tight">
             {SCHOOL_NAME}
           </h1>
-          <p className="text-xs text-zinc-500 mt-1">
-            School Infirmary Portal
-          </p>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
@@ -114,17 +122,17 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
             <div
               role="alert"
               data-testid="login-error-banner"
-              className="p-3 bg-rose-50/80 border border-rose-200/80 rounded-xl flex items-start gap-2 text-xs text-rose-800"
+              className="banner-enter p-3 bg-rose-50/90 border border-rose-200/80 rounded-xl flex items-start gap-2.5 text-xs text-rose-900"
             >
               <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-              <span>{errorMessage}</span>
+              <span className="leading-relaxed">{errorMessage}</span>
             </div>
           )}
 
           <div>
             <label
               htmlFor="login-username"
-              className="block text-xs font-medium text-zinc-700 mb-1.5"
+              className="block text-xs font-medium text-slate-700 mb-1.5"
             >
               Username
             </label>
@@ -139,15 +147,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
                 setUsername(e.target.value);
                 if (errorMessage) setErrorMessage(null);
               }}
-              placeholder="Enter username"
-              className="w-full h-11 px-3.5 text-sm text-zinc-950 bg-white border border-zinc-200 rounded-xl placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 focus:ring-2 focus:ring-zinc-900/5 transition-colors duration-100"
+              placeholder="Enter your username"
+              className="w-full h-11 px-3.5 text-sm text-slate-900 bg-slate-50/60 border border-slate-200/90 rounded-xl placeholder:text-slate-400 hover:border-slate-300 focus:bg-white focus:outline-none focus:border-[#2E8B63] transition-colors duration-150"
             />
           </div>
 
           <div>
             <label
               htmlFor="login-password"
-              className="block text-xs font-medium text-zinc-700 mb-1.5"
+              className="block text-xs font-medium text-slate-700 mb-1.5"
             >
               Password
             </label>
@@ -162,14 +170,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
                   setPassword(e.target.value);
                   if (errorMessage) setErrorMessage(null);
                 }}
-                placeholder="Enter password"
-                className="w-full h-11 pl-3.5 pr-10 text-sm text-zinc-950 bg-white border border-zinc-200 rounded-xl placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 focus:ring-2 focus:ring-zinc-900/5 transition-colors duration-100"
+                placeholder="Enter your password"
+                className="w-full h-11 pl-3.5 pr-11 text-sm text-slate-900 bg-slate-50/60 border border-slate-200/90 rounded-xl placeholder:text-slate-400 hover:border-slate-300 focus:bg-white focus:outline-none focus:border-[#2E8B63] transition-colors duration-150"
               />
               <button
                 type="button"
                 onClick={() => setShowPassword((v) => !v)}
                 aria-label={showPassword ? 'Hide password' : 'Show password'}
-                className="absolute right-3 top-3 p-0.5 text-zinc-400 hover:text-zinc-700 transition-colors duration-100 cursor-pointer"
+                className="absolute right-1 top-1/2 -translate-y-1/2 w-10 h-10 sm:w-8 sm:h-8 sm:right-2 rounded-lg flex items-center justify-center text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors duration-150 cursor-pointer"
               >
                 {showPassword ? (
                   <EyeOff className="w-4 h-4" />
@@ -180,18 +188,36 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
             </div>
           </div>
 
-          <div className="pt-2">
+          <label
+            htmlFor="login-autologin"
+            className="flex items-center gap-2.5 text-xs font-medium text-slate-700 cursor-pointer select-none py-0.5"
+          >
+            <input
+              id="login-autologin"
+              data-testid="login-autologin-toggle"
+              type="checkbox"
+              checked={autoLogin}
+              onChange={(e) => setAutoLogin(e.target.checked)}
+              className="w-4 h-4 rounded border-slate-300 text-[#2E8B63] accent-[#2E8B63] cursor-pointer shrink-0"
+            />
+            <span>Keep me signed in on this computer</span>
+          </label>
+
+          <div className="pt-1">
             <button
               type="submit"
               data-testid="login-submit-button"
               disabled={isSubmitting}
-              className="w-full h-11 px-4 text-sm font-medium text-white bg-zinc-900 hover:bg-zinc-800 rounded-xl transition-colors duration-100 disabled:opacity-60 cursor-pointer"
+              className="w-full h-11 px-4 text-sm font-semibold text-[#14593C] bg-[#E4F5EC] border border-[#B0DEC5] hover:bg-[#D2EEDF] hover:text-[#0F462F] active:scale-[0.99] rounded-xl transition-all duration-150 disabled:opacity-60 cursor-pointer shadow-[0_1px_2px_rgba(46,139,99,0.08)]"
             >
               {isSubmitting ? 'Signing in...' : 'Sign in'}
             </button>
           </div>
         </form>
       </div>
+      <p className="mt-5 text-xs text-slate-500">
+        Authorized staff access only
+      </p>
     </div>
   );
 };

@@ -1,30 +1,52 @@
 @import "tailwindcss";
 
+@theme {
+  --font-sans: 'Figtree', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-display: 'Figtree', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+}
+
 @layer base {
   :root {
-    --font-sans: 'Open Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    --font-display: 'Open Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    --font-mono: 'JetBrains Mono', 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+    --font-sans: 'Figtree', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    --font-display: 'Figtree', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+    --color-accent: #2E8B63;
+    --color-accent-hover: #247451;
+    --color-accent-btn-bg: #E4F5EC;
+    --color-accent-btn-hover: #D2EEDF;
+    --color-accent-btn-border: #B0DEC5;
+    --color-accent-btn-text: #14593C;
+    --color-accent-soft: rgba(46, 139, 99, 0.12);
+    --color-accent-ring: rgba(46, 139, 99, 0.24);
+    --surface-canvas: #F4F6F7;
+    --surface-subtle: #EEF2F3;
+    --surface-card: #FFFFFF;
+    --border-hairline: rgba(203, 213, 225, 0.65);
+    --border-subtle: rgba(226, 232, 240, 0.78);
+    --ink-primary: #1E293B;
+    --ink-secondary: #334155;
+    --ink-muted: #64748B;
     --ease-out-smooth: cubic-bezier(0.16, 1, 0.3, 1);
-    --dur-fast: 150ms;
-    --dur-base: 180ms;
-    --dur-page: 200ms;
+    --dur-fast: 140ms;
+    --dur-base: 170ms;
+    --dur-page: 190ms;
   }
 
   @media screen {
     :root {
-      --text-xs: 0.8125rem;
-      --text-xs--line-height: 1.42;
-      --text-sm: 0.90625rem;
-      --text-sm--line-height: 1.48;
+      --text-xs: 0.83rem;
+      --text-xs--line-height: 1.46;
+      --text-sm: 0.915rem;
+      --text-sm--line-height: 1.52;
       --text-base: 1rem;
-      --text-base--line-height: 1.55;
+      --text-base--line-height: 1.6;
       --text-lg: 1.15625rem;
       --text-lg--line-height: 1.4;
       --text-xl: 1.3125rem;
       --text-xl--line-height: 1.32;
-      --text-2xl: 1.625rem;
-      --text-2xl--line-height: 1.24;
+      --text-2xl: 1.6rem;
+      --text-2xl--line-height: 1.25;
     }
   }
 
@@ -37,11 +59,11 @@
 
   body {
     font-family: var(--font-sans);
-    background-color: #FAFAFA;
-    color: #09090B;
-    font-size: 15px;
-    line-height: 1.55;
-    letter-spacing: 0;
+    background-color: var(--surface-canvas);
+    color: var(--ink-primary);
+    font-size: 14.75px;
+    line-height: 1.56;
+    letter-spacing: -0.004em;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     overflow-x: hidden;
@@ -49,13 +71,13 @@
 
   h1, h2, h3, h4, .font-display {
     font-family: var(--font-display);
-    letter-spacing: -0.01em;
+    letter-spacing: -0.018em;
   }
 
-  /* Smooth, refined placeholder typography across all screen sizes */
+  /* Smooth, legible placeholder typography across all screen sizes */
   input::placeholder,
   textarea::placeholder {
-    color: #A1A1AA;
+    color: #94A3B8;
     font-weight: 400;
   }
 
@@ -93,15 +115,341 @@
   }
 
   /* Clean, conflict-free color & shadow transitions on interactive controls */
-  button:not(:disabled) {
-    transition-property: color, background-color, border-color, box-shadow, opacity;
-    transition-duration: 140ms;
-    transition-timing-function: ease-out;
+  button:not(:disabled),
+  a {
+    transition-property: color, background-color, border-color, box-shadow, opacity, transform;
+    transition-duration: 150ms;
+    transition-timing-function: var(--ease-out-smooth);
   }
 
   :focus-visible {
-    outline: 2px solid rgba(24, 24, 27, 0.22);
+    outline: 2px solid var(--color-accent-ring);
     outline-offset: 2px;
+  }
+}
+
+/* ============================================================================
+   ALABASTER, COOL SLATE & LIGHT FRESH GREEN SCREEN THEME
+   Excludes .print-sheet and .print-sheet-paginated so Principal & Bursar
+   reports remain 100% untouched. Buttons stay fresh, airy, and light green.
+   ============================================================================ */
+@media screen {
+  .bg-\[\#FAFAFA\]:not(.print-sheet *):not(.print-sheet-paginated *),
+  .bg-\[\#F8F8F9\]:not(.print-sheet *):not(.print-sheet-paginated *),
+  .bg-\[\#F5F4F2\]:not(.print-sheet *):not(.print-sheet-paginated *) {
+    background-color: var(--surface-canvas);
+  }
+
+  .bg-zinc-50\/70:not(.print-sheet *):not(.print-sheet-paginated *),
+  .bg-zinc-50\/75:not(.print-sheet *):not(.print-sheet-paginated *),
+  .bg-zinc-50\/80:not(.print-sheet *):not(.print-sheet-paginated *),
+  .bg-zinc-50\/85:not(.print-sheet *):not(.print-sheet-paginated *),
+  .bg-zinc-50\/90:not(.print-sheet *):not(.print-sheet-paginated *),
+  .bg-zinc-50\/95:not(.print-sheet *):not(.print-sheet-paginated *),
+  .bg-zinc-50\/60:not(.print-sheet *):not(.print-sheet-paginated *),
+  .bg-zinc-50\/50:not(.print-sheet *):not(.print-sheet-paginated *),
+  .bg-zinc-50\/40:not(.print-sheet *):not(.print-sheet-paginated *),
+  .bg-zinc-50:not(.print-sheet *):not(.print-sheet-paginated *) {
+    background-color: rgba(241, 245, 247, 0.72);
+  }
+
+  .bg-zinc-100:not(.print-sheet *):not(.print-sheet-paginated *),
+  .bg-zinc-100\/75:not(.print-sheet *):not(.print-sheet-paginated *),
+  .bg-zinc-100\/80:not(.print-sheet *):not(.print-sheet-paginated *),
+  .bg-zinc-200\/60:not(.print-sheet *):not(.print-sheet-paginated *),
+  .bg-zinc-200\/70:not(.print-sheet *):not(.print-sheet-paginated *) {
+    background-color: #EEF2F5;
+  }
+
+  /* Quieter cool-slate hairline borders */
+  .border-zinc-200\/80:not(.print-sheet *):not(.print-sheet-paginated *),
+  .border-zinc-200\/85:not(.print-sheet *):not(.print-sheet-paginated *),
+  .border-zinc-200\/90:not(.print-sheet *):not(.print-sheet-paginated *),
+  .border-zinc-200:not(.print-sheet *):not(.print-sheet-paginated *) {
+    border-color: var(--border-hairline);
+  }
+
+  .border-zinc-100:not(.print-sheet *):not(.print-sheet-paginated *),
+  .divide-zinc-100:not(.print-sheet *):not(.print-sheet-paginated *) > :not(:last-child) {
+    border-color: var(--border-subtle);
+  }
+
+  /* Softened cool slate inks (easier on eyes than harsh black) */
+  .text-zinc-950:not(.print-sheet *):not(.print-sheet-paginated *) {
+    color: #1E293B;
+  }
+  .text-zinc-900:not(.print-sheet *):not(.print-sheet-paginated *) {
+    color: #263345;
+  }
+  .text-zinc-800:not(.print-sheet *):not(.print-sheet-paginated *) {
+    color: #334155;
+  }
+  .text-zinc-700:not(.print-sheet *):not(.print-sheet-paginated *) {
+    color: #425166;
+  }
+  .text-zinc-600:not(.print-sheet *):not(.print-sheet-paginated *) {
+    color: #526277;
+  }
+  .text-zinc-500:not(.print-sheet *):not(.print-sheet-paginated *) {
+    color: #64748B;
+  }
+
+  /* Light, fresh minimal green primary buttons */
+  button.bg-zinc-900:not(.print-sheet *):not(.print-sheet-paginated *),
+  a.bg-zinc-900:not(.print-sheet *):not(.print-sheet-paginated *),
+  button.bg-teal-700:not(.print-sheet *):not(.print-sheet-paginated *),
+  a.bg-teal-700:not(.print-sheet *):not(.print-sheet-paginated *) {
+    background-color: var(--color-accent-btn-bg);
+    color: var(--color-accent-btn-text);
+    border: 1px solid var(--color-accent-btn-border);
+    box-shadow: 0 1px 2px rgba(46, 139, 99, 0.06);
+  }
+
+  button.bg-zinc-900:hover:not(:disabled):not(.print-sheet *):not(.print-sheet-paginated *),
+  a.bg-zinc-900:hover:not(.print-sheet *):not(.print-sheet-paginated *),
+  button.bg-teal-700:hover:not(:disabled):not(.print-sheet *):not(.print-sheet-paginated *),
+  a.bg-teal-700:hover:not(.print-sheet *):not(.print-sheet-paginated *),
+  .hover\:bg-zinc-800:hover:not(:disabled):not(.print-sheet *):not(.print-sheet-paginated *),
+  .hover\:bg-teal-800:hover:not(:disabled):not(.print-sheet *):not(.print-sheet-paginated *),
+  .active\:bg-zinc-800:active:not(:disabled):not(.print-sheet *):not(.print-sheet-paginated *),
+  .active\:bg-teal-800:active:not(:disabled):not(.print-sheet *):not(.print-sheet-paginated *) {
+    background-color: var(--color-accent-btn-hover);
+    color: #0F462F;
+  }
+
+  .hover\:bg-zinc-900:hover:not(:disabled):not(.print-sheet *):not(.print-sheet-paginated *),
+  .hover\:bg-teal-700:hover:not(:disabled):not(.print-sheet *):not(.print-sheet-paginated *),
+  .hover\:bg-zinc-900.hover\:text-white:hover:not(:disabled):not(.print-sheet *):not(.print-sheet-paginated *),
+  .hover\:bg-teal-700.hover\:text-white:hover:not(:disabled):not(.print-sheet *):not(.print-sheet-paginated *),
+  .group:hover .group-hover\:bg-zinc-900:not(.print-sheet *):not(.print-sheet-paginated *),
+  .group:hover .group-hover\:bg-zinc-900.group-hover\:text-white:not(.print-sheet *):not(.print-sheet-paginated *) {
+    background-color: var(--color-accent-btn-bg);
+    color: var(--color-accent-btn-text);
+  }
+
+  /* Non-button solid indicators (badges, roll highlights) → soft fresh green */
+  .bg-zinc-900:not(button):not(a):not(.print-sheet *):not(.print-sheet-paginated *),
+  .bg-teal-700:not(button):not(a):not(.print-sheet *):not(.print-sheet-paginated *) {
+    background-color: var(--color-accent-btn-bg);
+    color: var(--color-accent-btn-text);
+    border: 1px solid var(--color-accent-btn-border);
+  }
+
+  /* Active progress bar fills & empty indicator dots keep soft visible green tone */
+  .h-full.bg-zinc-900:not(.print-sheet *):not(.print-sheet-paginated *),
+  .rounded-full.bg-zinc-900:empty:not(button):not(a):not(.print-sheet *):not(.print-sheet-paginated *) {
+    background-color: var(--color-accent);
+    border: 0;
+  }
+
+  /* Active underline tabs — soft subtle fresh green hairline */
+  .border-zinc-950:not(.print-sheet *):not(.print-sheet-paginated *),
+  .border-zinc-900:not(.print-sheet *):not(.print-sheet-paginated *) {
+    border-color: var(--color-accent);
+  }
+  /* Active light-green toggle buttons keep soft matching border instead of darker accent border */
+  button.bg-zinc-900.border-zinc-900:not(.print-sheet *):not(.print-sheet-paginated *),
+  button.bg-zinc-900.border-zinc-950:not(.print-sheet *):not(.print-sheet-paginated *) {
+    border-color: var(--color-accent-btn-border);
+  }
+  .after\:bg-zinc-900::after,
+  .after\:bg-teal-700::after {
+    background-color: var(--color-accent);
+  }
+
+  .text-teal-700:not(.print-sheet *):not(.print-sheet-paginated *),
+  .text-teal-800:not(.print-sheet *):not(.print-sheet-paginated *) {
+    color: #14593C;
+  }
+
+  .bg-teal-50:not(.print-sheet *):not(.print-sheet-paginated *) {
+    background-color: #ECF8F1;
+  }
+
+  /* Recessed flat input wells (Map-maker minimalism — soft surface, no nested harsh boxes) */
+  input[type="text"]:not(.spotlight-search-input):not(.bg-transparent):not(.border-0):not(td *):not(.print-sheet *):not(.print-sheet-paginated *),
+  input[type="search"]:not(.spotlight-search-input):not(.bg-transparent):not(.border-0):not(td *):not(.print-sheet *):not(.print-sheet-paginated *),
+  input[type="number"]:not(.bg-transparent):not(.border-0):not(td *):not(.print-sheet *):not(.print-sheet-paginated *),
+  input[type="date"]:not(.bg-transparent):not(.border-0):not(td *):not(.print-sheet *):not(.print-sheet-paginated *),
+  input[type="datetime-local"]:not(.bg-transparent):not(.border-0):not(td *):not(.print-sheet *):not(.print-sheet-paginated *),
+  input[type="time"]:not(.bg-transparent):not(.border-0):not(td *):not(.print-sheet *):not(.print-sheet-paginated *),
+  input[type="email"]:not(.bg-transparent):not(.border-0):not(td *):not(.print-sheet *):not(.print-sheet-paginated *),
+  input[type="tel"]:not(.bg-transparent):not(.border-0):not(td *):not(.print-sheet *):not(.print-sheet-paginated *),
+  input[type="password"]:not(.bg-transparent):not(.border-0):not(td *):not(.print-sheet *):not(.print-sheet-paginated *),
+  textarea:not(.bg-transparent):not(.border-0):not(td *):not(.print-sheet *):not(.print-sheet-paginated *),
+  select:not(.bg-transparent):not(.border-0):not(td *):not(.print-sheet *):not(.print-sheet-paginated *) {
+    background-color: #F4F7F9;
+    border-color: rgba(203, 213, 225, 0.58);
+    transition: background-color 140ms var(--ease-out-smooth), border-color 140ms var(--ease-out-smooth), box-shadow 140ms var(--ease-out-smooth);
+  }
+
+  /* Soft fresh green focus rings across all standalone inputs and selects */
+  input:focus:not(.spotlight-search-input):not(td *):not(.border-0):not(.print-sheet *):not(.print-sheet-paginated *),
+  textarea:focus:not(td *):not(.border-0):not(.print-sheet *):not(.print-sheet-paginated *),
+  select:focus:not(td *):not(.border-0):not(.print-sheet *):not(.print-sheet-paginated *) {
+    background-color: #FFFFFF;
+    border-color: rgba(46, 139, 99, 0.65);
+    box-shadow: 0 0 0 3px rgba(46, 139, 99, 0.13);
+  }
+
+  .spotlight-search-input:focus,
+  .spotlight-search-input:focus-visible {
+    outline: none;
+    box-shadow: none;
+  }
+
+  /* Silky elevated floating active tabs inside recessed segmented tracks */
+  [role="tablist"] > button[aria-selected="true"]:not(.border-b-2):not(.border-b):not(.print-sheet *):not(.print-sheet-paginated *),
+  [role="group"] > button.shadow-2xs:not(.print-sheet *):not(.print-sheet-paginated *) {
+    background-color: #FFFFFF;
+    color: #1E293B;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06), 0 3px 8px -3px rgba(15, 23, 42, 0.08);
+  }
+
+  /* Uniform calm card depth & rounded geometry */
+  .rounded-2xl.bg-white.border:not(.print-sheet):not(.print-sheet-paginated):not(.print-sheet *):not(.print-sheet-paginated *) {
+    border-radius: 20px;
+    border-color: rgba(203, 213, 225, 0.58);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.02), 0 10px 28px -20px rgba(15, 23, 42, 0.12);
+  }
+
+  /* Sculpted Quick-Action Tiles (inspired by calm minimal rounded action blocks) */
+  .action-tile {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    text-align: left;
+    border-radius: 20px;
+    padding: 1.05rem 1.2rem;
+    min-height: 102px;
+    background-color: #ECEFF2;
+    border: 1px solid rgba(203, 213, 225, 0.5);
+    color: #1E293B;
+    cursor: pointer;
+    transition: transform 160ms var(--ease-out-smooth), background-color 160ms var(--ease-out-smooth), border-color 160ms var(--ease-out-smooth), box-shadow 160ms var(--ease-out-smooth);
+  }
+
+  .action-tile:hover {
+    background-color: #E5EAEE;
+    border-color: rgba(148, 163, 184, 0.55);
+    transform: translateY(-1px);
+    box-shadow: 0 6px 18px -12px rgba(15, 23, 42, 0.16);
+  }
+
+  .action-tile:active {
+    transform: scale(0.99);
+  }
+
+  .action-tile-accent {
+    background-color: #E4F5EC;
+    border-color: #B9E2CC;
+    color: #124E34;
+  }
+
+  .action-tile-accent:hover {
+    background-color: #D8F0E3;
+    border-color: #9DD5B7;
+    box-shadow: 0 8px 20px -12px rgba(46, 139, 99, 0.28);
+  }
+
+  .action-tile-arrow {
+    width: 34px;
+    height: 34px;
+    border-radius: 9999px;
+    background-color: #FFFFFF;
+    color: #1E293B;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+    transition: transform 160ms var(--ease-out-smooth), color 160ms var(--ease-out-smooth);
+  }
+
+  .action-tile-accent .action-tile-arrow {
+    color: #14593C;
+  }
+
+  .action-tile:hover .action-tile-arrow {
+    transform: translateX(3px);
+  }
+
+  /* Floating frosted glass mobile navigation pill */
+  .mobile-nav-pill {
+    background-color: rgba(255, 255, 255, 0.86);
+    -webkit-backdrop-filter: blur(18px) saturate(160%);
+    backdrop-filter: blur(18px) saturate(160%);
+    border: 1px solid rgba(203, 213, 225, 0.7);
+    box-shadow: 0 10px 30px -10px rgba(15, 23, 42, 0.16), 0 1px 3px rgba(15, 23, 42, 0.05);
+  }
+
+  /* Calm minimal screen-only table headers & dividers */
+  table:not(.print-sheet *):not(.print-sheet-paginated *) thead th {
+    background-color: #F8FAFB;
+    color: #64748B;
+    font-weight: 500;
+    border-bottom: 1px solid rgba(226, 232, 240, 0.78);
+  }
+
+  /* Keep noisy amber/yellow banners calm in cool slate */
+  .bg-amber-50:not(.print-sheet *):not(.print-sheet-paginated *),
+  .bg-amber-50\/20:not(.print-sheet *):not(.print-sheet-paginated *),
+  .bg-amber-50\/25:not(.print-sheet *):not(.print-sheet-paginated *),
+  .bg-amber-50\/30:not(.print-sheet *):not(.print-sheet-paginated *),
+  .bg-amber-50\/40:not(.print-sheet *):not(.print-sheet-paginated *),
+  .bg-amber-50\/50:not(.print-sheet *):not(.print-sheet-paginated *),
+  .bg-amber-50\/55:not(.print-sheet *):not(.print-sheet-paginated *),
+  .bg-amber-50\/60:not(.print-sheet *):not(.print-sheet-paginated *),
+  .bg-amber-50\/70:not(.print-sheet *):not(.print-sheet-paginated *),
+  .bg-amber-50\/75:not(.print-sheet *):not(.print-sheet-paginated *),
+  .bg-amber-50\/80:not(.print-sheet *):not(.print-sheet-paginated *),
+  .bg-amber-50\/85:not(.print-sheet *):not(.print-sheet-paginated *),
+  .bg-amber-50\/90:not(.print-sheet *):not(.print-sheet-paginated *),
+  .bg-amber-50\/95:not(.print-sheet *):not(.print-sheet-paginated *),
+  .bg-amber-100:not(.print-sheet *):not(.print-sheet-paginated *),
+  .bg-amber-100\/50:not(.print-sheet *):not(.print-sheet-paginated *),
+  .bg-amber-100\/70:not(.print-sheet *):not(.print-sheet-paginated *),
+  .bg-amber-100\/80:not(.print-sheet *):not(.print-sheet-paginated *),
+  .hover\:bg-amber-100:hover:not(.print-sheet *):not(.print-sheet-paginated *),
+  .hover\:bg-amber-100\/50:hover:not(.print-sheet *):not(.print-sheet-paginated *),
+  .hover\:bg-amber-100\/80:hover:not(.print-sheet *):not(.print-sheet-paginated *),
+  .bg-yellow-50:not(.print-sheet *):not(.print-sheet-paginated *),
+  .bg-yellow-100:not(.print-sheet *):not(.print-sheet-paginated *) {
+    background-color: #F1F5F7;
+  }
+
+  .border-amber-200:not(.print-sheet *):not(.print-sheet-paginated *),
+  .border-amber-200\/70:not(.print-sheet *):not(.print-sheet-paginated *),
+  .border-amber-200\/80:not(.print-sheet *):not(.print-sheet-paginated *),
+  .border-amber-200\/90:not(.print-sheet *):not(.print-sheet-paginated *),
+  .border-amber-300:not(.print-sheet *):not(.print-sheet-paginated *),
+  .border-amber-300\/80:not(.print-sheet *):not(.print-sheet-paginated *),
+  .border-amber-300\/90:not(.print-sheet *):not(.print-sheet-paginated *),
+  .border-yellow-200:not(.print-sheet *):not(.print-sheet-paginated *) {
+    border-color: rgba(203, 213, 225, 0.8);
+  }
+
+  .bg-amber-500:not(.print-sheet *):not(.print-sheet-paginated *),
+  .bg-amber-600:not(.print-sheet *):not(.print-sheet-paginated *),
+  .bg-amber-700:not(.print-sheet *):not(.print-sheet-paginated *),
+  .bg-amber-900:not(.print-sheet *):not(.print-sheet-paginated *) {
+    background-color: var(--color-accent-btn-bg);
+    color: var(--color-accent-btn-text);
+  }
+
+  .text-amber-600:not(.print-sheet *):not(.print-sheet-paginated *),
+  .text-amber-700:not(.print-sheet *):not(.print-sheet-paginated *),
+  .text-amber-800:not(.print-sheet *):not(.print-sheet-paginated *),
+  .text-yellow-700:not(.print-sheet *):not(.print-sheet-paginated *) {
+    color: #334155;
+  }
+
+  .text-amber-900:not(.print-sheet *):not(.print-sheet-paginated *),
+  .text-amber-900\/80:not(.print-sheet *):not(.print-sheet-paginated *),
+  .text-amber-900\/90:not(.print-sheet *):not(.print-sheet-paginated *),
+  .text-amber-950:not(.print-sheet *):not(.print-sheet-paginated *),
+  .text-amber-950\/90:not(.print-sheet *):not(.print-sheet-paginated *) {
+    color: #1E293B;
   }
 }
 
@@ -114,15 +462,15 @@
   image-rendering: auto;
 }
 
-/* Lift sub-12px micro-text globally on screen (outside A4 print previews) */
+/* Lift sub-12.5px micro-text globally on screen (outside A4 print previews) */
 @media screen {
   .text-\[9px\]:not(.print-sheet *):not(.print-sheet-paginated *),
   .text-\[10px\]:not(.print-sheet *):not(.print-sheet-paginated *) {
-    font-size: 0.72rem;
+    font-size: 0.78rem;
   }
 
   .text-\[11px\]:not(.print-sheet *):not(.print-sheet-paginated *) {
-    font-size: 0.78125rem;
+    font-size: 0.8125rem;
   }
 }
 
@@ -144,11 +492,11 @@
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(161, 161, 170, 0.35);
+  background: rgba(120, 113, 108, 0.28);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(113, 113, 122, 0.55);
+  background: rgba(87, 83, 78, 0.45);
 }
 
 /* ============================================================================
@@ -307,25 +655,36 @@
 }
 
 .card-interactive {
-  transition: border-color 150ms ease-out, box-shadow 150ms ease-out, background-color 150ms ease-out;
+  transition: border-color 160ms var(--ease-out-smooth), box-shadow 160ms var(--ease-out-smooth), background-color 160ms var(--ease-out-smooth), transform 160ms var(--ease-out-smooth);
 }
 
-h1 {
+.card-interactive:hover {
+  transform: translateY(-1px);
+}
+
+h1, h2 {
   text-wrap: balance;
 }
 
-/* Consistent accessible monochrome focus ring for keyboard navigation */
+/* Consistent accessible soft focus ring */
 button:focus-visible,
 a:focus-visible,
 [role="button"]:focus-visible {
-  outline: 2px solid rgba(9, 9, 11, 0.24);
+  outline: 2px solid var(--color-accent-ring);
   outline-offset: 2px;
+}
+
+/* Subtle single-elevation clinical surface polish */
+.surface-card {
+  background-color: var(--surface-card);
+  border: 1px solid var(--border-hairline);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.025), 0 8px 24px -18px rgba(15, 23, 42, 0.12);
 }
 
 /* Refined enterprise thin scrollbar for internal split-pane lists & drawers */
 .enterprise-scroll {
   scrollbar-width: thin;
-  scrollbar-color: rgba(161, 161, 170, 0.45) transparent;
+  scrollbar-color: rgba(148, 163, 184, 0.45) transparent;
 }
 
 .enterprise-scroll::-webkit-scrollbar {
@@ -338,32 +697,12 @@ a:focus-visible,
 }
 
 .enterprise-scroll::-webkit-scrollbar-thumb {
-  background-color: rgba(161, 161, 170, 0.35);
+  background-color: rgba(148, 163, 184, 0.38);
   border-radius: 9999px;
 }
 
 .enterprise-scroll::-webkit-scrollbar-thumb:hover {
-  background-color: rgba(113, 113, 122, 0.55);
-}
-
-/* ============================================================================
-   ENTERPRISE DISPLAY DENSITY (DESKTOP COMPACT MODE)
-   ============================================================================ */
-@media (min-width: 640px) {
-  .density-compact table thead th {
-    padding-top: 0.45rem;
-    padding-bottom: 0.45rem;
-  }
-
-  .density-compact table tbody td {
-    padding-top: 0.42rem;
-    padding-bottom: 0.42rem;
-  }
-
-  .density-compact .density-row {
-    padding-top: 0.48rem !important;
-    padding-bottom: 0.48rem !important;
-  }
+  background-color: rgba(100, 116, 139, 0.55);
 }
 
 /* ============================================================================
@@ -552,3 +891,51 @@ a:focus-visible,
     justify-content: space-between;
   }
 }
+
+/* Calm clinical skeleton placeholders (zero layout jump, reduced-motion safe) */
+@keyframes sva-skeleton-sweep {
+  0% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+.sva-skeleton-block {
+  background: linear-gradient(90deg, #eef2f5 25%, #e5ebf0 50%, #eef2f5 75%);
+  background-size: 200% 100%;
+  animation: sva-skeleton-sweep 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sva-skeleton-block {
+    background: #eef2f5;
+    animation: none;
+  }
+}
+
+
+/* Calm clinical skeleton placeholders (zero layout jump, reduced-motion safe) */
+@keyframes sva-skeleton-sweep {
+  0% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+.sva-skeleton-block {
+  background: linear-gradient(90deg, #eef2f5 25%, #e5ebf0 50%, #eef2f5 75%);
+  background-size: 200% 100%;
+  animation: sva-skeleton-sweep 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sva-skeleton-block {
+    background: #eef2f5;
+    animation: none;
+  }
+}
+

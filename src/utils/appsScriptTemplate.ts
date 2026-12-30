@@ -1,14 +1,24 @@
 import type { NurseDatabase } from './nurseLogic';
 import { stripRichFormatting } from './richText';
 
-export const APPS_SCRIPT_VERSION = '3.10.0';
-export const APPS_SCRIPT_UPDATED_DATE = '2026-12-02';
+export const APPS_SCRIPT_VERSION = '3.11.0';
+export const APPS_SCRIPT_UPDATED_DATE = '2026-12-28';
 
 export const GOOGLE_APPS_SCRIPT_CODE = String.raw`/**
- * SARASWATI VIDYA ACADEMY — SCHOOL INFIRMARY BACKEND (Code.gs)
- * Version: 3.10.0
- * Last Updated: December 2, 2026 (2026-12-02)
+ * SARASWATI VIDYA ACADEMY — SCHOOL INFIRMARY & STORE BACKEND (Code.gs)
+ * Version: 3.11.0
+ * Last Updated: December 28, 2026 (2026-12-28)
  * Google Sheets Database + Google Drive Documents + Google Apps Script Backend
+ *
+ * Update Log (2026-12-28 — v3.11.0):
+ * - Added 5 School Store database tabs (Store Items, Store Staff, Store Transactions, Store Bills,
+ *   Store Settings) with persistent database IDs (item_id, staff_id, txn_id, slip_id, bill_id).
+ * - Added Store Staff directory table (staff_id, staff_code, full_name, department, designation)
+ *   and staff_id foreign key on Store Transactions for accurate teacher-wise issue tracking.
+ * - Added School Store Bills Google Drive archiving (uploadStoreBillImage -> "SVA Infirmary
+ *   Documents / School Store Bills") plus storeUpsertItem, storeDeleteItem, storeUpsertStaff,
+ *   storeDeleteStaff, storeAddTransactions, storeUpsertBill, storeDeleteBill, and
+ *   storeUpdateSettings actions, and integrated all 5 Store tabs into doGet & syncFullDatabase.
  *
  * Update Log (2026-12-02 — v3.10.0):
  * - Added shared custom_dropdown_options and dropdown_options_updated_at persistence in
@@ -129,6 +139,20 @@ export const GOOGLE_APPS_SCRIPT_CODE = String.raw`/**
  * 18. Medical Reports (Student Lab Reports, Prescriptions & Scans — links to Google Drive photos):
  *    report_id, student_id, student_name, section, roll_number, report_date, report_title, category,
  *    hospital_or_lab, doctor_name, summary_notes, drive_file_id, image_url, recorded_by, created_at, updated_at
+ * 19. Store Items (School Store Inventory Master — item_id primary key):
+ *    item_id, sku, name, category, unit, current_stock, min_stock_alert, location, default_unit_cost,
+ *    notes, active_status, updated_at
+ * 20. Store Staff (Teachers & Staff Directory — staff_id primary key):
+ *    staff_id, staff_code, full_name, department, designation, notes, active_status, created_at, updated_at
+ * 21. Store Transactions (Store Stock Movement & Issue/Receive/Reversal Ledger):
+ *    txn_id, slip_id, type, item_id, item_name, item_unit, change_qty, balance_after, unit_cost,
+ *    line_total, staff_id, staff_name, department, vendor_name, bill_number, bill_id,
+ *    reference_note, txn_datetime, recorded_by, reversed_by_txn_id, is_reversal, reverses_txn_id, created_at
+ * 22. Store Bills (School Store Vendor Bills & Challans — links to Google Drive photos):
+ *    bill_id, bill_number, vendor_name, bill_date, category, total_amount, payment_status, slip_id,
+ *    drive_file_id, image_url, notes, recorded_by, created_at
+ * 23. Store Settings (School Store Dropdown Lists & Currency Config):
+ *    key, value, updated_at
  *
  * Notes:
  * - Classes use section names ONLY (e.g. Sparkle, Twinkle, Topaz, Sapphire) without grade numbers.
@@ -137,10 +161,13 @@ export const GOOGLE_APPS_SCRIPT_CODE = String.raw`/**
  *   and linked via drive_file_id + image_url in the Bills and OPD tabs.
  * - Student Medical Report photos are saved inside "SVA Infirmary Documents / Student Medical Reports"
  *   and linked via drive_file_id + image_url in the Medical Reports tab.
+ * - School Store Vendor Bill photos are saved inside "SVA Infirmary Documents / School Store Bills"
+ *   and linked via drive_file_id + image_url in the Store Bills tab.
  */
 
 const DRIVE_DOCS_FOLDER_NAME = 'SVA Infirmary Documents';
 const DRIVE_MEDICAL_REPORTS_SUBFOLDER_NAME = 'Student Medical Reports';
+const DRIVE_STORE_BILLS_SUBFOLDER_NAME = 'School Store Bills';
 
 const PURGED_VISIT_IDS_MAP = {
   'VIS-2026-0001': true, 'VIS-2026-0002': true, 'VIS-2026-0003': true, 'VIS-2026-0004': true,
@@ -258,6 +285,28 @@ const SHEET_SCHEMAS = {
     'report_id', 'student_id', 'student_name', 'section', 'roll_number',
     'report_date', 'report_title', 'category', 'hospital_or_lab', 'doctor_name',
     'summary_notes', 'drive_file_id', 'image_url', 'recorded_by', 'created_at', 'updated_at'
+  ],
+  'Store Items': [
+    'item_id', 'sku', 'name', 'category', 'unit', 'current_stock',
+    'min_stock_alert', 'location', 'default_unit_cost', 'notes', 'active_status', 'updated_at'
+  ],
+  'Store Staff': [
+    'staff_id', 'staff_code', 'full_name', 'department', 'designation',
+    'notes', 'active_status', 'created_at', 'updated_at'
+  ],
+  'Store Transactions': [
+    'txn_id', 'slip_id', 'type', 'item_id', 'item_name', 'item_unit',
+    'change_qty', 'balance_after', 'unit_cost', 'line_total', 'staff_id', 'staff_name',
+    'department', 'vendor_name', 'bill_number', 'bill_id', 'reference_note',
+    'txn_datetime', 'recorded_by', 'reversed_by_txn_id', 'is_reversal', 'reverses_txn_id', 'created_at'
+  ],
+  'Store Bills': [
+    'bill_id', 'bill_number', 'vendor_name', 'bill_date', 'category',
+    'total_amount', 'payment_status', 'slip_id', 'drive_file_id', 'image_url',
+    'notes', 'recorded_by', 'created_at'
+  ],
+  'Store Settings': [
+    'key', 'value', 'updated_at'
   ]
 };
 
@@ -279,12 +328,12 @@ function setupSpreadsheet() {
       sheet.setFrozenRows(1);
     }
   });
-  return { status: 'ok', message: 'All 18 Infirmary tabs initialized.' };
+  return { status: 'ok', message: 'All 23 tabs (Infirmary + School Store) initialized.' };
 }
 
 /**
- * GET endpoint: returns all records from all Infirmary tabs.
- * Automatically backfills student IDs and ensures Visits columns are up to date.
+ * GET endpoint: returns all records from all Infirmary and School Store tabs.
+ * Automatically backfills student IDs and ensures column schemas are up to date.
  */
 function doGet(e) {
   try {
@@ -293,17 +342,21 @@ function doGet(e) {
     ensureMeasurementColumnsInSheet();
     ensureStudentIdsInSheet();
     ensureVisitColumnsInSheet();
-    // v3.6.0–v3.8.0 (2026-11-29): Ensure inventory & attachment columns exist on existing sheets
+    // v3.6.0–v3.11.0: Ensure inventory, store & attachment columns exist on existing sheets
     ensureSheetColumns('Medicines');
     ensureSheetColumns('Items');
     ensureSheetColumns('Stock Transactions');
     ensureSheetColumns('Bills');
     ensureSheetColumns('OPD');
     ensureSheetColumns('Medical Reports');
+    ensureSheetColumns('Store Items');
+    ensureSheetColumns('Store Staff');
+    ensureSheetColumns('Store Transactions');
+    ensureSheetColumns('Store Bills');
     const data = {
       status: 'ok',
-      version: '3.9.0',
-      updated_date: '2026-11-30',
+      version: '3.11.0',
+      updated_date: '2026-12-28',
       students: readSheetObjects('Students'),
       visits: readSheetObjects('Visits'),
       measurements: readSheetObjects('Measurements'),
@@ -321,7 +374,12 @@ function doGet(e) {
       annualCheckups: readSheetObjects('Annual Checkups'),
       menstrualLogs: readSheetObjects('Menstrual Log'),
       medicalReports: readSheetObjects('Medical Reports'),
-      settings: readSettingsObject()
+      settings: readSettingsObject(),
+      storeItems: readSheetObjects('Store Items'),
+      storeStaff: readSheetObjects('Store Staff'),
+      storeTransactions: readSheetObjects('Store Transactions'),
+      storeBills: readSheetObjects('Store Bills'),
+      storeSettings: readStoreSettingsObject()
     };
     return ContentService
       .createTextOutput(JSON.stringify(data))
@@ -348,7 +406,9 @@ function readSettingsObject() {
     try {
       const candidate = JSON.parse(map.visit_presets);
       if (Array.isArray(candidate)) parsedPresets = candidate;
-    } catch (e) {}
+    } catch (e) {
+      Logger.log('Failed to parse visit_presets setting JSON: ' + String(e));
+    }
   }
   let parsedDropdownOptions = {};
   if (map.custom_dropdown_options) {
@@ -357,7 +417,9 @@ function readSettingsObject() {
       if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
         parsedDropdownOptions = candidate;
       }
-    } catch (e) {}
+    } catch (e) {
+      Logger.log('Failed to parse custom_dropdown_options setting JSON: ' + String(e));
+    }
   }
   return {
     school_hours_start: map.school_hours_start || '07:30',
@@ -396,6 +458,78 @@ function upsertSettingKey(key, value, updatedAt) {
     }
   }
   appendRowBySchema('Settings', { key: key, value: safeVal, updated_at: ts });
+}
+
+function readStoreSettingsObject() {
+  const rows = readSheetObjects('Store Settings');
+  const map = {};
+  rows.forEach(function(r) {
+    const k = String(r.key || '').trim();
+    if (k) {
+      map[k] = String(r.value || '').trim();
+      if (r.updated_at && (!map.updated_at || String(r.updated_at) > map.updated_at)) {
+        map.updated_at = String(r.updated_at);
+      }
+    }
+  });
+  function parseList(raw) {
+    if (!raw) return undefined;
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : undefined;
+    } catch (e) {
+      return undefined;
+    }
+  }
+  return {
+    categories: parseList(map.categories),
+    units: parseList(map.units),
+    departments: parseList(map.departments),
+    locations: parseList(map.locations),
+    staff_names: parseList(map.staff_names),
+    vendor_names: parseList(map.vendor_names),
+    currency_symbol: map.currency_symbol || '₹',
+    updated_at: map.updated_at || ''
+  };
+}
+
+function upsertStoreSettingKey(key, value, updatedAt) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName('Store Settings');
+  if (!sheet) return;
+  const ts = updatedAt || new Date().toISOString();
+  const safeVal = String(value || '').trim();
+  if (sheet.getLastRow() >= 2) {
+    const range = sheet.getDataRange();
+    const values = range.getValues();
+    const headers = values[0].map(function(h) { return String(h || '').trim().toLowerCase(); });
+    const keyIdx = headers.indexOf('key');
+    const valIdx = headers.indexOf('value');
+    const updIdx = headers.indexOf('updated_at');
+    for (let r = 1; r < values.length; r++) {
+      if (String(values[r][keyIdx] || '').trim() === key) {
+        if (valIdx !== -1) values[r][valIdx] = safeVal;
+        if (updIdx !== -1) values[r][updIdx] = ts;
+        range.setValues(values);
+        return;
+      }
+    }
+  }
+  appendRowBySchema('Store Settings', { key: key, value: safeVal, updated_at: ts });
+}
+
+function applyStoreSettingsToSheet(storeSettings, updatedAt) {
+  if (!storeSettings || typeof storeSettings !== 'object') return;
+  const ts = updatedAt || storeSettings.updated_at || new Date().toISOString();
+  const listKeys = ['categories', 'units', 'departments', 'locations', 'staff_names', 'vendor_names'];
+  listKeys.forEach(function(k) {
+    if (Array.isArray(storeSettings[k])) {
+      upsertStoreSettingKey(k, JSON.stringify(storeSettings[k]), ts);
+    }
+  });
+  if (storeSettings.currency_symbol) {
+    upsertStoreSettingKey('currency_symbol', String(storeSettings.currency_symbol), ts);
+  }
 }
 
 /**
@@ -674,6 +808,19 @@ function getOrCreateMedicalReportsFolder() {
     return subFolders.next();
   }
   return root.createFolder(DRIVE_MEDICAL_REPORTS_SUBFOLDER_NAME);
+}
+
+/**
+ * Gets or creates the dedicated subfolder inside "SVA Infirmary Documents"
+ * for School Store vendor bill & challan images.
+ */
+function getOrCreateStoreBillsFolder() {
+  const root = getOrCreateDocumentsFolder();
+  const subFolders = root.getFoldersByName(DRIVE_STORE_BILLS_SUBFOLDER_NAME);
+  if (subFolders.hasNext()) {
+    return subFolders.next();
+  }
+  return root.createFolder(DRIVE_STORE_BILLS_SUBFOLDER_NAME);
 }
 
 /**
@@ -998,6 +1145,15 @@ function doPost(e) {
     }
   }
 
+  if (action === 'uploadStoreBillImage') {
+    try {
+      const folder = getOrCreateStoreBillsFolder();
+      return saveDriveImageFile(folder, payload, 'store_bill');
+    } catch (storeImgErr) {
+      return jsonError(storeImgErr.message || 'Failed to archive store bill image in Google Drive.');
+    }
+  }
+
   const lock = LockService.getScriptLock();
   try {
     lock.waitLock(15000);
@@ -1011,6 +1167,10 @@ function doPost(e) {
     ensureSheetColumns('Bills');
     ensureSheetColumns('OPD');
     ensureSheetColumns('Medical Reports');
+    ensureSheetColumns('Store Items');
+    ensureSheetColumns('Store Staff');
+    ensureSheetColumns('Store Transactions');
+    ensureSheetColumns('Store Bills');
 
     if (action === 'createVisit') {
       const v = payload.visit;
@@ -1624,6 +1784,25 @@ function doPost(e) {
       const addedMedicalReports = Array.isArray(db.medicalReports)
         ? batchUpsertRowsById('Medical Reports', 'report_id', db.medicalReports)
         : 0;
+
+      // School Store tabs (optional storeDb payload on push)
+      const storeDb = payload.storeDb || {};
+      const addedStoreItems = Array.isArray(storeDb.items)
+        ? batchUpsertRowsById('Store Items', 'item_id', storeDb.items)
+        : 0;
+      const addedStoreStaff = Array.isArray(storeDb.staff)
+        ? batchUpsertRowsById('Store Staff', 'staff_id', storeDb.staff)
+        : 0;
+      const addedStoreTransactions = Array.isArray(storeDb.transactions)
+        ? batchUpsertRowsById('Store Transactions', 'txn_id', storeDb.transactions)
+        : 0;
+      const addedStoreBills = Array.isArray(storeDb.bills)
+        ? batchUpsertRowsById('Store Bills', 'bill_id', storeDb.bills)
+        : 0;
+      if (storeDb.settings) {
+        applyStoreSettingsToSheet(storeDb.settings, storeDb.updatedAt || new Date().toISOString());
+      }
+
       if (db.settings) {
         const ts = db.settings.updated_at || db.settings.presets_updated_at || new Date().toISOString();
         if (db.settings.school_hours_start) {
@@ -1674,8 +1853,86 @@ function doPost(e) {
         addedCampScreenings: addedCampScreenings,
         addedAnnualCheckups: addedAnnualCheckups,
         addedMenstrualLogs: addedMenstrualLogs,
-        addedMedicalReports: addedMedicalReports
+        addedMedicalReports: addedMedicalReports,
+        addedStoreItems: addedStoreItems,
+        addedStoreStaff: addedStoreStaff,
+        addedStoreTransactions: addedStoreTransactions,
+        addedStoreBills: addedStoreBills
       });
+    }
+
+    // ---- SCHOOL STORE MODULE (v3.11.0, 2026-12-28) ----
+    if (action === 'storeUpsertItem') {
+      const itemsList = Array.isArray(payload.items)
+        ? payload.items
+        : payload.item
+          ? [payload.item]
+          : [];
+      if (itemsList.length === 0) {
+        return jsonError('Missing required store item payload.');
+      }
+      const processed = batchUpsertRowsById('Store Items', 'item_id', itemsList);
+      return jsonSuccess({ processed: processed });
+    }
+
+    if (action === 'storeDeleteItem') {
+      const deleted = deleteRowById('Store Items', 'item_id', payload.item_id);
+      return jsonSuccess({ item_id: payload.item_id, deleted: deleted });
+    }
+
+    if (action === 'storeUpsertStaff') {
+      const staffList = Array.isArray(payload.staffList)
+        ? payload.staffList
+        : payload.staff
+          ? [payload.staff]
+          : [];
+      if (staffList.length === 0) {
+        return jsonError('Missing required store staff payload.');
+      }
+      const processed = batchUpsertRowsById('Store Staff', 'staff_id', staffList);
+      return jsonSuccess({ processed: processed });
+    }
+
+    if (action === 'storeDeleteStaff') {
+      const deleted = deleteRowById('Store Staff', 'staff_id', payload.staff_id);
+      return jsonSuccess({ staff_id: payload.staff_id, deleted: deleted });
+    }
+
+    if (action === 'storeAddTransactions') {
+      const txnList = Array.isArray(payload.transactions)
+        ? payload.transactions
+        : payload.transaction
+          ? [payload.transaction]
+          : [];
+      if (txnList.length === 0) {
+        return jsonError('Missing store transactions payload.');
+      }
+      const processed = batchUpsertRowsById('Store Transactions', 'txn_id', txnList);
+      return jsonSuccess({ processed: processed });
+    }
+
+    if (action === 'storeDeleteTransaction') {
+      const deleted = deleteRowById('Store Transactions', 'txn_id', payload.txn_id);
+      return jsonSuccess({ txn_id: payload.txn_id, deleted: deleted });
+    }
+
+    if (action === 'storeUpsertBill') {
+      const bill = payload.bill;
+      if (!bill || !bill.bill_id) {
+        return jsonError('Missing required store bill payload.');
+      }
+      const updated = upsertRowById('Store Bills', 'bill_id', bill);
+      return jsonSuccess({ bill_id: bill.bill_id, updated: updated });
+    }
+
+    if (action === 'storeDeleteBill') {
+      const deleted = deleteRowById('Store Bills', 'bill_id', payload.bill_id);
+      return jsonSuccess({ bill_id: payload.bill_id, deleted: deleted });
+    }
+
+    if (action === 'storeUpdateSettings') {
+      applyStoreSettingsToSheet(payload.settings || {}, payload.updated_at || new Date().toISOString());
+      return jsonSuccess({ settings: readStoreSettingsObject() });
     }
 
     return jsonError('Unsupported action: ' + action);
@@ -1722,7 +1979,10 @@ function protectSheetTextCell(key, val) {
     blood_pressure: true,
     batch_number: true,
     administration_time: true,
-    gr_number: true
+    gr_number: true,
+    sku: true,
+    staff_code: true,
+    bill_number: true
   };
   if (plainTextKeys[key] && (/[\/\-]/.test(trimmed) || /^0\d+$/.test(trimmed))) {
     return "'" + trimmed;

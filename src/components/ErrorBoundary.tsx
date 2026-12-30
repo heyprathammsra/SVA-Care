@@ -43,7 +43,7 @@ export class ErrorBoundary extends React.Component<
                 Display Interrupted
               </h1>
               <p className="text-xs text-zinc-600 leading-relaxed">
-                All student health records are safely saved. Click below to restore the infirmary workspace.
+                All records are safely saved. Click below to restore your workspace.
               </p>
             </div>
             <div className="flex items-center justify-center gap-2 pt-1">

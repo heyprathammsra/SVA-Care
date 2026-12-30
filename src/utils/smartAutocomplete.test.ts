@@ -246,7 +246,14 @@ test('computeSimilarSpellingScore matches typos and compound words while rejecti
   assert.ok(computeSimilarSpellingScore('chiken', 'Chickenpox') > 0);
   assert.ok(computeSimilarSpellingScore('parcetamol', 'Paracetamol Syrup') > 0);
   assert.ok(computeSimilarSpellingScore('stomachache', 'Stomach Ache') > 0);
+  assert.ok(computeSimilarSpellingScore('tset', 'test') > 0);
+  assert.ok(computeSimilarSpellingScore('etst', 'test') > 0);
+  assert.ok(computeSimilarSpellingScore('dmeo', 'demo') > 0);
+  assert.ok(computeSimilarSpellingScore('pne', 'Pen') > 0);
+  assert.ok(computeSimilarSpellingScore('mrker', 'Marker') > 0);
+  assert.ok(computeSimilarSpellingScore('statnery', 'Stationery') > 0);
   assert.equal(computeSimilarSpellingScore('secret', 'sachets'), 0);
+  assert.equal(computeSimilarSpellingScore('cat', 'dog'), 0);
 
   const db = createSampleDb();
   const index = buildSmartAutocompleteIndex(db);

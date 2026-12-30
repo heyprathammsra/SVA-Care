@@ -5,13 +5,11 @@ import type { BreadcrumbItem, WorkspaceScreenId } from '../utils/uiHelpers';
 interface WorkspaceBreadcrumbsProps {
   items: BreadcrumbItem[];
   onNavigate: (targetScreen: WorkspaceScreenId, clearSelectedStudent?: boolean) => void;
-  onOpenCommandPalette?: () => void;
 }
 
 export const WorkspaceBreadcrumbs: React.FC<WorkspaceBreadcrumbsProps> = ({
   items,
   onNavigate,
-  onOpenCommandPalette,
 }) => {
   if (!items || items.length === 0) return null;
 
@@ -45,7 +43,7 @@ export const WorkspaceBreadcrumbs: React.FC<WorkspaceBreadcrumbsProps> = ({
                 <button
                   type="button"
                   onClick={() => onNavigate(item.targetScreen!, item.clearSelectedStudent)}
-                  className="text-zinc-500 hover:text-zinc-950 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer rounded-sm"
+                  className="text-zinc-500 hover:text-zinc-950 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer rounded-sm py-1.5 sm:py-0.5"
                 >
                   {item.label}
                 </button>

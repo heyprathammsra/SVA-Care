@@ -23,6 +23,7 @@ import {
 } from '../utils/nurseLogic';
 import { computeStudentBmiSummary } from '../utils/uiHelpers';
 import { FormattedClinicalText } from './FormattedClinicalText';
+import { DateBadge } from './DateBadge';
 
 interface StudentQuickDrawerProps {
   student: StudentRecord | null;
@@ -52,16 +53,49 @@ export const StudentQuickDrawer: React.FC<StudentQuickDrawerProps> = ({
   onPrintStudentHistory,
 }) => {
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const drawerRef = useRef<HTMLElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (!student) return;
+    previousFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
+
+    const FOCUSABLE =
+      'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         onClose();
+        return;
+      }
+      if (e.key === 'Tab') {
+        const panel = drawerRef.current;
+        if (!panel) return;
+        const focusables = Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
+          (el) => el.offsetParent !== null
+        );
+        if (focusables.length === 0) {
+          e.preventDefault();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement as HTMLElement | null;
+        if (e.shiftKey) {
+          if (!active || active === first || !panel.contains(active)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else {
+          if (!active || active === last || !panel.contains(active)) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -73,6 +107,11 @@ export const StudentQuickDrawer: React.FC<StudentQuickDrawerProps> = ({
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', handleKeyDown);
       window.clearTimeout(focusTimer);
+      const prevEl = previousFocusRef.current;
+      if (prevEl && prevEl.isConnected) {
+        prevEl.focus();
+      }
+      previousFocusRef.current = null;
     };
   }, [student, onClose]);
 
@@ -100,13 +139,16 @@ export const StudentQuickDrawer: React.FC<StudentQuickDrawerProps> = ({
     >
       {/* Calm Dimmed Backdrop */}
       <div
-        className="modal-backdrop-enter fixed inset-0 bg-zinc-950/25 backdrop-blur-[1px]"
+        className="modal-backdrop-enter fixed inset-0 bg-slate-900/20 backdrop-blur-[2px]"
         onClick={onClose}
         aria-hidden="true"
       />
 
       {/* Right Slide-Over Clinical Peek Panel */}
-      <aside className="drawer-enter-right relative z-10 w-full max-w-[460px] h-full bg-white border-l border-zinc-200/90 shadow-[0_24px_60px_-16px_rgba(9,9,11,0.18)] flex flex-col">
+      <aside
+        ref={drawerRef}
+        className="drawer-enter-right relative z-10 w-full max-w-[460px] h-full bg-white border-l border-slate-200/80 sm:rounded-l-[22px] overflow-hidden shadow-[0_24px_60px_-16px_rgba(15,23,42,0.18)] flex flex-col"
+      >
         {/* Sticky Drawer Header */}
         <div className="px-5 py-4 border-b border-zinc-200/80 bg-white flex items-start justify-between gap-3 shrink-0">
           <div className="flex items-start gap-3 min-w-0 flex-1">
@@ -149,7 +191,7 @@ export const StudentQuickDrawer: React.FC<StudentQuickDrawerProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close student quick view"
-            className="w-8 h-8 rounded-lg text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+            className="w-10 h-10 sm:w-8 sm:h-8 rounded-lg text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 flex items-center justify-center shrink-0 transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -164,7 +206,7 @@ export const StudentQuickDrawer: React.FC<StudentQuickDrawerProps> = ({
               onClose();
               onStartVisit(student.student_id);
             }}
-            className="h-9 px-3.5 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+            className="h-9 px-3.5 text-xs font-semibold text-[#14593C] bg-[#E4F5EC] border border-[#B0DEC5] hover:bg-[#D2EEDF] hover:text-[#0F462F] rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
           >
             <Plus className="w-3.5 h-3.5 stroke-[2.25]" />
             <span>Record Visit</span>
@@ -192,7 +234,7 @@ export const StudentQuickDrawer: React.FC<StudentQuickDrawerProps> = ({
               }}
               className="h-9 px-3 text-xs font-medium text-zinc-700 bg-white hover:bg-zinc-100 border border-zinc-200/90 rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
             >
-              <Send className="w-3.5 h-3.5 text-zinc-400" />
+              <Send className="w-3.5 h-3.5 text-zinc-500" />
               <span>Pass</span>
             </button>
           )}
@@ -208,7 +250,7 @@ export const StudentQuickDrawer: React.FC<StudentQuickDrawerProps> = ({
               title="Print full visit history"
               className="h-9 px-2.5 text-xs font-medium text-zinc-600 hover:text-zinc-950 bg-white hover:bg-zinc-100 border border-zinc-200/90 rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer ml-auto"
             >
-              <Printer className="w-3.5 h-3.5 text-zinc-400" />
+              <Printer className="w-3.5 h-3.5 text-zinc-500" />
               <span className="hidden sm:inline">Print</span>
             </button>
           )}
@@ -223,14 +265,14 @@ export const StudentQuickDrawer: React.FC<StudentQuickDrawerProps> = ({
                 Medical Notes &amp; Allergies
               </h3>
               {activeConditions.length > 0 && (
-                <span className="text-xs font-medium text-amber-800 tabular-nums">
+                <span className="text-xs font-medium text-rose-700 tabular-nums">
                   {activeConditions.length} active
                 </span>
               )}
             </div>
 
             {activeConditions.length === 0 ? (
-              <p className="text-xs text-zinc-400 italic leading-relaxed">
+              <p className="text-xs text-slate-500 italic leading-relaxed">
                 No condition / no allergy
               </p>
             ) : (
@@ -238,12 +280,12 @@ export const StudentQuickDrawer: React.FC<StudentQuickDrawerProps> = ({
                 {activeConditions.map((cond) => (
                   <div
                     key={cond.health_record_id}
-                    className="p-3 rounded-xl bg-amber-50/85 border border-amber-200/90 text-xs text-amber-950 flex items-start gap-2.5"
+                    className="p-3.5 rounded-[16px] bg-rose-50/55 border border-rose-200/75 text-xs text-rose-950 flex items-start gap-2.5"
                   >
-                    <HeartPulse className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                    <HeartPulse className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <p className="font-medium leading-snug">{cond.condition_or_note}</p>
-                      <p className="text-xs text-amber-800/80 tabular-nums">
+                      <p className="text-xs text-rose-800/80 tabular-nums">
                         {cond.status} · Reviewed {cond.last_reviewed}
                       </p>
                     </div>
@@ -258,7 +300,7 @@ export const StudentQuickDrawer: React.FC<StudentQuickDrawerProps> = ({
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-xs font-semibold text-zinc-900">Latest Vitals</h3>
               {latestMeas && (
-                <span className="text-xs text-zinc-400 tabular-nums inline-flex items-center gap-1">
+                <span className="text-xs text-zinc-500 tabular-nums inline-flex items-center gap-1">
                   <Calendar className="w-3 h-3" />
                   {latestMeas.measurement_date}
                 </span>
@@ -267,28 +309,28 @@ export const StudentQuickDrawer: React.FC<StudentQuickDrawerProps> = ({
 
             {latestMeas ? (
               <div className="space-y-2.5">
-                <div className="grid grid-cols-3 border border-zinc-200/80 rounded-xl divide-x divide-zinc-100 bg-zinc-50/40 overflow-hidden">
-                  <div className="px-3 py-2.5">
-                    <div className="text-[11px] text-zinc-500">Height</div>
-                    <div className="text-sm font-semibold text-zinc-950 tabular-nums mt-0.5">
+                <div className="grid grid-cols-3 rounded-[16px] divide-x divide-slate-200/70 bg-[#F4F7F9] overflow-hidden">
+                  <div className="px-3.5 py-3">
+                    <div className="text-xs text-slate-500">Height</div>
+                    <div className="text-sm font-semibold font-mono text-slate-900 tabular-nums mt-0.5">
                       {latestMeas.height_cm > 0 ? `${latestMeas.height_cm} cm` : '—'}
                     </div>
                   </div>
-                  <div className="px-3 py-2.5">
-                    <div className="text-[11px] text-zinc-500">Weight</div>
-                    <div className="text-sm font-semibold text-zinc-950 tabular-nums mt-0.5">
+                  <div className="px-3.5 py-3">
+                    <div className="text-xs text-slate-500">Weight</div>
+                    <div className="text-sm font-semibold font-mono text-slate-900 tabular-nums mt-0.5">
                       {latestMeas.weight_kg > 0 ? `${latestMeas.weight_kg} kg` : '—'}
                     </div>
                   </div>
-                  <div className="px-3 py-2.5">
-                    <div className="text-[11px] text-zinc-500">BMI</div>
-                    <div className="text-sm font-semibold text-zinc-950 tabular-nums mt-0.5">
+                  <div className="px-3.5 py-3">
+                    <div className="text-xs text-slate-500">BMI</div>
+                    <div className="text-sm font-semibold font-mono text-slate-900 tabular-nums mt-0.5">
                       {bmiSummary ? bmiSummary.bmi : '—'}
                     </div>
                     {bmiSummary && (
                       <div
-                        className={`text-[11px] mt-0.5 ${
-                          bmiSummary.tone === 'teal' ? 'text-zinc-500' : 'text-amber-700'
+                        className={`text-xs mt-0.5 ${
+                          bmiSummary.tone === 'teal' ? 'text-slate-500' : 'text-rose-700'
                         }`}
                       >
                         {bmiSummary.note}
@@ -364,53 +406,55 @@ export const StudentQuickDrawer: React.FC<StudentQuickDrawerProps> = ({
                 </button>
               </div>
             ) : (
-              <div className="divide-y divide-zinc-100 border border-zinc-200/80 rounded-xl overflow-hidden">
+              <div className="divide-y divide-slate-100 border border-slate-200/75 rounded-[16px] overflow-hidden">
                 {studentVisits.slice(0, 5).map((visit) => (
                   <div
                     key={visit.visit_id}
-                    className="p-3.5 bg-white hover:bg-zinc-50/70 transition-colors space-y-1.5"
+                    className="p-3.5 bg-white hover:bg-[#F8FAFB] transition-colors flex items-start gap-3"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs text-zinc-400 tabular-nums">
-                        {extractDatePart(visit.visit_datetime)} ·{' '}
-                        {formatTimeFromDatetime(visit.visit_datetime)}
-                      </span>
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onClose();
-                            onStartVisit(student.student_id, visit.reason);
-                          }}
-                          title="Log a follow-up visit with this complaint"
-                          className="h-6 px-2 text-[11px] font-medium text-zinc-700 hover:text-zinc-950 hover:bg-zinc-100 rounded-md inline-flex items-center gap-1 transition-colors cursor-pointer"
-                        >
-                          <RotateCcw className="w-3 h-3" />
-                          <span>Follow-Up</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onClose();
-                            onPrintSingleVisit(student, visit);
-                          }}
-                          aria-label={`Print visit slip from ${extractDatePart(visit.visit_datetime)}`}
-                          className="h-6 px-2 text-[11px] font-medium text-zinc-500 hover:text-zinc-950 hover:bg-zinc-100 rounded-md inline-flex items-center gap-1 transition-colors cursor-pointer"
-                        >
-                          <Printer className="w-3 h-3" />
-                          <span>Slip</span>
-                        </button>
+                    <DateBadge date={visit.visit_datetime} size="sm" />
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs text-slate-500 font-mono tabular-nums">
+                          {formatTimeFromDatetime(visit.visit_datetime)}
+                        </span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onClose();
+                              onStartVisit(student.student_id, visit.reason);
+                            }}
+                            title="Log a follow-up visit with this complaint"
+                            className="h-8 sm:h-7 px-2 text-xs font-medium text-slate-700 hover:text-slate-950 hover:bg-[#EEF2F5] rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>Follow-Up</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onClose();
+                              onPrintSingleVisit(student, visit);
+                            }}
+                            aria-label={`Print visit slip from ${extractDatePart(visit.visit_datetime)}`}
+                            className="h-8 sm:h-7 px-2 text-xs font-medium text-slate-500 hover:text-slate-950 hover:bg-[#EEF2F5] rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer"
+                          >
+                            <Printer className="w-3 h-3" />
+                            <span>Slip</span>
+                          </button>
+                        </div>
                       </div>
+                      <p className="text-xs font-medium text-slate-900">
+                        <FormattedClinicalText text={visit.reason} />
+                      </p>
+                      <p className="text-xs text-slate-500 leading-relaxed">
+                        <FormattedClinicalText text={visit.action_taken} /> ·{' '}
+                        <span className="font-medium text-slate-700">
+                          <FormattedClinicalText text={formatMedicineDisplay(visit)} />
+                        </span>
+                      </p>
                     </div>
-                    <p className="text-xs font-medium text-zinc-950">
-                      <FormattedClinicalText text={visit.reason} />
-                    </p>
-                    <p className="text-xs text-zinc-500 leading-relaxed">
-                      <FormattedClinicalText text={visit.action_taken} /> ·{' '}
-                      <span className="font-medium text-zinc-700">
-                        <FormattedClinicalText text={formatMedicineDisplay(visit)} />
-                      </span>
-                    </p>
                   </div>
                 ))}
               </div>

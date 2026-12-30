@@ -2195,19 +2195,11 @@ test('Phase 3 Excel export includes Annual Checkups in All but strictly excludes
   const serializedChk = JSON.stringify(chkSheet.getSheetValues());
   assert.ok(serializedChk.includes("'=HYPERLINK"));
 
-  // 2. Standalone opt-in 'Menstrual Log' workbook MUST remain AES-256 password-protected and contain Menstrual Log only
+  // 2. Standalone opt-in 'Menstrual Log' workbook opens directly without password and contains Menstrual Log only
   const mnsOut = await generateEncryptedExcelWorkbook(dbForExcel, 'Menstrual Log');
-  assert.equal(officeCrypto.isEncrypted(mnsOut.buffer), true);
-  let wrongFailed = false;
-  try {
-    await officeCrypto.decrypt(mnsOut.buffer, { password: 'WrongPassword123' });
-  } catch {
-    wrongFailed = true;
-  }
-  assert.equal(wrongFailed, true);
-  const decMns = await officeCrypto.decrypt(mnsOut.buffer, { password: getExcelExportPassword() });
+  assert.equal(officeCrypto.isEncrypted(mnsOut.buffer), false);
   const wbMns = new ExcelJS.Workbook();
-  await wbMns.xlsx.load(decMns as unknown as ArrayBuffer);
+  await wbMns.xlsx.load(mnsOut.buffer as unknown as ArrayBuffer);
   const mnsSheetNames = wbMns.worksheets.map((ws) => ws.name);
   assert.deepEqual(mnsSheetNames, ['Menstrual Log']);
 });
@@ -2812,29 +2804,26 @@ test('PDF export generates valid .pdf documents for reports, stock/bills, all pr
     assert.ok(!pagesDump.includes('Menstrual Health Register'));
   }
 
-  // Server-side password-protected Menstrual Log PDF
+  // Server-side Menstrual Log PDF (unencrypted — downloadable only by Nurse & Admin)
   const { generateEncryptedMenstrualPdf } = await import('../../serverPdf.ts');
-  const encryptedPdf = generateEncryptedMenstrualPdf(fullDb, { todayIso: '2026-11-25' });
-  assert.equal(encryptedPdf.filename, 'SVA_Menstrual_Log_2026-11-25.pdf');
-  const rawPdfLatin1 = encryptedPdf.buffer.toString('latin1');
+  const openPdf = generateEncryptedMenstrualPdf(fullDb, { todayIso: '2026-11-25' });
+  assert.equal(openPdf.filename, 'SVA_Menstrual_Log_2026-11-25.pdf');
+  const rawPdfLatin1 = openPdf.buffer.toString('latin1');
   assert.equal(rawPdfLatin1.slice(0, 5), '%PDF-');
-  assert.ok(rawPdfLatin1.includes('/Encrypt'), 'Menstrual Log PDF must include PDF /Encrypt dictionary');
-  assert.ok(
-    !rawPdfLatin1.includes('SECRET_MENSTRUAL_NOTE_ONLY'),
-    'Encrypted Menstrual Log PDF must not leak plaintext clinical notes'
-  );
-  assert.ok(
-    !rawPdfLatin1.includes('Riya Deshmukh'),
-    'Encrypted Menstrual Log PDF must not leak plaintext student names'
+  assert.equal(
+    rawPdfLatin1.includes('/Encrypt'),
+    false,
+    'Menstrual Log PDF must NOT include PDF /Encrypt dictionary'
   );
 
-  // Empty menstrualLogs list should still produce a valid encrypted PDF cleanly
+  // Empty menstrualLogs list should still produce a valid unencrypted PDF cleanly
   const emptyPdf = generateEncryptedMenstrualPdf(
     { ...fullDb, menstrualLogs: [] },
     { todayIso: '2026-11-25' }
   );
-  assert.equal(emptyPdf.buffer.toString('latin1').slice(0, 5), '%PDF-');
-  assert.ok(emptyPdf.buffer.toString('latin1').includes('/Encrypt'));
+  const emptyLatin1 = emptyPdf.buffer.toString('latin1');
+  assert.equal(emptyLatin1.slice(0, 5), '%PDF-');
+  assert.equal(emptyLatin1.includes('/Encrypt'), false);
 });
 
 test('classifyAppsScriptError detects localized Japanese/English permission errors, lock timeouts, and duplicates', async () => {
@@ -2989,7 +2978,7 @@ test('GOOGLE_APPS_SCRIPT_CODE is syntactically valid JS, uses duplicate-proof up
   assert.match(GOOGLE_APPS_SCRIPT_CODE, /batchUpsertRowsById\('Medicines', 'medicine_id', db\.medicines\)/);
   assert.match(GOOGLE_APPS_SCRIPT_CODE, /batchUpsertRowsById\('Items', 'item_id', db\.items\)/);
   assert.match(GOOGLE_APPS_SCRIPT_CODE, /setIfExists\('gr_number'/);
-  assert.match(GOOGLE_APPS_SCRIPT_CODE, /Last Updated: December 2, 2026 \(2026-12-02\)/);
+  assert.match(GOOGLE_APPS_SCRIPT_CODE, /Last Updated: December 28, 2026 \(2026-12-28\)/);
   assert.match(GOOGLE_APPS_SCRIPT_CODE, /Update Log \(2026-11-27/);
   assert.match(GOOGLE_APPS_SCRIPT_CODE, /function ensureStudentColumnsInSheet\(\)/);
   assert.match(GOOGLE_APPS_SCRIPT_CODE, /action === 'bulkUpdateStudentSheet'/);
@@ -3191,27 +3180,24 @@ test('Monthly export helpers filter dated registers by YYYY-MM while keeping sna
   assert.equal(novAllExcel.filename, 'SVA_Infirmary_All_Sheets_2026-11.xlsx');
   assert.equal(officeCrypto.isEncrypted(novAllExcel.buffer), false);
 
-  // Monthly Excel: Menstrual Log (AES-256 encrypted, only Nov row)
+  // Monthly Excel: Menstrual Log (unencrypted, only Nov row)
   const novMnsExcel = await generateEncryptedExcelWorkbook(multiMonthDb, 'Menstrual Log', {
     month: '2026-11',
   });
   assert.equal(novMnsExcel.filename, 'SVA_Menstrual_Log_2026-11.xlsx');
-  assert.equal(officeCrypto.isEncrypted(novMnsExcel.buffer), true);
-  const decNovMns = await officeCrypto.decrypt(novMnsExcel.buffer, {
-    password: getExcelExportPassword(),
-  });
+  assert.equal(officeCrypto.isEncrypted(novMnsExcel.buffer), false);
   const wbNovMns = new ExcelJS.Workbook();
-  await wbNovMns.xlsx.load(decNovMns as unknown as ArrayBuffer);
+  await wbNovMns.xlsx.load(novMnsExcel.buffer as unknown as ArrayBuffer);
   const mnsVals = JSON.stringify(wbNovMns.getWorksheet('Menstrual Log')?.getSheetValues());
   assert.ok(mnsVals.includes('NOV_SECRET'));
   assert.equal(mnsVals.includes('OCT_SECRET'), false);
 
-  // Monthly Menstrual Log PDF (encrypted)
+  // Monthly Menstrual Log PDF (unencrypted)
   const novMnsPdf = generateEncryptedMenstrualPdf(multiMonthDb, { month: '2026-11' });
   assert.equal(novMnsPdf.filename, 'SVA_Menstrual_Log_2026-11.pdf');
   const novMnsPdfStr = novMnsPdf.buffer.toString('latin1');
   assert.equal(novMnsPdfStr.slice(0, 5), '%PDF-');
-  assert.ok(novMnsPdfStr.includes('/Encrypt'));
+  assert.equal(novMnsPdfStr.includes('/Encrypt'), false);
 
   // Monthly standard PDFs: Visits & Health Insights
   const novVisitsPdf = buildSheetPdfDoc('Visits', multiMonthDb, { month: '2026-11' });
@@ -3537,8 +3523,8 @@ test('custom visit presets normalize cleanly, preserve newer local edits during 
   );
   assert.equal(remoteUpdated.settings?.custom_visit_presets?.length, 0);
 
-  // Code.gs v3.10.0 includes visit_presets sync and remains valid JS syntax
-  assert.match(GOOGLE_APPS_SCRIPT_CODE, /Version: 3\.10\.0/);
+  // Code.gs v3.11.0 includes visit_presets sync and remains valid JS syntax
+  assert.match(GOOGLE_APPS_SCRIPT_CODE, /Version: 3\.11\.0/);
   assert.match(GOOGLE_APPS_SCRIPT_CODE, /visit_presets/);
   assert.match(GOOGLE_APPS_SCRIPT_CODE, /presets_updated_at/);
   new Function(GOOGLE_APPS_SCRIPT_CODE);
@@ -3602,8 +3588,8 @@ test('health sheet supports Skin Problem, HB (g/dl), and Temperature; medicines 
   assert.equal(m2.temperature, '99.4°F');
   assert.equal(m2.skin_problem, 'Dry Skin / Dermatitis');
 
-  // 2. Code.gs v3.10.0 schema & auto-migration
-  assert.match(GOOGLE_APPS_SCRIPT_CODE, /Last Updated: December 2, 2026 \(2026-12-02\)/);
+  // 2. Code.gs v3.11.0 schema & auto-migration
+  assert.match(GOOGLE_APPS_SCRIPT_CODE, /Last Updated: December 28, 2026 \(2026-12-28\)/);
   assert.match(GOOGLE_APPS_SCRIPT_CODE, /'hb_g_dl',\s*'temperature',\s*'skin_problem'/);
   assert.match(GOOGLE_APPS_SCRIPT_CODE, /function ensureMeasurementColumnsInSheet\(\)/);
 
@@ -3798,18 +3784,19 @@ test('Apps Script syncFullDatabase uses batchUpsertRowsById for editable tabs an
   assert.ok(dataLine.includes("'=GR-102"));
 });
 
-test('Code.gs v3.10.0 (2026-12-02) includes version/date comments, deleteHealthProfile, createClass, custom_dropdown_options, sheet row purge, batchCreateVisits, lock-free Drive uploads, and 3-decimal fractional stock support', async () => {
+test('Code.gs v3.11.0 (2026-12-28) includes version/date comments, deleteHealthProfile, createClass, custom_dropdown_options, sheet row purge, batchCreateVisits, lock-free Drive uploads, School Store tabs, and 3-decimal fractional stock support', async () => {
   const {
     GOOGLE_APPS_SCRIPT_CODE,
     APPS_SCRIPT_VERSION,
     APPS_SCRIPT_UPDATED_DATE,
   } = await import('./appsScriptTemplate.ts');
 
-  assert.equal(APPS_SCRIPT_VERSION, '3.10.0');
-  assert.equal(APPS_SCRIPT_UPDATED_DATE, '2026-12-02');
+  assert.equal(APPS_SCRIPT_VERSION, '3.11.0');
+  assert.equal(APPS_SCRIPT_UPDATED_DATE, '2026-12-28');
   assert.doesNotThrow(() => new Function(GOOGLE_APPS_SCRIPT_CODE));
-  assert.ok(GOOGLE_APPS_SCRIPT_CODE.includes('Version: 3.10.0'));
-  assert.ok(GOOGLE_APPS_SCRIPT_CODE.includes('2026-12-02'));
+  assert.ok(GOOGLE_APPS_SCRIPT_CODE.includes('Version: 3.11.0'));
+  assert.ok(GOOGLE_APPS_SCRIPT_CODE.includes('2026-12-28'));
+  assert.ok(GOOGLE_APPS_SCRIPT_CODE.includes('Update Log (2026-12-28 — v3.11.0)'));
   assert.ok(GOOGLE_APPS_SCRIPT_CODE.includes('Update Log (2026-12-02 — v3.10.0)'));
   assert.ok(GOOGLE_APPS_SCRIPT_CODE.includes('Update Log (2026-11-30 — v3.9.0)'));
   assert.ok(GOOGLE_APPS_SCRIPT_CODE.includes('Update Log (2026-11-29 — v3.8.0)'));
@@ -3820,6 +3807,11 @@ test('Code.gs v3.10.0 (2026-12-02) includes version/date comments, deleteHealthP
   assert.ok(GOOGLE_APPS_SCRIPT_CODE.includes('custom_dropdown_options'));
   assert.ok(GOOGLE_APPS_SCRIPT_CODE.includes("action === 'batchCreateVisits'"));
   assert.ok(GOOGLE_APPS_SCRIPT_CODE.includes("action === 'purgeDeletedRecords'"));
+  assert.ok(GOOGLE_APPS_SCRIPT_CODE.includes('Store Items'));
+  assert.ok(GOOGLE_APPS_SCRIPT_CODE.includes('Store Staff'));
+  assert.ok(GOOGLE_APPS_SCRIPT_CODE.includes('Store Transactions'));
+  assert.ok(GOOGLE_APPS_SCRIPT_CODE.includes('Store Bills'));
+  assert.ok(GOOGLE_APPS_SCRIPT_CODE.includes('Store Settings'));
   assert.ok(GOOGLE_APPS_SCRIPT_CODE.includes('application/pdf'));
   assert.ok(GOOGLE_APPS_SCRIPT_CODE.includes('application/msword'));
   assert.ok(
@@ -3836,6 +3828,7 @@ test('Code.gs v3.10.0 (2026-12-02) includes version/date comments, deleteHealthP
   assert.ok(preLockBlock.includes("action === 'uploadOpdImage'"));
   assert.ok(preLockBlock.includes("action === 'uploadMedicalReportImage'"));
   assert.ok(preLockBlock.includes("action === 'uploadBillImage'"));
+  assert.ok(preLockBlock.includes("action === 'uploadStoreBillImage'"));
   assert.ok(preLockBlock.includes("action === 'getDriveImage'"));
 
   // Workspace-safe try/catch around Drive sharing + automatic column schema checks for inventory & attachments
@@ -3847,6 +3840,10 @@ test('Code.gs v3.10.0 (2026-12-02) includes version/date comments, deleteHealthP
   assert.ok(GOOGLE_APPS_SCRIPT_CODE.includes("ensureSheetColumns('Stock Transactions')"));
   assert.ok(GOOGLE_APPS_SCRIPT_CODE.includes("ensureSheetColumns('OPD')"));
   assert.ok(GOOGLE_APPS_SCRIPT_CODE.includes("ensureSheetColumns('Medical Reports')"));
+  assert.ok(GOOGLE_APPS_SCRIPT_CODE.includes("ensureSheetColumns('Store Items')"));
+  assert.ok(GOOGLE_APPS_SCRIPT_CODE.includes("ensureSheetColumns('Store Staff')"));
+  assert.ok(GOOGLE_APPS_SCRIPT_CODE.includes("ensureSheetColumns('Store Transactions')"));
+  assert.ok(GOOGLE_APPS_SCRIPT_CODE.includes("ensureSheetColumns('Store Bills')"));
 
   // Verify protectSheetTextCell normalizes 3-decimal fractional stock values cleanly
   const protectFn = new Function(

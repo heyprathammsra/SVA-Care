@@ -3,6 +3,9 @@ import {
   type NurseDatabase,
 } from './nurseLogic';
 import { stripRichFormatting } from './richText.ts';
+import { computeSimilarSpellingScore } from './fuzzySearch.ts';
+
+export { computeSimilarSpellingScore };
 
 export type AutocompleteDomain =
   | 'medicine'
@@ -174,119 +177,6 @@ function hasBetterCasing(candidate: string, existing: string): boolean {
   const candidateAllUpper = candidate === candidate.toUpperCase() && candidate.length > 4;
   if (existingAllUpper && !candidateAllUpper) return true;
   return false;
-}
-
-function boundedLevenshtein(a: string, b: string, maxDist: number): number {
-  const lenA = a.length;
-  const lenB = b.length;
-  if (Math.abs(lenA - lenB) > maxDist) return maxDist + 1;
-  if (a === b) return 0;
-
-  const prev = new Array<number>(lenB + 1);
-  const curr = new Array<number>(lenB + 1);
-  for (let j = 0; j <= lenB; j++) prev[j] = j;
-
-  for (let i = 1; i <= lenA; i++) {
-    curr[0] = i;
-    let rowMin = curr[0];
-    const charA = a.charCodeAt(i - 1);
-    for (let j = 1; j <= lenB; j++) {
-      const cost = charA === b.charCodeAt(j - 1) ? 0 : 1;
-      const val = Math.min(
-        prev[j] + 1,
-        curr[j - 1] + 1,
-        prev[j - 1] + cost
-      );
-      curr[j] = val;
-      if (val < rowMin) rowMin = val;
-    }
-    if (rowMin > maxDist) return maxDist + 1;
-    for (let j = 0; j <= lenB; j++) prev[j] = curr[j];
-  }
-  return prev[lenB];
-}
-
-/**
- * Computes a numeric similarity score (0 = no match, 10..100 = match strength)
- * between a user's typed query and a candidate string.
- * Supports:
- * - Exact, prefix, word-boundary, and substring matching
- * - Space-merged compound matching (e.g., "stomachache" -> "Stomach Ache")
- * - Typo-tolerant token & prefix edit distance (e.g., "chiken" -> "Chickenpox",
- *   "parcetamol" -> "Paracetamol") while strictly preventing false positives
- *   on unrelated short words (e.g., "secret" will never match "sachets").
- */
-export function computeSimilarSpellingScore(query: string, candidate: string): number {
-  const q = query.trim().toLowerCase();
-  const c = candidate.trim().toLowerCase();
-  if (!q || !c) return 0;
-  if (q === c) return 100;
-  if (c.startsWith(q)) return 95;
-
-  const idx = c.indexOf(q);
-  if (idx > 0) {
-    const isWordStart = /[\s\-/(,]/.test(c[idx - 1]);
-    return isWordStart ? 88 : 80;
-  }
-
-  // Space-merged match ONLY when either query or candidate has spaces
-  if (q.includes(' ') || c.includes(' ')) {
-    const qCompact = q.replace(/[\s\-_/]+/g, '');
-    const cCompact = c.replace(/[\s\-_/]+/g, '');
-    if (qCompact.length >= 3 && cCompact.includes(qCompact)) {
-      return cCompact.startsWith(qCompact) ? 76 : 70;
-    }
-  }
-
-  // Multi-word query token matching
-  const qTokens = q.split(/[\s\-/,()]+/).filter(Boolean);
-  const cTokens = c.split(/[\s\-/,()]+/).filter(Boolean);
-
-  if (qTokens.length > 1) {
-    const allMatched = qTokens.every((qt) =>
-      cTokens.some((ct) => ct.startsWith(qt) || (qt.length >= 4 && boundedLevenshtein(qt, ct.slice(0, Math.min(ct.length, qt.length + 1)), 1) <= 1))
-    );
-    if (allMatched) return 72;
-  }
-
-  // Typo-tolerant single token / word matching (requires at least 4 characters)
-  if (q.length < 4) return 0;
-
-  let bestScore = 0;
-  for (const token of cTokens) {
-    if (token.length < 3) continue;
-    const sameFirst = token[0] === q[0];
-    // Strict guard: short/medium words (< 8 chars) MUST share the first character
-    // so unrelated words like "secret" and "sachets" never fuzzy-match.
-    if (!sameFirst && q.length < 8) continue;
-
-    // 1. Full token edit distance
-    const maxFullDist = q.length >= 8 ? 2 : 1;
-    const fullDist = boundedLevenshtein(q, token, maxFullDist);
-    if (fullDist <= maxFullDist) {
-      const score = 62 - fullDist * 8;
-      if (score > bestScore) bestScore = score;
-      continue;
-    }
-
-    // 2. Prefix-of-token edit distance (e.g., "chiken" matching prefix of "chickenpox",
-    //    or "parcetam" matching prefix of "paracetamol")
-    if (token.length > q.length && sameFirst && q.length >= 5) {
-      const maxPrefixDist = q.length >= 7 ? 2 : 1;
-      for (const sliceLen of [q.length, q.length + 1]) {
-        if (sliceLen > token.length) continue;
-        const slice = token.slice(0, sliceLen);
-        const dist = boundedLevenshtein(q, slice, maxPrefixDist);
-        if (dist <= maxPrefixDist) {
-          // Verify at least 70% character overlap so prefix slice isn't a random word
-          const score = 56 - dist * 8;
-          if (score > bestScore) bestScore = score;
-        }
-      }
-    }
-  }
-
-  return bestScore;
 }
 
 /**

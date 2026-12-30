@@ -44,48 +44,48 @@ interface AlertsCenterModalProps {
 function getKindIcon(alert: InfirmaryAlertItem) {
   switch (alert.kind) {
     case 'pass':
-      return <Bell className="w-4 h-4 text-amber-700" />;
+      return <Bell className="w-4 h-4 text-[#14593C]" />;
     case 'resting':
-      return <BedDouble className="w-4 h-4 text-amber-700" />;
+      return <BedDouble className="w-4 h-4 text-[#2E8B63]" />;
     case 'opd_followup':
-      return <Building2 className="w-4 h-4 text-zinc-700" />;
+      return <Building2 className="w-4 h-4 text-slate-600" />;
     case 'doctor_followup':
-      return <Stethoscope className="w-4 h-4 text-zinc-700" />;
+      return <Stethoscope className="w-4 h-4 text-slate-600" />;
     case 'health_concern':
-      return <Activity className="w-4 h-4 text-teal-700" />;
+      return <Activity className="w-4 h-4 text-slate-600" />;
     case 'menstrual_irregular':
     case 'menstrual_ongoing':
     case 'menstrual_overdue':
     case 'menstrual_upcoming':
-      return <HeartHandshake className="w-4 h-4 text-rose-700" />;
+      return <HeartHandshake className="w-4 h-4 text-rose-600" />;
   }
 }
 
 function getCardStyles(alert: InfirmaryAlertItem, isAcknowledged: boolean): string {
   if (isAcknowledged) {
-    return 'border-zinc-200/70 bg-zinc-50/60 opacity-75';
+    return 'border-slate-200/70 bg-[#F8FAFB] opacity-75';
   }
   if (alert.category === 'menstrual') {
     return alert.severity === 'high'
-      ? 'border-rose-200/90 bg-rose-50/50'
+      ? 'border-rose-200/80 bg-rose-50/40'
       : alert.severity === 'medium'
-        ? 'border-rose-200/70 bg-rose-50/25'
-        : 'border-zinc-200/80 bg-white';
+        ? 'border-rose-200/60 bg-rose-50/20'
+        : 'border-slate-200/80 bg-white';
   }
   if (alert.severity === 'high') {
-    return 'border-amber-200/90 bg-amber-50/50';
+    return 'border-[#B0DEC5]/80 bg-[#ECF8F1]/45';
   }
-  return 'border-zinc-200/80 bg-white';
+  return 'border-slate-200/80 bg-white';
 }
 
 function getTitleToneClass(alert: InfirmaryAlertItem, isAcknowledged: boolean): string {
-  if (isAcknowledged) return 'text-zinc-500';
+  if (isAcknowledged) return 'text-slate-500';
   if (alert.category === 'menstrual') {
     return alert.severity === 'high' ? 'text-rose-800' : 'text-rose-700';
   }
-  if (alert.severity === 'high') return 'text-amber-800';
-  if (alert.kind === 'health_concern') return 'text-teal-800';
-  return 'text-zinc-700';
+  if (alert.severity === 'high') return 'text-[#14593C]';
+  if (alert.kind === 'health_concern') return 'text-slate-800';
+  return 'text-slate-700';
 }
 
 export const AlertsCenterModal: React.FC<AlertsCenterModalProps> = ({
@@ -151,7 +151,7 @@ export const AlertsCenterModal: React.FC<AlertsCenterModalProps> = ({
       subtitle="Live infirmary concerns, follow-ups, and confidential cycle reminders"
       icon={
         <Bell
-          className={`w-4 h-4 ${activeAlerts.length > 0 ? 'text-amber-700' : 'text-zinc-500'}`}
+          className={`w-4 h-4 ${activeAlerts.length > 0 ? 'text-[#2E8B63]' : 'text-slate-500'}`}
         />
       }
       maxWidthClass="max-w-xl"
@@ -185,7 +185,7 @@ export const AlertsCenterModal: React.FC<AlertsCenterModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="h-8 px-3.5 font-medium text-zinc-700 bg-white border border-zinc-200/90 hover:bg-zinc-100 rounded-xl transition-colors cursor-pointer"
+            className="h-10 sm:h-8 px-4 sm:px-3.5 font-medium text-zinc-700 bg-white border border-zinc-200/90 hover:bg-zinc-100 rounded-xl transition-colors cursor-pointer"
           >
             Close
           </button>
@@ -198,7 +198,7 @@ export const AlertsCenterModal: React.FC<AlertsCenterModalProps> = ({
           <div
             role="tablist"
             aria-label="Alert categories"
-            className="inline-flex items-center gap-1 p-1 bg-zinc-200/60 rounded-xl w-full sm:w-auto"
+            className="inline-flex items-center gap-1 p-1 bg-[#EEF2F5] rounded-xl w-full sm:w-auto"
           >
             <button
               type="button"
@@ -245,7 +245,7 @@ export const AlertsCenterModal: React.FC<AlertsCenterModalProps> = ({
             <button
               type="button"
               onClick={() => setDiscreetMask((v) => !v)}
-              className={`self-start sm:self-center h-8 px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+              className={`self-start sm:self-center h-10 sm:h-8 px-3 sm:px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                 discreetMask
                   ? 'bg-zinc-900 text-white border-zinc-900'
                   : 'bg-white text-zinc-700 border-zinc-200/90 hover:bg-zinc-50'
@@ -259,10 +259,10 @@ export const AlertsCenterModal: React.FC<AlertsCenterModalProps> = ({
 
         {/* Privacy caption when viewing menstrual reminders */}
         {tab === 'menstrual' && (
-          <div className="px-3.5 py-2.5 rounded-xl bg-zinc-50 border border-zinc-200/80 flex items-center justify-between gap-2 text-xs text-zinc-600">
+          <div className="px-3.5 py-2.5 rounded-xl bg-zinc-50 border border-zinc-200/80 flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-600">
             <span className="inline-flex items-center gap-1.5 min-w-0">
               <Lock className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
-              <span className="truncate">
+              <span className="leading-snug">
                 Confidential — visible to Nurse &amp; Admin only.
               </span>
             </span>
@@ -281,9 +281,9 @@ export const AlertsCenterModal: React.FC<AlertsCenterModalProps> = ({
 
         {/* Alert List */}
         {visibleAlerts.length === 0 ? (
-          <div className="py-10 text-center text-zinc-400 flex flex-col items-center">
-            <div className="w-10 h-10 rounded-full bg-emerald-50 border border-emerald-200/70 flex items-center justify-center mb-2.5">
-              <CheckCircle2 className="w-5 h-5 text-emerald-600" />
+          <div className="py-10 text-center text-zinc-500 flex flex-col items-center">
+            <div className="w-10 h-10 rounded-full bg-[#ECF8F1] border border-[#B0DEC5]/80 flex items-center justify-center mb-2.5">
+              <CheckCircle2 className="w-5 h-5 text-[#2E8B63]" />
             </div>
             <p className="text-xs font-semibold text-zinc-800">
               {tab === 'menstrual'
@@ -299,7 +299,7 @@ export const AlertsCenterModal: React.FC<AlertsCenterModalProps> = ({
             </p>
           </div>
         ) : (
-          <div className="space-y-2.5 max-h-[55vh] overflow-y-auto pr-0.5">
+          <div className="space-y-2.5 max-h-[55dvh] overflow-y-auto pr-0.5">
             {visibleAlerts.map((alert) => {
               const isAck = alert.canAcknowledge && acknowledgedIds.has(alert.id);
               const isMenstrual = alert.category === 'menstrual';
@@ -313,18 +313,18 @@ export const AlertsCenterModal: React.FC<AlertsCenterModalProps> = ({
                 <div
                   key={alert.id}
                   data-testid={`alert-row-${alert.kind}`}
-                  className={`p-3.5 rounded-xl border transition-colors ${getCardStyles(alert, isAck)}`}
+                  className={`p-3.5 rounded-[16px] border transition-colors ${getCardStyles(alert, isAck)}`}
                 >
                   <div className="flex items-start gap-3">
                     <div
                       className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 mt-0.5 ${
                         isAck
-                          ? 'bg-zinc-100 border-zinc-200/80'
+                          ? 'bg-[#F2F5F7] border-slate-200/80'
                           : isMenstrual
-                            ? 'bg-rose-50 border-rose-200/80'
+                            ? 'bg-rose-50/80 border-rose-200/75'
                             : alert.severity === 'high'
-                              ? 'bg-amber-100/80 border-amber-200/80'
-                              : 'bg-zinc-50 border-zinc-200/80'
+                              ? 'bg-[#E4F5EC] border-[#B0DEC5]'
+                              : 'bg-[#F4F7F9] border-slate-200/70'
                       }`}
                     >
                       {getKindIcon(alert)}
@@ -346,7 +346,7 @@ export const AlertsCenterModal: React.FC<AlertsCenterModalProps> = ({
                               {alert.title}
                             </span>
                             {alert.dateLabel && (
-                              <span className="text-zinc-400 tabular-nums">
+                              <span className="text-zinc-500 tabular-nums">
                                 · {alert.dateLabel}
                               </span>
                             )}
@@ -356,7 +356,7 @@ export const AlertsCenterModal: React.FC<AlertsCenterModalProps> = ({
 
                       <p className="text-xs text-zinc-600 mt-1 leading-relaxed">
                         {isMenstrual && discreetMask ? (
-                          <span className="italic text-zinc-400">
+                          <span className="italic text-zinc-500">
                             Details hidden while Discreet Mask is active
                           </span>
                         ) : (
@@ -371,7 +371,7 @@ export const AlertsCenterModal: React.FC<AlertsCenterModalProps> = ({
                             <button
                               type="button"
                               onClick={() => onAdmitDispatch(dispatch)}
-                              className="h-7 px-2.5 bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                              className="h-9 sm:h-7 px-3 sm:px-2.5 bg-[#E4F5EC] hover:bg-[#D2EEDF] border border-[#B0DEC5] text-[#14593C] hover:text-[#0F462F] text-xs font-semibold rounded-lg inline-flex items-center gap-1 cursor-pointer transition-colors"
                             >
                               <Plus className="w-3 h-3" />
                               Admit &amp; Log Visit
@@ -379,7 +379,7 @@ export const AlertsCenterModal: React.FC<AlertsCenterModalProps> = ({
                             <button
                               type="button"
                               onClick={() => onCancelDispatch(dispatch.dispatch_id)}
-                              className="h-7 px-2.5 text-xs font-medium text-rose-700 hover:bg-rose-50 border border-rose-200 rounded-lg cursor-pointer"
+                              className="h-9 sm:h-7 px-3 sm:px-2.5 text-xs font-medium text-rose-700 hover:bg-rose-50 border border-rose-200/80 rounded-lg cursor-pointer transition-colors"
                             >
                               Dismiss
                             </button>
@@ -388,7 +388,7 @@ export const AlertsCenterModal: React.FC<AlertsCenterModalProps> = ({
                           <button
                             type="button"
                             onClick={() => onMarkBedRestReturned(alert.visitId!)}
-                            className="h-7 px-2.5 bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                            className="h-9 sm:h-7 px-3 sm:px-2.5 bg-[#E4F5EC] hover:bg-[#D2EEDF] border border-[#B0DEC5] text-[#14593C] hover:text-[#0F462F] text-xs font-semibold rounded-lg inline-flex items-center gap-1 cursor-pointer transition-colors"
                           >
                             <Check className="w-3 h-3" />
                             Mark Returned
@@ -402,7 +402,7 @@ export const AlertsCenterModal: React.FC<AlertsCenterModalProps> = ({
                               onClose();
                               onOpenOpdTab();
                             }}
-                            className="h-7 px-2.5 text-xs font-medium text-zinc-700 bg-white hover:bg-zinc-50 border border-zinc-200/90 rounded-lg cursor-pointer"
+                            className="h-9 sm:h-7 px-3 sm:px-2.5 text-xs font-medium text-zinc-700 bg-white hover:bg-zinc-50 border border-zinc-200/90 rounded-lg cursor-pointer"
                           >
                             Open OPD
                           </button>
@@ -415,7 +415,7 @@ export const AlertsCenterModal: React.FC<AlertsCenterModalProps> = ({
                               onClose();
                               onOpenDoctorTab();
                             }}
-                            className="h-7 px-2.5 text-xs font-medium text-zinc-700 bg-white hover:bg-zinc-50 border border-zinc-200/90 rounded-lg cursor-pointer"
+                            className="h-9 sm:h-7 px-3 sm:px-2.5 text-xs font-medium text-zinc-700 bg-white hover:bg-zinc-50 border border-zinc-200/90 rounded-lg cursor-pointer"
                           >
                             Open Doctor Visits
                           </button>
@@ -428,7 +428,7 @@ export const AlertsCenterModal: React.FC<AlertsCenterModalProps> = ({
                               onClose();
                               onOpenMenstrualTab();
                             }}
-                            className="h-7 px-2.5 text-xs font-medium text-rose-800 bg-white hover:bg-rose-50 border border-rose-200/90 rounded-lg cursor-pointer"
+                            className="h-9 sm:h-7 px-3 sm:px-2.5 text-xs font-medium text-rose-800 bg-white hover:bg-rose-50 border border-rose-200/90 rounded-lg cursor-pointer"
                           >
                             Open Menstrual Log
                           </button>
@@ -440,9 +440,9 @@ export const AlertsCenterModal: React.FC<AlertsCenterModalProps> = ({
                             onClose();
                             onOpenStudentProfile(alert.studentId);
                           }}
-                          className="h-7 px-2.5 text-xs font-medium text-zinc-700 bg-white hover:bg-zinc-50 border border-zinc-200/90 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                          className="h-9 sm:h-7 px-3 sm:px-2.5 text-xs font-medium text-zinc-700 bg-white hover:bg-zinc-50 border border-zinc-200/90 rounded-lg inline-flex items-center gap-1 cursor-pointer"
                         >
-                          <User className="w-3 h-3 text-zinc-400" />
+                          <User className="w-3 h-3 text-zinc-500" />
                           Profile
                         </button>
 
@@ -450,7 +450,7 @@ export const AlertsCenterModal: React.FC<AlertsCenterModalProps> = ({
                           <button
                             type="button"
                             onClick={() => onToggleAcknowledge(alert.id)}
-                            className="h-7 px-2.5 text-xs font-medium text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 rounded-lg inline-flex items-center gap-1 ml-auto cursor-pointer"
+                            className="h-9 sm:h-7 px-3 sm:px-2.5 text-xs font-medium text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 rounded-lg inline-flex items-center gap-1 ml-auto cursor-pointer"
                           >
                             {isAck ? (
                               <>

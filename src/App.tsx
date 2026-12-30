@@ -97,6 +97,7 @@ import {
 } from './components/BulkVisitPanel';
 import { StudentProfileView } from './components/StudentProfileView';
 import { DailyLogView } from './components/DailyLogView';
+import { DateBadge } from './components/DateBadge';
 import {
   SheetsSetupView,
   type SheetsActionResult,
@@ -122,6 +123,8 @@ import {
   type ProgramsTab,
 } from './components/ProgramsWorkspaceView';
 import { PrintableReport, type PrintReportConfig } from './components/PrintableReport';
+import { buildMonthlyPrincipalReportData } from './utils/principalReport';
+import { buildBursarMonthlyStockReport } from './utils/bursarStockReport';
 import { AuthScreen, type LoginSuccessPayload } from './components/AuthScreen';
 import { AlertsCenterModal } from './components/AlertsCenterModal';
 import {
@@ -136,7 +139,8 @@ import { SmartAutocompleteProvider } from './components/SmartAutocomplete';
 import { ToastProvider, useToast } from './components/ToastCenter';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { KeyboardShortcutsModal } from './components/KeyboardShortcutsModal';
-import { StaffAccountMenu, type DisplayDensity } from './components/StaffAccountMenu';
+import { StaffAccountMenu } from './components/StaffAccountMenu';
+import { PortalBootSkeleton } from './components/PortalBootSkeleton';
 import { StudentQuickDrawer } from './components/StudentQuickDrawer';
 import { HighlightedText } from './components/HighlightedText';
 import { FormattedClinicalText } from './components/FormattedClinicalText';
@@ -147,6 +151,15 @@ import {
   type BulkStudentSheetResult,
 } from './components/StudentSheetEntryView';
 import { type AuthUser } from './utils/auth';
+import {
+  clearAutoLoginHint,
+  consumeBootAutoLoginResume,
+  getAutoLoginHintPortal,
+  getPortalForUserRole,
+  requestAutoLoginResume,
+  setAutoLoginHintPortal,
+  type AutoLoginPortalHint,
+} from './utils/autoLoginClient';
 import {
   formatCountdown,
   type CommandPaletteItem,
@@ -374,13 +387,21 @@ function normalizeDatabaseSections(inputDb: NurseDatabase): NurseDatabase {
 
 const IDLE_WARNING_MS = 55 * 60 * 1000;
 const IDLE_LOGOUT_MS = 60 * 60 * 1000;
-const UI_DENSITY_STORAGE_KEY = 'sva_ui_density';
 
 function AppContent() {
   const { pushToast } = useToast();
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [authToken, setAuthToken] = useState<string | null>(null);
   const authTokenRef = useRef<string | null>(null);
+  const [autoLoginEnabled, setAutoLoginEnabled] = useState<boolean>(false);
+  const autoLoginEnabledRef = useRef<boolean>(false);
+  const [autoLoginBusy, setAutoLoginBusy] = useState<boolean>(false);
+  const [bootHintPortal, setBootHintPortal] = useState<AutoLoginPortalHint | null>(() =>
+    getAutoLoginHintPortal()
+  );
+  const [bootResumeStatus, setBootResumeStatus] = useState<'resuming' | 'done'>(() =>
+    getAutoLoginHintPortal() ? 'resuming' : 'done'
+  );
   const lastServerUpdatedAtRef = useRef<string>('');
   const lastSheetsSyncRef = useRef<{ at: string; formatted: string } | null>(null);
   const activeScreenRef = useRef<ActiveScreen>('home');
@@ -428,25 +449,6 @@ function AppContent() {
   const [showQuickJumpModal, setShowQuickJumpModal] = useState(false);
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
 
-  // Enterprise UX state (zero PHI persisted in browser storage)
-  const [density, setDensity] = useState<DisplayDensity>(() => {
-    try {
-      return window.localStorage.getItem(UI_DENSITY_STORAGE_KEY) === 'compact'
-        ? 'compact'
-        : 'comfortable';
-    } catch {
-      return 'comfortable';
-    }
-  });
-  const handleChangeDensity = useCallback((next: DisplayDensity) => {
-    setDensity(next);
-    try {
-      window.localStorage.setItem(UI_DENSITY_STORAGE_KEY, next);
-    } catch {
-      // Ignore storage errors
-    }
-  }, []);
-
   const [recentStudentIds, setRecentStudentIds] = useState<string[]>([]);
   const recordRecentStudent = useCallback((studentId: string) => {
     if (!studentId) return;
@@ -488,6 +490,12 @@ function AppContent() {
   }, [pendingNavAction]);
 
   useEffect(() => {
+    if (typeof window !== 'undefined') {
+      window.__svaHasUnsavedChanges = hasUnsavedChanges;
+      if (!hasUnsavedChanges) {
+        window.dispatchEvent(new CustomEvent('sva:unsaved-clean'));
+      }
+    }
     if (!hasUnsavedChanges) return;
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
       e.preventDefault();
@@ -576,10 +584,15 @@ function AppContent() {
   const handleLogout = useCallback(() => {
     const token = authTokenRef.current;
     authTokenRef.current = null;
+    autoLoginEnabledRef.current = false;
     lastServerUpdatedAtRef.current = '';
     lastSheetsSyncRef.current = null;
     setAuthToken(null);
     setCurrentUser(null);
+    setAutoLoginEnabled(false);
+    setAutoLoginBusy(false);
+    setBootHintPortal(null);
+    setBootResumeStatus('done');
     setDb(EMPTY_DB);
     setAppsScriptUrl('');
     setIsCustomAppsScriptUrl(false);
@@ -598,13 +611,16 @@ function AppContent() {
     setSelectedProfileStudentId(null);
     setShowStorePortal(false);
     setActiveScreen('home');
+    clearAutoLoginHint();
     scrubLegacyLocalStorage();
-    if (token) {
-      fetch('/api/auth/logout', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-      }).catch(() => {});
-    }
+    fetch('/api/auth/logout', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        'X-Requested-With': 'fetch',
+      },
+    }).catch(() => {});
   }, []);
 
   const authFetch = useCallback(
@@ -614,14 +630,105 @@ function AppContent() {
       if (token) {
         headers.set('Authorization', `Bearer ${token}`);
       }
-      const res = await fetch(url, { ...options, headers });
+      const res = await fetch(url, { ...options, headers, credentials: 'same-origin' });
       if (res.status === 401 && authTokenRef.current) {
+        if (autoLoginEnabledRef.current) {
+          const recovered = await requestAutoLoginResume();
+          if (recovered.ok) {
+            authTokenRef.current = recovered.payload.token;
+            setAuthToken(recovered.payload.token);
+            setCurrentUser(recovered.payload.user);
+            const retryHeaders = new Headers(options.headers || {});
+            retryHeaders.set('Authorization', `Bearer ${recovered.payload.token}`);
+            return fetch(url, { ...options, headers: retryHeaders, credentials: 'same-origin' });
+          }
+        }
         handleLogout();
       }
       return res;
     },
     [handleLogout]
   );
+
+  const handleRefreshTrustedSession = useCallback(async (): Promise<string | null> => {
+    if (!autoLoginEnabledRef.current) return null;
+    const recovered = await requestAutoLoginResume();
+    if (!recovered.ok) return null;
+    authTokenRef.current = recovered.payload.token;
+    setAuthToken(recovered.payload.token);
+    setCurrentUser(recovered.payload.user);
+    return recovered.payload.token;
+  }, []);
+
+  const handleRefreshTrustedSession = useCallback(async (): Promise<string | null> => {
+    if (!autoLoginEnabledRef.current) return null;
+    const recovered = await requestAutoLoginResume();
+    if (!recovered.ok) return null;
+    authTokenRef.current = recovered.payload.token;
+    setAuthToken(recovered.payload.token);
+    setCurrentUser(recovered.payload.user);
+    return recovered.payload.token;
+  }, []);
+
+  const handleToggleAutoLogin = useCallback(async () => {
+    if (autoLoginBusy || !currentUser || !authTokenRef.current) return;
+    const nextEnabled = !autoLoginEnabledRef.current;
+    setAutoLoginBusy(true);
+    try {
+      const res = await authFetch('/api/auth/auto-login', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'fetch',
+        },
+        body: JSON.stringify({ enabled: nextEnabled }),
+      });
+      const ct = res.headers.get('content-type') || '';
+      const data = ct.includes('application/json')
+        ? ((await res.json()) as Record<string, unknown>)
+        : null;
+      if (!res.ok || !data || data.status !== 'ok') {
+        pushToast({
+          variant: 'error',
+          title: 'Could not update Auto Login',
+          description:
+            (data && typeof data.message === 'string' && data.message) ||
+            'Please try again in a moment.',
+        });
+        return;
+      }
+      const confirmedEnabled =
+        typeof data.autoLoginEnabled === 'boolean' ? data.autoLoginEnabled : nextEnabled;
+      autoLoginEnabledRef.current = confirmedEnabled;
+      setAutoLoginEnabled(confirmedEnabled);
+      if (confirmedEnabled) {
+        const portal = getPortalForUserRole(currentUser.role, showStorePortal);
+        setAutoLoginHintPortal(portal);
+        setBootHintPortal(portal);
+        pushToast({
+          variant: 'success',
+          title: 'Auto Login turned on',
+          description: 'This computer will stay signed in automatically until you sign out.',
+        });
+      } else {
+        clearAutoLoginHint();
+        setBootHintPortal(null);
+        pushToast({
+          variant: 'info',
+          title: 'Auto Login turned off',
+          description: 'Your next visit will ask you to sign in manually.',
+        });
+      }
+    } catch {
+      pushToast({
+        variant: 'error',
+        title: 'Could not update Auto Login',
+        description: 'Network error while saving trusted device preference.',
+      });
+    } finally {
+      setAutoLoginBusy(false);
+    }
+  }, [autoLoginBusy, currentUser, showStorePortal, authFetch, pushToast]);
 
   const persistMutationToServer = useCallback(
     async (payload: Record<string, unknown>, contextLabel: string): Promise<boolean> => {
@@ -955,10 +1062,7 @@ function AppContent() {
       document.body.removeChild(link);
       URL.revokeObjectURL(url);
 
-      const successMsg =
-        tab === 'Menstrual Log'
-          ? `Downloaded password-protected workbook: ${filename}`
-          : `Downloaded Excel workbook: ${filename}`;
+      const successMsg = `Downloaded Excel workbook: ${filename}`;
       pushToast({
         variant: 'success',
         title: 'Excel export ready',
@@ -1004,7 +1108,7 @@ function AppContent() {
           ok: false,
           message:
             (errData && typeof errData.message === 'string' && errData.message) ||
-            'Unable to generate the password-protected Menstrual Log PDF right now.',
+            'Unable to generate the Menstrual Log PDF right now.',
         };
       }
 
@@ -1025,12 +1129,12 @@ function AppContent() {
 
       pushToast({
         variant: 'success',
-        title: 'Protected PDF ready',
+        title: 'Menstrual Log PDF ready',
         description: filename,
       });
       return {
         ok: true,
-        message: `Downloaded password-protected PDF: ${filename}`,
+        message: `Downloaded PDF register: ${filename}`,
       };
     } catch {
       pushToast({
@@ -1220,6 +1324,27 @@ function AppContent() {
     if (!currentUser || !authToken) return;
     lastActivityAtRef.current = Date.now();
 
+    // When Auto Login is active ("stay signed in forever until sign out"), keep session alive
+    // quietly in the background and never auto-lock or show idle timeout warnings.
+    if (autoLoginEnabled) {
+      setSessionWarningRemainingMs(null);
+      const sendQuietKeepalive = () => {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+        void authFetch('/api/auth/keepalive', { method: 'POST' }).catch(() => {});
+      };
+      const keepaliveTimer = window.setInterval(sendQuietKeepalive, 15 * 60 * 1000);
+      const onVisibility = () => {
+        if (document.visibilityState === 'visible') {
+          sendQuietKeepalive();
+        }
+      };
+      document.addEventListener('visibilitychange', onVisibility);
+      return () => {
+        window.clearInterval(keepaliveTimer);
+        document.removeEventListener('visibilitychange', onVisibility);
+      };
+    }
+
     const bumpActivity = () => {
       if (sessionWarningRemainingMs === null) {
         lastActivityAtRef.current = Date.now();
@@ -1249,7 +1374,7 @@ function AppContent() {
       window.removeEventListener('touchstart', bumpActivity);
       window.clearInterval(timer);
     };
-  }, [currentUser, authToken, sessionWarningRemainingMs, handleLogout]);
+  }, [currentUser, authToken, autoLoginEnabled, sessionWarningRemainingMs, handleLogout, authFetch]);
 
   // Admin-only Security & Activity Audit Log fetch
   const handleFetchSecurityAudit = useCallback(async (): Promise<SecurityAuditPayload> => {
@@ -2628,10 +2753,22 @@ function AppContent() {
       });
   }, [db.visits, db.students]);
 
-  const handleLoginSuccess = (payload: LoginSuccessPayload) => {
+  const handleLoginSuccess = useCallback((payload: LoginSuccessPayload) => {
+    const nextAutoLogin = Boolean(payload.autoLoginEnabled);
     authTokenRef.current = payload.token;
+    autoLoginEnabledRef.current = nextAutoLogin;
     setAuthToken(payload.token);
     setCurrentUser(payload.user);
+    setAutoLoginEnabled(nextAutoLogin);
+    setBootResumeStatus('done');
+    if (nextAutoLogin) {
+      const portal = getPortalForUserRole(payload.user.role, false);
+      setAutoLoginHintPortal(portal);
+      setBootHintPortal(portal);
+    } else {
+      clearAutoLoginHint();
+      setBootHintPortal(null);
+    }
     if (payload.updatedAt) {
       lastServerUpdatedAtRef.current = payload.updatedAt;
     }
@@ -2669,16 +2806,48 @@ function AppContent() {
     if (typeof window !== 'undefined' && window.location.hash) {
       window.history.replaceState(null, '', window.location.pathname + window.location.search);
     }
-  };
+  }, []);
 
-  // Desktop keyboard shortcuts: 'Ctrl+K'/'Cmd+K' or 'Ctrl+/'/'Cmd+/' opens Command Palette, '?' toggles Shortcuts, '/' focuses student search, 'n' opens Record Visit, 'b' opens Group/Bulk Visit
+  // Parallel boot resume: consume early pre-fetch from module load when Auto Login hint exists
+  useEffect(() => {
+    if (bootResumeStatus !== 'resuming') return;
+    let cancelled = false;
+    void (async () => {
+      const result = await consumeBootAutoLoginResume();
+      if (cancelled) return;
+      if (result.ok) {
+        handleLoginSuccess(result.payload);
+      } else {
+        clearAutoLoginHint();
+        autoLoginEnabledRef.current = false;
+        setAutoLoginEnabled(false);
+        setBootHintPortal(null);
+        setBootResumeStatus('done');
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [bootResumeStatus, handleLoginSuccess]);
+
+  // Keep UI startup skeleton hint aligned with whichever portal (Infirmary vs Store) is open
+  useEffect(() => {
+    if (!currentUser || !autoLoginEnabled) return;
+    const portal = getPortalForUserRole(currentUser.role, showStorePortal);
+    setAutoLoginHintPortal(portal);
+    setBootHintPortal(portal);
+  }, [currentUser, autoLoginEnabled, showStorePortal]);
+
+  // Desktop keyboard shortcuts: 'Ctrl+K'/'Ctrl+/'/'Ctrl+Shift+S' opens Command Palette, '?' toggles Shortcuts, '/' focuses student search, 'n' opens Record Visit, 'b' opens Group/Bulk Visit
   useEffect(() => {
     if (!currentUser || !authToken || currentUser.role === 'store' || showStorePortal) return;
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
       if (
         (e.metaKey || e.ctrlKey) &&
         !e.altKey &&
-        (e.key.toLowerCase() === 'k' || e.key === '/')
+        (e.key.toLowerCase() === 'k' ||
+          e.key === '/' ||
+          (e.shiftKey && e.key.toLowerCase() === 's'))
       ) {
         e.preventDefault();
         setShowShortcutsModal(false);
@@ -2772,8 +2941,12 @@ function AppContent() {
     }
   }, [currentUser, authToken, pageTransitionKey]);
 
-  // Authentication gate: strictly requires server-verified login on every reload or first visit
+  // Authentication gate: render portal-matched skeleton immediately while Auto Login resumes in parallel,
+  // or present clean Sign In screen if no trusted session is active.
   if (!currentUser || !authToken) {
+    if (bootResumeStatus === 'resuming') {
+      return <PortalBootSkeleton portal={bootHintPortal || 'infirmary'} />;
+    }
     return <AuthScreen onLoginSuccess={handleLoginSuccess} />;
   }
 
@@ -2793,6 +2966,10 @@ function AppContent() {
       <StorePortalView
         currentUser={currentUser}
         authToken={authToken || ''}
+        autoLoginEnabled={autoLoginEnabled}
+        autoLoginBusy={autoLoginBusy}
+        onToggleAutoLogin={handleToggleAutoLogin}
+        onRefreshSession={handleRefreshTrustedSession}
         onLogout={handleLogout}
         onBackToInfirmary={
           currentUser.role === 'admin' ? () => setShowStorePortal(false) : undefined
@@ -2869,14 +3046,9 @@ function AppContent() {
 
   return (
     <SmartAutocompleteProvider db={db}>
-    <div
-      data-density={density}
-      className={`min-h-screen flex flex-col bg-[#FAFAFA] text-zinc-950 selection:bg-zinc-900 selection:text-white ${
-        density === 'compact' ? 'density-compact' : ''
-      }`}
-    >
+    <div className="min-h-screen flex flex-col bg-[#F4F6F7] text-slate-900 selection:bg-[#D4F0E1] selection:text-[#14593C]">
       {/* DESKTOP HEADER */}
-      <header className="no-print hidden sm:flex sticky top-0 z-30 chrome-sticky bg-white border-b border-zinc-200/80 px-8 h-16 items-center justify-between gap-6">
+      <header className="no-print hidden sm:flex sticky top-0 z-40 chrome-sticky bg-white/90 backdrop-blur-md border-b border-slate-200/70 px-4 lg:px-8 h-16 items-center justify-between gap-2.5 lg:gap-6">
         {/* Zone 1: Official Crest + School Name */}
         <a
           href="#home"
@@ -2888,26 +3060,25 @@ function AppContent() {
               setActiveScreen('home');
             });
           }}
-          className="flex items-center gap-2.5 text-[15px] font-semibold tracking-tight text-zinc-950 whitespace-nowrap shrink-0 font-display min-w-0"
+          className="flex items-center gap-2 lg:gap-2.5 text-[15px] font-semibold tracking-tight text-zinc-950 whitespace-nowrap shrink-0 font-display min-w-0 hover:opacity-85 transition-opacity"
         >
           <img
             src={SCHOOL_LOGO_URL}
             onError={(e) => {
-              const target = e.currentTarget;
-              if (target.src !== SCHOOL_LOGO_FALLBACK_URL) {
-                target.src = SCHOOL_LOGO_FALLBACK_URL;
-              }
+              e.currentTarget.onerror = null;
+              e.currentTarget.src = SCHOOL_LOGO_FALLBACK_URL;
             }}
             alt={`${SCHOOL_NAME} logo`}
             className="h-9 w-auto object-contain shrink-0 sva-logo-crisp"
           />
-          <span className="truncate">{SCHOOL_NAME}</span>
+          <span className="hidden lg:inline truncate">{SCHOOL_NAME}</span>
+          <span className="lg:hidden truncate text-sm">Infirmary</span>
         </a>
 
         {/* Zone 2: Calm 5-Link Clinical Navigation Bar */}
         <nav
           aria-label="Primary navigation"
-          className="flex items-center justify-center gap-1.5 text-sm font-medium text-zinc-500 h-16"
+          className="flex items-center justify-center gap-0.5 lg:gap-1.5 text-xs lg:text-sm font-medium text-zinc-500 h-16 min-w-0"
         >
           <a
             href="#home"
@@ -2919,10 +3090,10 @@ function AppContent() {
                 setActiveScreen('home');
               });
             }}
-            className={`relative h-16 px-3 flex items-center transition-colors duration-150 whitespace-nowrap shrink-0 ${
+            className={`relative py-1.5 px-2 lg:px-3 flex items-center transition-colors duration-150 whitespace-nowrap shrink-0 ${
               effectiveScreen === 'home' || effectiveScreen === 'students'
-                ? 'text-zinc-950 font-semibold after:content-[""] after:absolute after:bottom-0 after:left-2.5 after:right-2.5 after:h-[2px] after:rounded-full after:bg-zinc-900'
-                : 'hover:text-zinc-900'
+                ? 'text-slate-900 font-semibold after:content-[""] after:absolute after:bottom-0 after:left-2 lg:after:left-2.5 after:right-2 lg:after:right-2.5 after:h-[2px] after:rounded-full after:bg-[#2E8B63]'
+                : 'hover:text-slate-900'
             }`}
           >
             Infirmary
@@ -2933,10 +3104,10 @@ function AppContent() {
               e.preventDefault();
               requestGuardedNavigation(() => openStudentSheet(homeSectionFilter));
             }}
-            className={`relative h-16 px-3 flex items-center transition-colors duration-150 whitespace-nowrap shrink-0 ${
+            className={`relative py-1.5 px-2 lg:px-3 flex items-center transition-colors duration-150 whitespace-nowrap shrink-0 ${
               effectiveScreen === 'student-sheet'
-                ? 'text-zinc-950 font-semibold after:content-[""] after:absolute after:bottom-0 after:left-2.5 after:right-2.5 after:h-[2px] after:rounded-full after:bg-zinc-900'
-                : 'hover:text-zinc-900'
+                ? 'text-slate-900 font-semibold after:content-[""] after:absolute after:bottom-0 after:left-2 lg:after:left-2.5 after:right-2 lg:after:right-2.5 after:h-[2px] after:rounded-full after:bg-[#2E8B63]'
+                : 'hover:text-slate-900'
             }`}
           >
             Vitals
@@ -2947,10 +3118,10 @@ function AppContent() {
               e.preventDefault();
               requestGuardedNavigation(() => setActiveScreen('daily-log'));
             }}
-            className={`relative h-16 px-3 flex items-center transition-colors duration-150 whitespace-nowrap shrink-0 ${
+            className={`relative py-1.5 px-2 lg:px-3 flex items-center transition-colors duration-150 whitespace-nowrap shrink-0 ${
               effectiveScreen === 'daily-log'
-                ? 'text-zinc-950 font-semibold after:content-[""] after:absolute after:bottom-0 after:left-2.5 after:right-2.5 after:h-[2px] after:rounded-full after:bg-zinc-900'
-                : 'hover:text-zinc-900'
+                ? 'text-slate-900 font-semibold after:content-[""] after:absolute after:bottom-0 after:left-2 lg:after:left-2.5 after:right-2 lg:after:right-2.5 after:h-[2px] after:rounded-full after:bg-[#2E8B63]'
+                : 'hover:text-slate-900'
             }`}
           >
             Daily Log
@@ -2961,13 +3132,14 @@ function AppContent() {
               e.preventDefault();
               requestGuardedNavigation(() => setActiveScreen('operations'));
             }}
-            className={`relative h-16 px-3 flex items-center transition-colors duration-150 whitespace-nowrap shrink-0 ${
+            className={`relative py-1.5 px-2 lg:px-3 flex items-center transition-colors duration-150 whitespace-nowrap shrink-0 ${
               effectiveScreen === 'operations'
-                ? 'text-zinc-950 font-semibold after:content-[""] after:absolute after:bottom-0 after:left-2.5 after:right-2.5 after:h-[2px] after:rounded-full after:bg-zinc-900'
-                : 'hover:text-zinc-900'
+                ? 'text-slate-900 font-semibold after:content-[""] after:absolute after:bottom-0 after:left-2 lg:after:left-2.5 after:right-2 lg:after:right-2.5 after:h-[2px] after:rounded-full after:bg-[#2E8B63]'
+                : 'hover:text-slate-900'
             }`}
           >
-            Stock &amp; Bills
+            <span className="lg:hidden">Stock</span>
+            <span className="hidden lg:inline">Stock &amp; Bills</span>
           </a>
           <a
             href="#programs"
@@ -2975,26 +3147,26 @@ function AppContent() {
               e.preventDefault();
               requestGuardedNavigation(() => openProgramsTab('hub'));
             }}
-            className={`relative h-16 px-3 flex items-center transition-colors duration-150 whitespace-nowrap shrink-0 ${
+            className={`relative py-1.5 px-2 lg:px-3 flex items-center transition-colors duration-150 whitespace-nowrap shrink-0 ${
               effectiveScreen === 'programs'
-                ? 'text-zinc-950 font-semibold after:content-[""] after:absolute after:bottom-0 after:left-2.5 after:right-2.5 after:h-[2px] after:rounded-full after:bg-zinc-900'
-                : 'hover:text-zinc-900'
+                ? 'text-slate-900 font-semibold after:content-[""] after:absolute after:bottom-0 after:left-2 lg:after:left-2.5 after:right-2 lg:after:right-2.5 after:h-[2px] after:rounded-full after:bg-[#2E8B63]'
+                : 'hover:text-slate-900'
             }`}
           >
             Programs
           </a>
         </nav>
 
-        {/* Zone 3: Quick Search Icon + Passes Indicator + Primary Action + Staff Menu */}
+        {/* Zone 3: Quick Search + Alerts + Primary Action + Staff Menu */}
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={() => setShowQuickJumpModal(true)}
-            aria-label="Quick search students, medicines, and pages (Ctrl+K)"
-            title="Quick Search (Ctrl+K)"
-            className="h-9 w-9 rounded-xl text-zinc-500 hover:text-zinc-950 hover:bg-zinc-100 transition-colors duration-150 flex items-center justify-center shrink-0 cursor-pointer"
+            aria-label="Quick search students, medicines, and pages"
+            title="Quick Search"
+            className="h-9 w-9 rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-100 border border-slate-200/70 bg-white transition-colors flex items-center justify-center shrink-0 cursor-pointer"
           >
-            <Search className="w-4 h-4" />
+            <Search className="w-4 h-4 shrink-0" />
           </button>
 
           <button
@@ -3003,31 +3175,21 @@ function AppContent() {
             onClick={() => setShowIncomingDispatches(true)}
             aria-label={bellTooltipText}
             title={bellTooltipText}
-            className={`h-9 px-2.5 text-xs font-semibold rounded-xl transition-colors duration-150 flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`h-9 ${
+              activeAlertCount > 0 ? 'px-2.5 gap-1.5' : 'w-9 justify-center'
+            } text-xs font-semibold rounded-xl transition-colors duration-150 flex items-center whitespace-nowrap shrink-0 cursor-pointer ${
               activeAlertCount > 0
-                ? activeMenstrualAlertCount > 0 && activeOngoingAlertCount === 0
-                  ? 'bg-rose-50 text-rose-900 border border-rose-200 hover:bg-rose-100'
-                  : 'bg-amber-50 text-amber-900 border border-amber-300 hover:bg-amber-100'
-                : 'text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100'
+                ? 'bg-white text-slate-700 border border-slate-200/80 hover:bg-slate-50'
+                : 'bg-white text-slate-500 border border-slate-200/70 hover:text-slate-900 hover:bg-slate-100'
             }`}
           >
             <Bell
               className={`w-4 h-4 ${
-                activeAlertCount > 0
-                  ? activeMenstrualAlertCount > 0 && activeOngoingAlertCount === 0
-                    ? 'text-rose-600'
-                    : 'text-amber-600'
-                  : ''
+                activeAlertCount > 0 ? 'text-slate-700' : ''
               }`}
             />
             {activeAlertCount > 0 && (
-              <span
-                className={`tabular-nums text-xs font-semibold ${
-                  activeMenstrualAlertCount > 0 && activeOngoingAlertCount === 0
-                    ? 'text-rose-900'
-                    : 'text-amber-900'
-                }`}
-              >
+              <span className="tabular-nums text-xs font-semibold text-slate-800">
                 {activeAlertCount}
               </span>
             )}
@@ -3044,17 +3206,15 @@ function AppContent() {
                 )
               )
             }
+            aria-label="Record New Visit"
             title="Record New Visit (Shortcut: N)"
-            className="h-9 px-3.5 text-xs font-semibold rounded-xl transition-colors duration-150 flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-zinc-900 text-white hover:bg-zinc-800 cursor-pointer"
+            className="h-9 w-9 rounded-xl transition-colors flex items-center justify-center shrink-0 bg-[#E4F5EC] text-[#14593C] border border-[#B0DEC5] hover:bg-[#D2EEDF] hover:text-[#0F462F] shadow-[0_1px_2px_rgba(46,139,99,0.08)] cursor-pointer"
           >
-            <Plus className="w-3.5 h-3.5 stroke-[2.25]" />
-            <span>Record Visit</span>
+            <Plus className="w-4 h-4 stroke-[2.25]" />
           </button>
 
           <StaffAccountMenu
             currentUser={currentUser}
-            density={density}
-            onChangeDensity={handleChangeDensity}
             onOpenQuickSearch={() => setShowQuickJumpModal(true)}
             onOpenExports={() => requestGuardedNavigation(() => setActiveScreen('sheets-setup'))}
             onOpenAdmin={
@@ -3064,66 +3224,69 @@ function AppContent() {
             onOpenAdminAudit={
               isAdmin ? () => requestGuardedNavigation(() => openAdminTab('audit')) : undefined
             }
+            autoLoginEnabled={autoLoginEnabled}
+            autoLoginBusy={autoLoginBusy}
+            onToggleAutoLogin={handleToggleAutoLogin}
             onLogout={() => requestGuardedNavigation(handleLogout)}
           />
         </div>
       </header>
 
       {/* MOBILE HEADER */}
-      <header className="no-print sm:hidden sticky top-0 z-40 chrome-sticky bg-white border-b border-zinc-200/80 px-4 h-14 flex items-center justify-between gap-2">
+      <header className="no-print sm:hidden sticky top-0 z-40 chrome-sticky bg-white/90 backdrop-blur-md border-b border-zinc-200/80 px-3.5 h-15 flex items-center justify-between gap-2">
         {activeScreen === 'new-visit' ? (
           <div className="flex items-center justify-between w-full gap-2">
             <button
               type="button"
               onClick={() => requestGuardedNavigation(() => setActiveScreen('home'))}
-              className="h-8 px-2.5 text-xs font-medium text-zinc-700 bg-zinc-100/80 rounded-lg flex items-center gap-1.5 active:bg-zinc-200 shrink-0"
+              className="h-10 px-3 text-xs font-medium text-zinc-700 bg-zinc-100/80 rounded-xl flex items-center gap-1.5 active:bg-zinc-200 shrink-0"
             >
-              <ArrowLeft className="w-3.5 h-3.5" />
+              <ArrowLeft className="w-4 h-4" />
               <span>Back</span>
             </button>
             <span className="text-xs font-semibold text-zinc-950 font-display truncate">
               Record Infirmary Visit
             </span>
-            <span className="w-8" />
+            <span className="w-10 shrink-0" />
           </div>
         ) : effectiveScreen === 'student-sheet' ? (
           <div className="flex items-center justify-between w-full gap-2">
             <button
               type="button"
               onClick={() => requestGuardedNavigation(() => setActiveScreen('home'))}
-              className="h-8 px-2.5 text-xs font-medium text-zinc-700 bg-zinc-100/80 rounded-lg flex items-center gap-1.5 active:bg-zinc-200 shrink-0"
+              className="h-10 px-3 text-xs font-medium text-zinc-700 bg-zinc-100/80 rounded-xl flex items-center gap-1.5 active:bg-zinc-200 shrink-0"
             >
-              <ArrowLeft className="w-3.5 h-3.5" />
+              <ArrowLeft className="w-4 h-4" />
               <span>Infirmary</span>
             </button>
             <span className="text-xs font-semibold text-zinc-950 font-display truncate">
               Vitals
             </span>
-            <span className="w-8" />
+            <span className="w-10 shrink-0" />
           </div>
         ) : effectiveScreen === 'sheets-setup' ? (
           <div className="flex items-center justify-between w-full gap-2">
             <button
               type="button"
-              onClick={() => setActiveScreen('home')}
-              className="h-8 px-2.5 text-xs font-medium text-zinc-700 bg-zinc-100/80 rounded-lg flex items-center gap-1.5 active:bg-zinc-200 shrink-0"
+              onClick={() => requestGuardedNavigation(() => setActiveScreen('home'))}
+              className="h-10 px-3 text-xs font-medium text-zinc-700 bg-zinc-100/80 rounded-xl flex items-center gap-1.5 active:bg-zinc-200 shrink-0"
             >
-              <ArrowLeft className="w-3.5 h-3.5" />
+              <ArrowLeft className="w-4 h-4" />
               <span>Infirmary</span>
             </button>
             <span className="text-xs font-semibold text-zinc-950 font-display truncate">
               {isAdmin ? 'Sheets, PDF & Excel' : 'PDF & Excel Sheets'}
             </span>
-            <span className="w-8" />
+            <span className="w-10 shrink-0" />
           </div>
         ) : effectiveScreen === 'admin-panel' ? (
           <div className="flex items-center justify-between w-full gap-2">
             <button
               type="button"
-              onClick={() => setActiveScreen('home')}
-              className="h-8 px-2.5 text-xs font-medium text-zinc-700 bg-zinc-100/80 rounded-lg flex items-center gap-1.5 active:bg-zinc-200 shrink-0"
+              onClick={() => requestGuardedNavigation(() => setActiveScreen('home'))}
+              className="h-10 px-3 text-xs font-medium text-zinc-700 bg-zinc-100/80 rounded-xl flex items-center gap-1.5 active:bg-zinc-200 shrink-0"
             >
-              <ArrowLeft className="w-3.5 h-3.5" />
+              <ArrowLeft className="w-4 h-4" />
               <span>Infirmary</span>
             </button>
             <span className="text-xs font-semibold text-zinc-950 font-display truncate">
@@ -3131,33 +3294,35 @@ function AppContent() {
             </span>
             <button
               type="button"
-              onClick={() => setActiveScreen('sheets-setup')}
+              onClick={() => requestGuardedNavigation(() => setActiveScreen('sheets-setup'))}
               aria-label="Open Google Sheets"
               title="Google Sheets"
-              className="h-8 px-2.5 text-xs font-medium text-zinc-700 bg-zinc-100/80 rounded-lg flex items-center gap-1 shrink-0"
+              className="h-10 w-10 text-xs font-medium text-zinc-700 bg-zinc-100/80 rounded-xl flex items-center justify-center shrink-0"
             >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <FileSpreadsheet className="w-4 h-4" />
             </button>
           </div>
         ) : activeScreen === 'students' && selectedProfileStudentId ? (
           <div className="flex items-center justify-between w-full gap-2">
             <button
               type="button"
-              onClick={() => setSelectedProfileStudentId(null)}
-              className="h-8 px-2.5 text-xs font-medium text-zinc-700 bg-zinc-100/80 rounded-lg flex items-center gap-1.5 active:bg-zinc-200 shrink-0"
+              onClick={() => requestGuardedNavigation(() => setSelectedProfileStudentId(null))}
+              className="h-10 px-3 text-xs font-medium text-zinc-700 bg-zinc-100/80 rounded-xl flex items-center gap-1.5 active:bg-zinc-200 shrink-0"
             >
-              <ArrowLeft className="w-3.5 h-3.5" />
+              <ArrowLeft className="w-4 h-4" />
               <span>Roster</span>
             </button>
-            <span className="text-xs font-semibold text-zinc-950 font-display truncate max-w-[170px]">
+            <span className="text-xs font-semibold text-zinc-950 font-display truncate max-w-[160px]">
               {formatStudentName(db.students.find((s) => s.student_id === selectedProfileStudentId)?.full_name) || 'Profile'}
             </span>
             <button
               type="button"
-              onClick={() => startNewVisitForStudent(selectedProfileStudentId)}
-              className="h-8 px-2.5 text-xs font-semibold text-white bg-zinc-900 rounded-lg active:bg-zinc-800 flex items-center gap-1 shrink-0"
+              onClick={() =>
+                requestGuardedNavigation(() => startNewVisitForStudent(selectedProfileStudentId))
+              }
+              className="h-10 px-3 text-xs font-semibold text-white bg-zinc-900 rounded-xl active:bg-zinc-800 flex items-center gap-1 shrink-0"
             >
-              <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+              <Plus className="w-4 h-4 stroke-[2.25]" />
               <span>Visit</span>
             </button>
           </div>
@@ -3167,22 +3332,22 @@ function AppContent() {
               href="#home"
               onClick={(e) => {
                 e.preventDefault();
-                setSelectedProfileStudentId(null);
-                setMobileHomeTab('roster');
-                setActiveScreen('home');
+                requestGuardedNavigation(() => {
+                  setSelectedProfileStudentId(null);
+                  setMobileHomeTab('roster');
+                  setActiveScreen('home');
+                });
               }}
               className="flex items-center gap-2.5 flex-1 min-w-0 pr-1"
             >
               <img
                 src={SCHOOL_LOGO_URL}
                 onError={(e) => {
-                  const target = e.currentTarget;
-                  if (target.src !== SCHOOL_LOGO_FALLBACK_URL) {
-                    target.src = SCHOOL_LOGO_FALLBACK_URL;
-                  }
+                  e.currentTarget.onerror = null;
+                  e.currentTarget.src = SCHOOL_LOGO_FALLBACK_URL;
                 }}
                 alt={`${SCHOOL_NAME} crest`}
-                className="h-9 w-auto object-contain shrink-0 sva-logo-crisp"
+                className="h-8 w-auto object-contain shrink-0 sva-logo-crisp"
               />
               <span className="text-sm font-semibold text-zinc-950 font-display tracking-tight truncate">
                 {SCHOOL_NAME}
@@ -3195,9 +3360,9 @@ function AppContent() {
                 onClick={() => setShowQuickJumpModal(true)}
                 aria-label="Quick search"
                 title="Quick search"
-                className="h-8 w-8 rounded-lg bg-white border border-zinc-200/80 flex items-center justify-center text-zinc-600 active:bg-zinc-100 transition-colors"
+                className="h-10 w-10 rounded-xl bg-white border border-zinc-200/80 flex items-center justify-center text-zinc-600 active:bg-zinc-100 transition-colors"
               >
-                <Search className="w-3.5 h-3.5" />
+                <Search className="w-4 h-4" />
               </button>
               <button
                 type="button"
@@ -3205,65 +3370,42 @@ function AppContent() {
                 onClick={() => setShowIncomingDispatches(true)}
                 aria-label={bellTooltipText}
                 title={bellTooltipText}
-                className={`relative h-8 min-w-[34px] px-2 rounded-lg border flex items-center justify-center gap-1 text-xs font-medium transition-colors ${
+                className={`relative h-10 min-w-[40px] px-2.5 rounded-xl border flex items-center justify-center gap-1 text-xs font-medium transition-colors ${
                   activeAlertCount > 0
-                    ? activeMenstrualAlertCount > 0 && activeOngoingAlertCount === 0
-                      ? 'bg-rose-50 text-rose-900 border-rose-200'
-                      : 'bg-amber-50 text-amber-900 border-amber-300'
+                    ? 'bg-zinc-100 text-zinc-950 border-zinc-200'
                     : 'bg-white text-zinc-500 border-zinc-200/80'
                 }`}
               >
                 <Bell
-                  className={`w-3.5 h-3.5 ${
-                    activeAlertCount > 0
-                      ? activeMenstrualAlertCount > 0 && activeOngoingAlertCount === 0
-                        ? 'text-rose-600'
-                        : 'text-amber-600'
-                      : 'text-zinc-500'
+                  className={`w-4 h-4 ${
+                    activeAlertCount > 0 ? 'text-zinc-900' : 'text-zinc-500'
                   }`}
                 />
                 {activeAlertCount > 0 && (
-                  <span
-                    className={`min-w-[18px] h-[18px] px-1 rounded-full text-white text-[10px] font-bold flex items-center justify-center tabular-nums ${
-                      activeMenstrualAlertCount > 0 && activeOngoingAlertCount === 0
-                        ? 'bg-rose-600'
-                        : 'bg-amber-600'
-                    }`}
-                  >
+                  <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#E4F5EC] text-[#14593C] border border-[#B0DEC5] text-[11px] font-bold flex items-center justify-center tabular-nums">
                     {activeAlertCount}
                   </span>
                 )}
               </button>
-              {isAdmin ? (
-                <button
-                  type="button"
-                  onClick={() => setActiveScreen('admin-panel')}
-                  aria-label="Admin Console"
-                  title="Admin Console"
-                  className="h-8 w-8 rounded-lg bg-white border border-zinc-200/80 flex items-center justify-center text-zinc-600 active:bg-zinc-100 transition-colors"
-                >
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setActiveScreen('sheets-setup')}
-                  aria-label="Download Protected Sheets"
-                  title="Download Protected Sheets"
-                  className="h-8 w-8 rounded-lg bg-white border border-zinc-200/80 flex items-center justify-center text-zinc-600 active:bg-zinc-100 transition-colors"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={handleLogout}
-                aria-label="Lock infirmary"
-                title="Lock infirmary"
-                className="h-8 w-8 rounded-lg bg-white border border-zinc-200/80 flex items-center justify-center text-zinc-500 active:bg-rose-50 active:text-rose-700 transition-colors"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-              </button>
+              <StaffAccountMenu
+                currentUser={currentUser}
+                triggerSize="mobile"
+                onOpenQuickSearch={() => setShowQuickJumpModal(true)}
+                onOpenExports={() =>
+                  requestGuardedNavigation(() => setActiveScreen('sheets-setup'))
+                }
+                onOpenAdmin={
+                  isAdmin ? () => requestGuardedNavigation(() => openAdminTab('users')) : undefined
+                }
+                onOpenShortcuts={() => setShowShortcutsModal(true)}
+                onOpenAdminAudit={
+                  isAdmin ? () => requestGuardedNavigation(() => openAdminTab('audit')) : undefined
+                }
+                autoLoginEnabled={autoLoginEnabled}
+                autoLoginBusy={autoLoginBusy}
+                onToggleAutoLogin={handleToggleAutoLogin}
+                onLogout={() => requestGuardedNavigation(handleLogout)}
+              />
             </div>
           </>
         )}
@@ -3274,10 +3416,10 @@ function AppContent() {
         <div
           role="status"
           data-testid="offline-resilience-banner"
-          className="no-print banner-enter bg-amber-50 border-b border-amber-200/90 text-amber-950 px-4 sm:px-8 py-2"
+          className="no-print banner-enter bg-zinc-100 border-b border-zinc-200/90 text-zinc-900 px-4 sm:px-8 py-2"
         >
           <div className="max-w-6xl mx-auto flex items-center justify-center gap-2 text-xs font-medium">
-            <WifiOff className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+            <WifiOff className="w-3.5 h-3.5 text-zinc-600 shrink-0" />
             <span>
               You appear to be offline. Background sync is paused — reconnect before saving new records.
             </span>
@@ -3297,15 +3439,15 @@ function AppContent() {
           <div
             role="alert"
             data-testid="sheets-sync-warning-banner"
-            className="banner-enter mb-4 px-4 py-3 rounded-xl bg-amber-50 border border-amber-300/90 text-amber-950 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            className="banner-enter mb-4 px-4 py-3 rounded-xl bg-white border border-zinc-200 text-zinc-900 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3"
           >
             <div className="flex items-start gap-2.5 min-w-0">
-              <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <AlertCircle className="w-4 h-4 text-zinc-600 shrink-0 mt-0.5" />
               <div className="min-w-0 space-y-0.5">
-                <p className="font-semibold text-amber-950">
+                <p className="font-semibold text-zinc-950">
                   Google Sheets backup is paused (write permission required)
                 </p>
-                <p className="text-amber-900/90 leading-relaxed">
+                <p className="text-zinc-600 leading-relaxed">
                   Entries are saved safely in this app
                   {sheetsSyncHealth.unsyncedVisitsCount > 0 || sheetsSyncHealth.unsyncedStockTxnsCount > 0 ? (
                     <>
@@ -3338,17 +3480,17 @@ function AppContent() {
                     type="button"
                     disabled={isRetryingSheetsSync}
                     onClick={() => void handleManualSheetsSync()}
-                    className="h-8 px-3 rounded-lg text-xs font-medium bg-white text-amber-950 border border-amber-300 hover:bg-amber-100/70 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors disabled:opacity-60 cursor-pointer"
+                    className="h-8 px-3 rounded-lg text-xs font-medium bg-white text-zinc-900 border border-zinc-200 hover:bg-zinc-50 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors disabled:opacity-60 cursor-pointer"
                   >
                     <RefreshCw
-                      className={`w-3.5 h-3.5 text-amber-700 ${isRetryingSheetsSync ? 'animate-spin' : ''}`}
+                      className={`w-3.5 h-3.5 text-zinc-600 ${isRetryingSheetsSync ? 'animate-spin' : ''}`}
                     />
                     <span>{isRetryingSheetsSync ? 'Checking...' : 'Retry Sync'}</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setActiveScreen('sheets-setup')}
-                    className="h-8 px-3 rounded-lg text-xs font-semibold bg-amber-900 text-white hover:bg-amber-800 whitespace-nowrap transition-colors cursor-pointer"
+                    className="h-8 px-3 rounded-lg text-xs font-semibold bg-zinc-900 text-white hover:bg-zinc-800 whitespace-nowrap transition-colors cursor-pointer"
                   >
                     Fix Sheets Setup
                   </button>
@@ -3357,7 +3499,7 @@ function AppContent() {
                 <button
                   type="button"
                   onClick={() => setActiveScreen('sheets-setup')}
-                  className="h-8 px-3 rounded-lg text-xs font-semibold bg-amber-900 text-white hover:bg-amber-800 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
+                  className="h-8 px-3 rounded-lg text-xs font-semibold bg-zinc-900 text-white hover:bg-zinc-800 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>Download Backup</span>
@@ -3395,7 +3537,7 @@ function AppContent() {
                 <h1 className="text-xl sm:text-2xl font-semibold text-zinc-950 font-display tracking-tight">
                   Infirmary
                 </h1>
-                <div className="flex items-center gap-2 text-xs text-zinc-400 tabular-nums">
+                <div className="flex items-center gap-2 text-xs text-zinc-500 tabular-nums">
                   <span>
                     {db.students.length} students · {todayEntries.length}{' '}
                     {todayEntries.length === 1 ? 'visit' : 'visits'} today
@@ -3406,7 +3548,7 @@ function AppContent() {
                       <button
                         type="button"
                         onClick={() => setActiveScreen('operations')}
-                        className="text-amber-700 hover:text-amber-900 font-medium hover:underline underline-offset-2 cursor-pointer"
+                        className="text-zinc-700 hover:text-zinc-950 font-medium hover:underline underline-offset-2 cursor-pointer"
                       >
                         {homeQuickSummary.totalStockAlerts} stock{' '}
                         {homeQuickSummary.totalStockAlerts === 1 ? 'alert' : 'alerts'}
@@ -3419,7 +3561,7 @@ function AppContent() {
                       <button
                         type="button"
                         onClick={() => setShowIncomingDispatches(true)}
-                        className="text-amber-700 hover:text-amber-900 font-medium hover:underline underline-offset-2 cursor-pointer"
+                        className="text-zinc-700 hover:text-zinc-950 font-medium hover:underline underline-offset-2 cursor-pointer"
                       >
                         {activeDispatches.length}{' '}
                         {activeDispatches.length === 1 ? 'pass' : 'passes'} waiting
@@ -3446,7 +3588,7 @@ function AppContent() {
                       : 'text-zinc-600 hover:text-zinc-950 hover:bg-zinc-200/60'
                   }`}
                 >
-                  <ListChecks className={`w-3.5 h-3.5 ${mobileHomeTab === 'bulk' ? 'text-white' : 'text-zinc-400'}`} />
+                  <ListChecks className={`w-3.5 h-3.5 ${mobileHomeTab === 'bulk' ? 'text-white' : 'text-zinc-500'}`} />
                   <span>{mobileHomeTab === 'bulk' ? 'Back to Desk' : 'Group Visit'}</span>
                 </button>
                 <button
@@ -3457,7 +3599,7 @@ function AppContent() {
                   }}
                   className="h-8 px-2.5 text-xs font-medium text-zinc-600 hover:text-zinc-950 hover:bg-zinc-200/60 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  <Users className="w-3.5 h-3.5 text-zinc-400" />
+                  <Users className="w-3.5 h-3.5 text-zinc-500" />
                   <span>Directory</span>
                 </button>
                 <button
@@ -3471,7 +3613,7 @@ function AppContent() {
                   }
                   className="h-8 px-2.5 text-xs font-medium text-zinc-600 hover:text-zinc-950 hover:bg-zinc-200/60 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  <Printer className="w-3.5 h-3.5 text-zinc-400" />
+                  <Printer className="w-3.5 h-3.5 text-zinc-500" />
                   <span>Print Today ({todayEntries.length})</span>
                 </button>
               </div>
@@ -3484,32 +3626,32 @@ function AppContent() {
               return (
                 <div
                   data-testid="desk-incoming-pass-banner"
-                  className="px-4 py-3 rounded-2xl bg-amber-50/75 border border-amber-300/90 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  className="px-4 py-3 rounded-2xl bg-white border border-zinc-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                 >
                   <div className="flex items-start sm:items-center gap-3 min-w-0">
-                    <div className="w-8 h-8 rounded-xl bg-amber-100 border border-amber-200/80 text-amber-800 flex items-center justify-center shrink-0">
-                      <Bell className="w-4 h-4 text-amber-700" />
+                    <div className="w-8 h-8 rounded-xl bg-zinc-100 text-zinc-700 flex items-center justify-center shrink-0">
+                      <Bell className="w-4 h-4 text-zinc-700" />
                     </div>
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
-                        <span className="font-semibold text-amber-950">
+                        <span className="font-semibold text-zinc-950">
                           Waiting Visit Pass
                         </span>
-                        <span aria-hidden="true" className="text-amber-400">·</span>
+                        <span aria-hidden="true" className="text-zinc-300">·</span>
                         <span className="font-semibold text-zinc-950">
                           {passName}
                         </span>
-                        <span className="tabular-nums text-amber-900/80">
+                        <span className="tabular-nums text-zinc-500">
                           ({latestPass.section} · #{latestPass.roll_number})
                         </span>
                         {activeDispatches.length > 1 && (
-                          <span className="font-medium text-amber-800">
+                          <span className="font-medium text-zinc-600">
                             · +{activeDispatches.length - 1} more waiting
                           </span>
                         )}
                       </div>
-                      <p className="text-xs text-amber-900/90 truncate mt-0.5">
-                        Reason: <strong className="font-medium text-amber-950">{latestPass.reason}</strong>
+                      <p className="text-xs text-zinc-600 leading-snug mt-0.5">
+                        Reason: <strong className="font-medium text-zinc-900">{latestPass.reason}</strong>
                         {latestPass.notes ? ` · ${latestPass.notes}` : ''}
                       </p>
                     </div>
@@ -3520,7 +3662,7 @@ function AppContent() {
                       <button
                         type="button"
                         onClick={() => setShowIncomingDispatches(true)}
-                        className="h-8 px-3 rounded-xl text-xs font-medium text-amber-950 bg-white border border-amber-300 hover:bg-amber-100/70 transition-colors cursor-pointer whitespace-nowrap"
+                        className="h-9 sm:h-8 px-3 rounded-xl text-xs font-medium text-zinc-800 bg-white border border-zinc-200 hover:bg-zinc-50 transition-colors cursor-pointer whitespace-nowrap"
                       >
                         View All ({activeDispatches.length})
                       </button>
@@ -3529,7 +3671,7 @@ function AppContent() {
                       type="button"
                       data-testid="desk-checkin-pass-btn"
                       onClick={() => handleAdmitDispatchedStudent(latestPass)}
-                      className="h-8 px-3.5 rounded-xl text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                      className="h-9 sm:h-8 px-3.5 rounded-xl text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                     >
                       <Check className="w-3.5 h-3.5 stroke-[2.25]" />
                       <span>Check In &amp; Log Visit</span>
@@ -3539,58 +3681,139 @@ function AppContent() {
               );
             })()}
 
+            {/* Sculpted Quick-Action Tiles (calm minimal focal point) */}
+            {mobileHomeTab !== 'bulk' && (
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <button
+                  type="button"
+                  onClick={() => startNewVisitForStudent('')}
+                  className="action-tile action-tile-accent group"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="text-[15px] font-semibold font-display tracking-tight">
+                      Record Visit
+                    </span>
+                    <Plus className="w-4 h-4 text-[#2E8B63] shrink-0" />
+                  </div>
+                  <div className="flex items-end justify-between gap-2 mt-4">
+                    <span className="action-tile-arrow" aria-hidden="true">
+                      <ArrowRight className="w-4 h-4" />
+                    </span>
+                    <span className="text-xs font-medium text-[#14593C]/80 hidden sm:inline">
+                      New entry
+                    </span>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setMobileHomeTab('bulk')}
+                  className="action-tile group"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="text-[15px] font-semibold font-display tracking-tight text-slate-900">
+                      Group Visit
+                    </span>
+                    <ListChecks className="w-4 h-4 text-slate-500 shrink-0" />
+                  </div>
+                  <div className="flex items-end justify-between gap-2 mt-4">
+                    <span className="action-tile-arrow" aria-hidden="true">
+                      <ArrowRight className="w-4 h-4" />
+                    </span>
+                    <span className="text-xs font-medium text-slate-500 hidden sm:inline">
+                      Multiple students
+                    </span>
+                  </div>
+                </button>
+
+                <div className="hidden lg:flex flex-col justify-between rounded-[20px] bg-white border border-slate-200/70 px-5 py-4 shadow-[0_1px_2px_rgba(15,23,42,0.02)]">
+                  <span className="text-xs font-medium text-slate-500">Seen today</span>
+                  <div className="flex items-baseline justify-between gap-2 mt-2">
+                    <span className="font-mono text-2xl font-medium text-slate-900 tabular-nums tracking-tight">
+                      {todayEntries.length}
+                    </span>
+                    <span className="text-xs text-slate-500 tabular-nums">
+                      {restingTodayEntries.length > 0
+                        ? `${restingTodayEntries.length} resting`
+                        : 'All clear'}
+                    </span>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveScreen('daily-log')}
+                  className="hidden lg:flex flex-col justify-between text-left rounded-[20px] bg-white border border-slate-200/70 hover:border-slate-300/80 px-5 py-4 shadow-[0_1px_2px_rgba(15,23,42,0.02)] hover:shadow-[0_6px_18px_-12px_rgba(15,23,42,0.14)] transition-all duration-150 cursor-pointer"
+                >
+                  <span className="text-xs font-medium text-slate-500">Active roster</span>
+                  <div className="flex items-baseline justify-between gap-2 mt-2 w-full">
+                    <span className="font-mono text-2xl font-medium text-slate-900 tabular-nums tracking-tight">
+                      {db.students.length}
+                    </span>
+                    <span className="text-xs font-medium text-slate-500 inline-flex items-center gap-1">
+                      Daily Log
+                      <ArrowRight className="w-3 h-3" />
+                    </span>
+                  </div>
+                </button>
+              </div>
+            )}
+
             {/* Live "Currently Resting in Infirmary" Bed Tracker Strip */}
             {restingTodayEntries.length > 0 && (
               <div
                 data-testid="desk-resting-bed-banner"
-                className="px-4 py-3 rounded-2xl bg-white border border-zinc-200/90 space-y-2.5"
+                className="px-4 py-3.5 rounded-[20px] bg-white border border-slate-200/75 space-y-3"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-zinc-900">
-                    <Clock className="w-3.5 h-3.5 text-zinc-500" />
+                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+                    <Clock className="w-3.5 h-3.5 text-[#2E8B63]" />
                     <span>
                       Resting in Infirmary ({restingTodayEntries.length}{' '}
                       {restingTodayEntries.length === 1 ? 'student' : 'students'})
                     </span>
                   </div>
-                  <span className="text-[11px] text-zinc-400 hidden sm:inline">
+                  <span className="text-xs text-slate-500 hidden sm:inline">
                     Mark &ldquo;Returned to Class&rdquo; when discharged from bed rest
                   </span>
                 </div>
-                <div className="divide-y divide-zinc-100">
+                <div className="divide-y divide-slate-100">
                   {restingTodayEntries.map(({ visit, student }) => {
                     const stuName = formatStudentName(student.full_name) || student.full_name;
                     return (
                       <div
                         key={visit.visit_id}
-                        className="py-2 first:pt-0 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                        className="py-2.5 first:pt-0 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
                       >
-                        <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
-                          <button
-                            type="button"
-                            onClick={() => openStudentProfile(student.student_id)}
-                            className="font-semibold text-zinc-950 hover:underline underline-offset-2 cursor-pointer"
-                          >
-                            {stuName}
-                          </button>
-                          <span className="tabular-nums text-zinc-500">
-                            ({student.section} · #{student.roll_number})
-                          </span>
-                          <span className="text-zinc-300">·</span>
-                          <span className="font-medium text-zinc-800">
-                            <FormattedClinicalText text={visit.reason} />
-                          </span>
-                          <span className="text-zinc-300">·</span>
-                          <span className="tabular-nums text-zinc-500">
-                            Since {formatTimeFromDatetime(visit.visit_datetime)}
-                          </span>
+                        <div className="min-w-0 flex items-center gap-3 text-xs">
+                          <DateBadge date={visit.visit_datetime} tone="green" size="sm" />
+                          <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            <button
+                              type="button"
+                              onClick={() => openStudentProfile(student.student_id)}
+                              className="font-semibold text-slate-900 hover:underline underline-offset-2 cursor-pointer"
+                            >
+                              {stuName}
+                            </button>
+                            <span className="tabular-nums text-slate-500">
+                              {student.section} · #{student.roll_number}
+                            </span>
+                            <span className="text-slate-300">·</span>
+                            <span className="font-medium text-slate-800">
+                              <FormattedClinicalText text={visit.reason} />
+                            </span>
+                            <span className="text-slate-300">·</span>
+                            <span className="tabular-nums text-slate-500">
+                              Since {formatTimeFromDatetime(visit.visit_datetime)}
+                            </span>
+                          </div>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
                           <button
                             type="button"
                             data-testid="desk-return-to-class-btn"
                             onClick={() => void handleUpdateVisitBedStatus(visit, 'returned')}
-                            className="h-7 px-3 rounded-lg text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                            className="h-9 sm:h-7 px-3 rounded-lg text-xs font-semibold text-[#14593C] bg-[#E4F5EC] border border-[#B0DEC5] hover:bg-[#D2EEDF] hover:text-[#0F462F] transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                           >
                             <Check className="w-3.5 h-3.5" />
                             <span>Returned to Class</span>
@@ -3621,9 +3844,9 @@ function AppContent() {
                       setSelectedProfileStudentId(null);
                       setActiveScreen('students');
                     }}
-                    className="h-8 px-2.5 text-xs font-medium text-zinc-700 bg-white border border-zinc-200/80 rounded-lg flex items-center gap-1.5 shrink-0 active:bg-zinc-100 whitespace-nowrap"
+                    className="h-9 px-3 text-xs font-medium text-zinc-700 bg-white border border-zinc-200/80 rounded-lg flex items-center gap-1.5 shrink-0 active:bg-zinc-100 whitespace-nowrap"
                   >
-                    <Users className="w-3.5 h-3.5 text-zinc-400" />
+                    <Users className="w-3.5 h-3.5 text-zinc-500" />
                     <span>Directory</span>
                   </button>
                   <button
@@ -3635,9 +3858,9 @@ function AppContent() {
                         entries: todayEntries,
                       })
                     }
-                    className="h-8 px-2.5 text-xs font-medium text-zinc-700 bg-white border border-zinc-200/80 rounded-lg flex items-center gap-1.5 shrink-0 active:bg-zinc-100 whitespace-nowrap"
+                    className="h-9 px-3 text-xs font-medium text-zinc-700 bg-white border border-zinc-200/80 rounded-lg flex items-center gap-1.5 shrink-0 active:bg-zinc-100 whitespace-nowrap"
                   >
-                    <Printer className="w-3.5 h-3.5 text-zinc-400" />
+                    <Printer className="w-3.5 h-3.5 text-zinc-500" />
                     <span>Print</span>
                   </button>
                 </div>
@@ -3729,13 +3952,13 @@ function AppContent() {
               {/* LEFT COLUMN (7 COLS): CLASS ROSTER WITH UNIFIED SEARCH & FILTER TOOLBAR */}
               <section
                 className={`${
-                  mobileHomeTab === 'roster' ? 'flex flex-col' : 'hidden lg:flex lg:flex-col'
-                } lg:col-span-7 lg:h-[calc(100vh-12.5rem)] lg:min-h-[560px] lg:max-h-[780px] bg-white border border-zinc-200/80 rounded-2xl overflow-hidden shadow-[0_1px_2px_rgba(0,0,0,0.03)]`}
+                  mobileHomeTab === 'roster' ? 'flex flex-col' : 'hidden sm:flex sm:flex-col'
+                } lg:col-span-7 sm:max-h-[600px] lg:max-h-[780px] lg:h-[calc(100vh-12.5rem)] lg:min-h-[560px] bg-white border border-zinc-200/80 rounded-2xl overflow-hidden`}
               >
                 {/* Unified Roster Header: Search + Class & Quick Filters */}
-                <div className="px-3.5 py-2.5 border-b border-zinc-200/80 bg-zinc-50/50 space-y-2 shrink-0">
+                <div className="px-4 py-3 border-b border-zinc-100 bg-white space-y-2.5 shrink-0">
                   <div className="relative">
-                    <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
                       id="home-student-search"
                       type="text"
@@ -3791,7 +4014,7 @@ function AppContent() {
                         type="button"
                         onClick={() => setHomeSearchQuery('')}
                         aria-label="Clear search"
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 text-zinc-400 hover:text-zinc-700 cursor-pointer"
+                        className="absolute right-1 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 cursor-pointer"
                       >
                         <X className="w-3.5 h-3.5" />
                       </button>
@@ -3809,7 +4032,7 @@ function AppContent() {
                         data-testid="home-recent-students-strip"
                         className="flex items-center gap-1.5 text-xs overflow-x-auto no-scrollbar pb-0.5"
                       >
-                        <span className="text-[11px] text-zinc-400 shrink-0">Recent:</span>
+                        <span className="text-xs font-medium text-zinc-500 shrink-0">Recent:</span>
                         {recentStudents.map((stu, rIdx) => {
                           const name = formatStudentName(stu.full_name) || stu.full_name;
                           return (
@@ -3848,43 +4071,49 @@ function AppContent() {
                         ]}
                         className="shrink-0 min-w-[116px] sm:min-w-[132px]"
                       />
-                      <button
-                        type="button"
-                        onClick={() => setRosterFilter('all')}
-                        className={`h-8 px-2 sm:px-2.5 text-xs font-medium rounded-lg transition-colors duration-100 whitespace-nowrap shrink-0 cursor-pointer ${
-                          rosterFilter === 'all'
-                            ? 'bg-white text-zinc-950 shadow-2xs border border-zinc-200/80 font-semibold'
-                            : 'text-zinc-500 hover:text-zinc-900'
-                        }`}
+                      <div
+                        role="group"
+                        aria-label="Filter roster students"
+                        className="inline-flex items-center gap-0.5 p-0.5 bg-zinc-200/60 rounded-lg shrink-0"
                       >
-                        All
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setRosterFilter('visited-today')}
-                        className={`h-8 px-2 sm:px-2.5 text-xs font-medium rounded-lg transition-colors duration-100 whitespace-nowrap shrink-0 cursor-pointer ${
-                          rosterFilter === 'visited-today'
-                            ? 'bg-white text-zinc-950 shadow-2xs border border-zinc-200/80 font-semibold'
-                            : 'text-zinc-500 hover:text-zinc-900'
-                        }`}
-                      >
-                        <span className="sm:hidden">Seen ({visitedTodayStudentIds.size})</span>
-                        <span className="hidden sm:inline">Seen Today ({visitedTodayStudentIds.size})</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setRosterFilter('health-notes')}
-                        className={`h-8 px-2 sm:px-2.5 text-xs font-medium rounded-lg transition-colors duration-100 whitespace-nowrap shrink-0 cursor-pointer ${
-                          rosterFilter === 'health-notes'
-                            ? 'bg-white text-zinc-950 shadow-2xs border border-zinc-200/80 font-semibold'
-                            : 'text-zinc-500 hover:text-zinc-900'
-                        }`}
-                      >
-                        Notes ({healthNoteByStudentId.size})
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => setRosterFilter('all')}
+                          className={`h-8 sm:h-7 px-2.5 text-xs font-medium rounded-md transition-colors duration-100 whitespace-nowrap shrink-0 cursor-pointer ${
+                            rosterFilter === 'all'
+                              ? 'bg-white text-zinc-950 shadow-2xs font-semibold'
+                              : 'text-zinc-600 hover:text-zinc-900'
+                          }`}
+                        >
+                          All
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setRosterFilter('visited-today')}
+                          className={`h-8 sm:h-7 px-2.5 text-xs font-medium rounded-md transition-colors duration-100 whitespace-nowrap shrink-0 cursor-pointer ${
+                            rosterFilter === 'visited-today'
+                              ? 'bg-white text-zinc-950 shadow-2xs font-semibold'
+                              : 'text-zinc-600 hover:text-zinc-900'
+                          }`}
+                        >
+                          <span className="sm:hidden">Seen ({visitedTodayStudentIds.size})</span>
+                          <span className="hidden sm:inline">Seen Today ({visitedTodayStudentIds.size})</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setRosterFilter('health-notes')}
+                          className={`h-8 sm:h-7 px-2.5 text-xs font-medium rounded-md transition-colors duration-100 whitespace-nowrap shrink-0 cursor-pointer ${
+                            rosterFilter === 'health-notes'
+                              ? 'bg-white text-zinc-950 shadow-2xs font-semibold'
+                              : 'text-zinc-600 hover:text-zinc-900'
+                          }`}
+                        >
+                          Notes ({healthNoteByStudentId.size})
+                        </button>
+                      </div>
                     </div>
 
-                    <span className="hidden sm:inline text-xs text-zinc-400 tabular-nums shrink-0">
+                    <span className="hidden sm:inline text-xs font-medium text-zinc-500 tabular-nums shrink-0">
                       {homeFilteredStudents.length} shown
                     </span>
                   </div>
@@ -3921,23 +4150,23 @@ function AppContent() {
                         <div
                           key={stu.student_id}
                           data-roster-idx={idx}
-                          className={`list-row-opt density-row group px-4 py-3 flex items-center justify-between gap-3 transition-colors duration-150 select-none ${
+                          className={`list-row-opt group px-4 py-3 flex items-center justify-between gap-3 transition-colors duration-150 select-none ${
                             isKeyHighlighted
-                              ? 'bg-zinc-100/80'
-                              : 'hover:bg-zinc-50 active:bg-zinc-100/70'
+                              ? 'bg-zinc-100'
+                              : 'hover:bg-zinc-50/80 active:bg-zinc-100/70'
                           }`}
                         >
                           <button
                             type="button"
                             aria-label={`Quick view health summary for ${displayName}, Roll ${stu.roll_number}`}
                             onClick={() => openStudentQuickDrawer(stu.student_id)}
-                            className="no-press flex items-center gap-3 min-w-0 flex-1 overflow-hidden text-left cursor-pointer rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-900/20"
+                            className="no-press flex items-center gap-3 min-w-0 flex-1 overflow-hidden text-left cursor-pointer rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-900/30"
                           >
                             <span
                               className={`w-7 h-7 rounded-lg tabular-nums text-xs font-medium flex items-center justify-center shrink-0 transition-colors duration-150 ${
                                 isKeyHighlighted
-                                  ? 'bg-zinc-900 text-white'
-                                  : 'bg-zinc-100 text-zinc-600 group-hover:bg-zinc-200/80 group-hover:text-zinc-900'
+                                  ? 'bg-[#E4F5EC] text-[#14593C] border border-[#B0DEC5]'
+                                  : 'bg-slate-100/90 text-slate-600 group-hover:bg-[#ECF8F1] group-hover:text-[#14593C]'
                               }`}
                             >
                               <HighlightedText text={stu.roll_number} query={homeSearchQuery} />
@@ -3947,7 +4176,7 @@ function AppContent() {
                                 <HighlightedText text={displayName} query={homeSearchQuery} />
                               </span>
 
-                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-zinc-400 mt-0.5">
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-zinc-500 mt-0.5">
                                 <span className="text-zinc-500">
                                   <HighlightedText text={stu.section} query={homeSearchQuery} />
                                 </span>
@@ -3983,7 +4212,10 @@ function AppContent() {
                                 {healthNote && (
                                   <>
                                     <span aria-hidden="true" className="text-zinc-300">·</span>
-                                    <span className="text-amber-700 font-medium truncate max-w-[200px] sm:max-w-[260px]">
+                                    <span
+                                      title={healthNote.condition_or_note}
+                                      className="text-zinc-700 font-medium truncate max-w-[200px] sm:max-w-[260px]"
+                                    >
                                       {healthNote.condition_or_note}
                                     </span>
                                   </>
@@ -3998,7 +4230,7 @@ function AppContent() {
                               onClick={() => openStudentProfile(stu.student_id)}
                               aria-label={`Open full profile for ${displayName}`}
                               title="Open full student profile"
-                              className="hidden sm:inline-flex h-8 px-2 text-xs font-medium text-zinc-500 hover:text-zinc-950 hover:bg-zinc-200/60 rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 items-center cursor-pointer opacity-0 group-hover:opacity-100 focus:opacity-100"
+                              className="hidden xl:inline-flex h-8 px-2.5 text-xs font-medium text-zinc-600 hover:text-zinc-950 hover:bg-zinc-100 rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 items-center cursor-pointer"
                             >
                               Profile
                             </button>
@@ -4006,7 +4238,7 @@ function AppContent() {
                               type="button"
                               onClick={() => startNewVisitForStudent(stu.student_id)}
                               aria-label={`Record visit for ${displayName}`}
-                              className="h-8 px-2.5 text-xs font-medium text-zinc-700 bg-zinc-100 hover:bg-zinc-900 hover:text-white active:bg-zinc-800 rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 flex items-center gap-1 cursor-pointer"
+                              className="h-9 sm:h-8 px-3 sm:px-2.5 text-xs font-medium text-slate-700 bg-slate-100/80 hover:bg-[#E4F5EC] hover:text-[#14593C] active:bg-[#D2EEDF] rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 flex items-center gap-1 cursor-pointer"
                             >
                               <Plus className="w-3.5 h-3.5" />
                               <span>Visit</span>
@@ -4020,7 +4252,7 @@ function AppContent() {
 
                 {/* Clean Roster Card Footer */}
                 {homeFilteredStudents.length > 0 && (
-                  <div className="px-4 py-2 border-t border-zinc-100 bg-zinc-50/70 flex items-center justify-between gap-3 shrink-0 text-xs">
+                  <div className="px-4 py-2.5 border-t border-zinc-100 bg-white flex items-center justify-between gap-3 shrink-0 text-xs">
                     <span className="text-zinc-500 tabular-nums">
                       Showing {Math.min(homeVisibleCount, homeFilteredStudents.length)} of {homeFilteredStudents.length}
                     </span>
@@ -4061,15 +4293,15 @@ function AppContent() {
               {/* RIGHT COLUMN (5 COLS): RECENT & TODAY'S INFIRMARY VISITS */}
               <section
                 className={`${
-                  mobileHomeTab === 'visits' ? 'flex flex-col' : 'hidden lg:flex lg:flex-col'
-                } lg:col-span-5 lg:h-[calc(100vh-12.5rem)] lg:min-h-[560px] lg:max-h-[780px] bg-white border border-zinc-200/80 rounded-2xl overflow-hidden shadow-[0_1px_2px_rgba(0,0,0,0.03)]`}
+                  mobileHomeTab === 'visits' ? 'flex flex-col' : 'hidden sm:flex sm:flex-col'
+                } lg:col-span-5 sm:max-h-[540px] lg:max-h-[780px] lg:h-[calc(100vh-12.5rem)] lg:min-h-[560px] bg-white border border-zinc-200/80 rounded-2xl overflow-hidden`}
               >
-                <div className="px-4 py-3 border-b border-zinc-200/80 bg-zinc-50/50 flex items-center justify-between gap-3 shrink-0">
+                <div className="px-4 py-3 border-b border-zinc-100 bg-white flex items-center justify-between gap-3 shrink-0">
                   <div className="flex items-baseline gap-2 min-w-0">
                     <h2 className="text-sm font-semibold text-zinc-950 font-display">
                       Recent Visits
                     </h2>
-                    <span className="text-xs text-zinc-400 tabular-nums">
+                    <span className="text-xs font-medium text-zinc-500 tabular-nums">
                       · {todayEntries.length} today
                     </span>
                   </div>
@@ -4077,14 +4309,14 @@ function AppContent() {
                   <button
                     type="button"
                     onClick={() => setActiveScreen('daily-log')}
-                    className="h-7 px-2.5 text-xs font-medium text-zinc-600 hover:text-zinc-950 bg-white border border-zinc-200/80 hover:bg-zinc-100 rounded-lg flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors duration-75 cursor-pointer"
+                    className="h-8 sm:h-7 px-2.5 text-xs font-medium text-zinc-600 hover:text-zinc-950 bg-white border border-zinc-200/80 hover:bg-zinc-100 rounded-lg flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors duration-75 cursor-pointer"
                   >
                     Daily Log
                     <ArrowRight className="w-3 h-3" />
                   </button>
                 </div>
 
-                <div className="divide-y divide-zinc-100 lg:flex-1 lg:overflow-y-auto enterprise-scroll overscroll-contain">
+                <div className="divide-y divide-zinc-100 sm:flex-1 sm:overflow-y-auto enterprise-scroll overscroll-contain">
                   {recentVisits.length === 0 ? (
                     <div className="py-16 px-6 text-center max-w-xs mx-auto space-y-3">
                       <div className="w-10 h-10 rounded-xl bg-zinc-100 text-zinc-500 flex items-center justify-center mx-auto">
@@ -4113,40 +4345,41 @@ function AppContent() {
                       return (
                         <div
                           key={visit.visit_id}
-                          className="density-row group px-4 py-3.5 space-y-2 hover:bg-zinc-50 active:bg-zinc-100/70 transition-colors duration-75 select-none"
+                          className="group px-4 py-3.5 space-y-2 hover:bg-zinc-50/80 active:bg-zinc-100/70 transition-colors duration-75 select-none"
                         >
-                          <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-start gap-3">
+                            <DateBadge date={visit.visit_datetime} size="sm" className="mt-0.5" />
                             <button
                               type="button"
                               onClick={() => openStudentQuickDrawer(student.student_id)}
                               aria-label={`Quick view health summary for ${displayName}`}
-                              className="space-y-1 min-w-0 flex-1 text-left cursor-pointer rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-900/20"
+                              className="space-y-1 min-w-0 flex-1 text-left cursor-pointer rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2E8B63]/30"
                             >
                               <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs">
-                                <span className="text-sm font-medium text-zinc-950 text-left">
+                                <span className="text-sm font-medium text-slate-900 text-left">
                                   {displayName}
                                 </span>
-                                <span className="text-zinc-300" aria-hidden="true">·</span>
-                                <span className="tabular-nums text-zinc-500">
+                                <span className="text-slate-300" aria-hidden="true">·</span>
+                                <span className="tabular-nums text-slate-500">
                                   {student.section} · #{student.roll_number}
                                 </span>
                               </div>
-                              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 tabular-nums text-xs text-zinc-400">
+                              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 tabular-nums text-xs text-slate-500">
                                 <span>
-                                  {extractDatePart(visit.visit_datetime)} · {formatTimeFromDatetime(visit.visit_datetime)}
+                                  {formatTimeFromDatetime(visit.visit_datetime)}
                                 </span>
-                                <span className="text-zinc-300" aria-hidden="true">·</span>
-                                <span className="font-medium text-zinc-500">
+                                <span className="text-slate-300" aria-hidden="true">·</span>
+                                <span className="font-medium text-slate-500">
                                   {formatShiftPeriodLabel(resolveVisitShiftPeriod(visit, db.settings), true)}
                                 </span>
                               </div>
 
-                              <p className="text-xs font-medium text-zinc-800 pt-0.5">
+                              <p className="text-xs font-medium text-slate-800 pt-0.5">
                                 <FormattedClinicalText text={visit.reason} />
                               </p>
-                              <p className="text-xs text-zinc-500 line-clamp-2 leading-relaxed">
+                              <p className="text-xs text-slate-500 line-clamp-2 leading-relaxed">
                                 <FormattedClinicalText text={visit.action_taken} /> ·{' '}
-                                <span className="text-zinc-700 font-medium">
+                                <span className="text-slate-700 font-medium">
                                   <FormattedClinicalText text={formatMedicineDisplay(visit)} />
                                 </span>
                               </p>
@@ -4169,7 +4402,7 @@ function AppContent() {
                                     ? 'Student is resting in infirmary bed — click to mark Returned to Class'
                                     : 'Mark student as resting in infirmary bed'
                                 }
-                                className={`h-7 px-2 text-xs font-medium rounded-lg inline-flex items-center gap-1 shrink-0 transition-colors duration-75 cursor-pointer ${
+                                className={`h-9 sm:h-7 px-2.5 sm:px-2 text-xs font-medium rounded-lg inline-flex items-center gap-1 shrink-0 transition-colors duration-75 cursor-pointer ${
                                   isVisitCurrentlyResting(visit)
                                     ? 'bg-zinc-900 text-white hover:bg-zinc-800 font-semibold'
                                     : 'text-zinc-500 hover:text-zinc-950 hover:bg-zinc-100'
@@ -4184,7 +4417,7 @@ function AppContent() {
                               onClick={() => startNewVisitForStudent(student.student_id, visit.reason)}
                               aria-label={`Log follow-up visit for ${displayName}`}
                               title="Log follow-up visit for this student"
-                              className="h-7 px-2 text-xs font-medium text-zinc-500 hover:text-zinc-950 hover:bg-zinc-100 rounded-lg inline-flex items-center gap-1 shrink-0 transition-colors duration-75 cursor-pointer"
+                              className="h-9 sm:h-7 px-2.5 sm:px-2 text-xs font-medium text-zinc-500 hover:text-zinc-950 hover:bg-zinc-100 rounded-lg inline-flex items-center gap-1 shrink-0 transition-colors duration-75 cursor-pointer"
                             >
                               <Plus className="w-3 h-3" />
                               Visit
@@ -4199,7 +4432,7 @@ function AppContent() {
                                 });
                               }}
                               aria-label={`Print visit slip for ${displayName}`}
-                              className="h-7 px-2 text-xs font-medium text-zinc-500 hover:text-zinc-950 hover:bg-zinc-100 rounded-lg inline-flex items-center gap-1 shrink-0 transition-colors duration-75 cursor-pointer"
+                              className="h-9 sm:h-7 px-2.5 sm:px-2 text-xs font-medium text-zinc-500 hover:text-zinc-950 hover:bg-zinc-100 rounded-lg inline-flex items-center gap-1 shrink-0 transition-colors duration-75 cursor-pointer"
                             >
                               <Printer className="w-3 h-3" />
                               Slip
@@ -4468,6 +4701,17 @@ function AppContent() {
             onDeleteMenstrualLog={handleDeleteMenstrualLog}
             onDownloadExcelSheet={handleDownloadExcelSheet}
             onDownloadMenstrualPdf={handleDownloadMenstrualPdf}
+            onOpenPrincipalReport={(month: string) =>
+              setPrintReportConfig({
+                type: 'monthly-principal-report',
+                report: buildMonthlyPrincipalReportData(db, month),
+                staffName:
+                  currentUser?.displayName ||
+                  (currentUser as unknown as { display_name?: string })?.display_name ||
+                  currentUser?.username ||
+                  undefined,
+              })
+            }
             onSelectStudent={(student) => openStudentProfile(student.student_id)}
             onOpenBulkDoctorVisit={openBulkDoctorVisit}
             initialTab={programsTargetTab}
@@ -4487,6 +4731,28 @@ function AppContent() {
             onPushFullBackup={isAdmin ? handlePushFullBackup : undefined}
             onDownloadExcelSheet={handleDownloadExcelSheet}
             onDownloadMenstrualPdf={handleDownloadMenstrualPdf}
+            onOpenPrincipalReport={(month: string) =>
+              setPrintReportConfig({
+                type: 'monthly-principal-report',
+                report: buildMonthlyPrincipalReportData(db, month),
+                staffName:
+                  currentUser?.displayName ||
+                  (currentUser as unknown as { display_name?: string })?.display_name ||
+                  currentUser?.username ||
+                  undefined,
+              })
+            }
+            onOpenBursarReport={(month: string) =>
+              setPrintReportConfig({
+                type: 'monthly-bursar-stock-report',
+                report: buildBursarMonthlyStockReport(db, month),
+                staffName:
+                  currentUser?.displayName ||
+                  (currentUser as unknown as { display_name?: string })?.display_name ||
+                  currentUser?.username ||
+                  undefined,
+              })
+            }
             onDownloadImportTemplate={handleDownloadImportTemplate}
             onPreviewExcelImport={handlePreviewExcelImport}
             onCommitExcelImport={handleCommitExcelImport}
@@ -4525,8 +4791,8 @@ function AppContent() {
       </main>
 
       {/* FOOTER: QUIET DESKTOP FOOTER */}
-      <footer className="no-print hidden sm:block border-t border-zinc-200/80 px-4 sm:px-8 py-4 mt-6 sm:mt-10">
-        <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-4 text-xs text-zinc-400">
+      <footer className="no-print hidden sm:block border-t border-zinc-200/80 px-4 sm:px-8 py-4 mt-6 sm:mt-10 bg-white/60">
+        <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-4 text-xs text-zinc-500">
           <span>{SCHOOL_NAME} · School Infirmary</span>
           <div className="flex items-center gap-5">
             {isAdmin && (
@@ -4536,7 +4802,7 @@ function AppContent() {
                 className={`inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
                   effectiveScreen === 'admin-panel'
                     ? 'text-zinc-900 font-semibold'
-                    : 'text-zinc-500 hover:text-zinc-900'
+                    : 'text-zinc-500 hover:text-zinc-950'
                 }`}
               >
                 <ShieldCheck className="w-3.5 h-3.5" />
@@ -4549,7 +4815,7 @@ function AppContent() {
               className={`inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
                 effectiveScreen === 'sheets-setup'
                   ? 'text-zinc-900 font-semibold'
-                  : 'text-zinc-500 hover:text-zinc-900'
+                  : 'text-zinc-500 hover:text-zinc-950'
               }`}
             >
               {isAdmin ? (
@@ -4568,13 +4834,13 @@ function AppContent() {
         </div>
       </footer>
 
-      {/* MOBILE FIXED 5-ITEM BOTTOM NAVIGATION BAR */}
+      {/* MOBILE FLOATING FROSTED GLASS 5-ITEM NAVIGATION PILL */}
       {activeScreen !== 'new-visit' && (
         <nav
           aria-label="Mobile Bottom Navigation"
-          className="no-print sm:hidden fixed bottom-0 inset-x-0 z-40 chrome-sticky bg-white border-t border-zinc-200/80 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] pt-1.5"
+          className="no-print sm:hidden fixed inset-x-3 bottom-[max(0.65rem,env(safe-area-inset-bottom,0px))] z-40 chrome-sticky mobile-nav-pill rounded-[26px] px-1.5 py-1.5"
         >
-          <div className="grid grid-cols-5 items-center px-1">
+          <div className="grid grid-cols-5 items-center">
             <button
               type="button"
               onClick={() =>
@@ -4586,20 +4852,20 @@ function AppContent() {
               }
               className={`flex flex-col items-center justify-center py-1 px-0.5 rounded-xl transition-colors duration-150 ${
                 activeScreen === 'home' || activeScreen === 'students'
-                  ? 'text-zinc-950 font-semibold'
-                  : 'text-zinc-400 hover:text-zinc-700'
+                  ? 'text-zinc-900 font-semibold'
+                  : 'text-zinc-500 hover:text-zinc-800'
               }`}
             >
               <div
-                className={`p-1 rounded-lg transition-colors duration-150 ${
+                className={`px-2.5 py-1 rounded-lg transition-colors duration-150 ${
                   activeScreen === 'home' || activeScreen === 'students'
-                    ? 'bg-zinc-100 text-zinc-950'
+                    ? 'bg-[#ECF8F1] text-[#14593C]'
                     : ''
                 }`}
               >
                 <Home className="w-5 h-5" />
               </div>
-              <span className="text-[10px] leading-tight mt-0.5 whitespace-nowrap">Infirmary</span>
+              <span className="text-xs leading-tight mt-0.5 whitespace-nowrap">Infirmary</span>
             </button>
 
             <button
@@ -4607,23 +4873,23 @@ function AppContent() {
               onClick={() => requestGuardedNavigation(() => setActiveScreen('daily-log'))}
               className={`flex flex-col items-center justify-center py-1 px-0.5 rounded-xl transition-colors duration-150 relative ${
                 activeScreen === 'daily-log'
-                  ? 'text-zinc-950 font-semibold'
-                  : 'text-zinc-400 hover:text-zinc-700'
+                  ? 'text-[#14593C] font-semibold'
+                  : 'text-slate-500 hover:text-slate-800'
               }`}
             >
               <div
-                className={`p-1 rounded-lg relative transition-colors duration-150 ${
-                  activeScreen === 'daily-log' ? 'bg-zinc-100 text-zinc-950' : ''
+                className={`px-2.5 py-1 rounded-lg relative transition-colors duration-150 ${
+                  activeScreen === 'daily-log' ? 'bg-[#ECF8F1] text-[#14593C]' : ''
                 }`}
               >
                 <ClipboardList className="w-5 h-5" />
                 {todayEntries.length > 0 && (
-                  <span className="absolute -top-1 -right-1 px-1.5 min-w-[17px] h-[17px] bg-zinc-900 text-white text-[10px] font-semibold rounded-full flex items-center justify-center ring-2 ring-white">
+                  <span className="absolute -top-0.5 right-0.5 px-1.5 min-w-[18px] h-[18px] bg-[#E4F5EC] text-[#14593C] border border-[#B0DEC5] text-[11px] font-semibold rounded-full flex items-center justify-center ring-2 ring-white tabular-nums">
                     {todayEntries.length}
                   </span>
                 )}
               </div>
-              <span className="text-[10px] leading-tight mt-0.5 whitespace-nowrap">Daily Log</span>
+              <span className="text-xs leading-tight mt-0.5 whitespace-nowrap">Daily Log</span>
             </button>
 
             {/* Central Record Visit Action Button */}
@@ -4640,11 +4906,11 @@ function AppContent() {
                   )
                 }
                 aria-label="Record visit"
-                className="w-10 h-10 rounded-full bg-zinc-900 text-white shadow-sm flex items-center justify-center transition-colors duration-150 hover:bg-zinc-800"
+                className="w-11 h-11 rounded-full bg-[#E4F5EC] text-[#14593C] border border-[#B0DEC5] shadow-[0_2px_8px_rgba(46,139,99,0.12)] flex items-center justify-center transition-all duration-150 hover:bg-[#D2EEDF] hover:text-[#0F462F] active:scale-95"
               >
                 <Plus className="w-5 h-5 stroke-[2.25]" />
               </button>
-              <span className="text-[10px] font-medium text-zinc-700 leading-tight mt-0.5 whitespace-nowrap">
+              <span className="text-xs font-medium text-slate-700 leading-tight mt-0.5 whitespace-nowrap">
                 Record
               </span>
             </div>
@@ -4654,18 +4920,18 @@ function AppContent() {
               onClick={() => requestGuardedNavigation(() => openProgramsTab('hub'))}
               className={`flex flex-col items-center justify-center py-1 px-0.5 rounded-xl transition-colors duration-150 relative ${
                 effectiveScreen === 'programs'
-                  ? 'text-zinc-950 font-semibold'
-                  : 'text-zinc-400 hover:text-zinc-700'
+                  ? 'text-[#14593C] font-semibold'
+                  : 'text-slate-500 hover:text-slate-800'
               }`}
             >
               <div
-                className={`p-1 rounded-lg relative transition-colors duration-150 ${
-                  effectiveScreen === 'programs' ? 'bg-zinc-100 text-zinc-950' : ''
+                className={`px-2.5 py-1 rounded-lg relative transition-colors duration-150 ${
+                  effectiveScreen === 'programs' ? 'bg-[#ECF8F1] text-[#14593C]' : ''
                 }`}
               >
                 <Stethoscope className="w-5 h-5" />
               </div>
-              <span className="text-[10px] leading-tight mt-0.5 whitespace-nowrap">Programs</span>
+              <span className="text-xs leading-tight mt-0.5 whitespace-nowrap">Programs</span>
             </button>
 
             <button
@@ -4673,18 +4939,18 @@ function AppContent() {
               onClick={() => requestGuardedNavigation(() => setActiveScreen('operations'))}
               className={`flex flex-col items-center justify-center py-1 px-0.5 rounded-xl transition-colors duration-150 relative ${
                 effectiveScreen === 'operations'
-                  ? 'text-zinc-950 font-semibold'
-                  : 'text-zinc-400 hover:text-zinc-700'
+                  ? 'text-[#14593C] font-semibold'
+                  : 'text-slate-500 hover:text-slate-800'
               }`}
             >
               <div
-                className={`p-1 rounded-lg relative transition-colors duration-150 ${
-                  effectiveScreen === 'operations' ? 'bg-zinc-100 text-zinc-950' : ''
+                className={`px-2.5 py-1 rounded-lg relative transition-colors duration-150 ${
+                  effectiveScreen === 'operations' ? 'bg-[#ECF8F1] text-[#14593C]' : ''
                 }`}
               >
                 <Package className="w-5 h-5" />
               </div>
-              <span className="text-[10px] leading-tight mt-0.5 whitespace-nowrap">Stock</span>
+              <span className="text-xs leading-tight mt-0.5 whitespace-nowrap">Stock</span>
             </button>
           </div>
         </nav>
@@ -4746,7 +5012,7 @@ function AppContent() {
         title="Discard unsaved changes?"
         titleId="unsaved-changes-guard-title"
         subtitle="You have unsaved clinical notes or vitals on this screen."
-        icon={<AlertTriangle className="w-4 h-4 text-amber-700" />}
+        icon={<AlertTriangle className="w-4 h-4 text-zinc-700" />}
         maxWidthClass="max-w-md"
         footer={
           <div className="flex items-center justify-end gap-2">
@@ -4783,7 +5049,7 @@ function AppContent() {
         title="Session locking soon"
         titleId="idle-session-warning-title"
         subtitle="Protecting student health records on shared infirmary terminals"
-        icon={<Clock className="w-4 h-4 text-amber-700" />}
+        icon={<Clock className="w-4 h-4 text-zinc-700" />}
         maxWidthClass="max-w-md"
         footer={
           <div className="flex items-center justify-end gap-2">
@@ -4811,8 +5077,8 @@ function AppContent() {
             No activity has been detected recently. To keep student health records private, this
             terminal will lock automatically in:
           </p>
-          <div className="px-4 py-3 rounded-xl bg-amber-50/80 border border-amber-200/90 text-center">
-            <span className="text-2xl font-semibold text-amber-950 font-display tabular-nums">
+          <div className="px-4 py-3 rounded-xl bg-zinc-50 border border-zinc-200 text-center">
+            <span className="text-2xl font-semibold text-zinc-950 font-display tabular-nums">
               {formatCountdown(sessionWarningRemainingMs ?? 0)}
             </span>
           </div>

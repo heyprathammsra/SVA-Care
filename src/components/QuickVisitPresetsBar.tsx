@@ -61,6 +61,7 @@ export const QuickVisitPresetsBar: React.FC<QuickVisitPresetsBarProps> = ({
   const [presetRoute, setPresetRoute] = useState('Oral');
   const [presetError, setPresetError] = useState('');
   const [isSavingPreset, setIsSavingPreset] = useState(false);
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
 
   const triggerWrapRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -139,24 +140,33 @@ export const QuickVisitPresetsBar: React.FC<QuickVisitPresetsBarProps> = ({
   }, [isMenuOpen, updateMenuPosition]);
 
   useEffect(() => {
-    if (!isMenuOpen) return;
-    const handlePointerDown = (e: MouseEvent | TouchEvent) => {
+    if (!isMenuOpen) {
+      setPendingDeleteId(null);
+      return;
+    }
+    const handlePointerDown = (e: PointerEvent) => {
       const target = e.target as Node;
       if (triggerWrapRef.current?.contains(target)) return;
       if (menuPortalRef.current?.contains(target)) return;
       setIsMenuOpen(false);
     };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsMenuOpen(false);
+        searchInputRef.current?.focus();
+      }
+    };
     const handleScrollOrResize = (e: Event) => {
       if (e.target && menuPortalRef.current?.contains(e.target as Node)) return;
       updateMenuPosition();
     };
-    document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('touchstart', handlePointerDown, { passive: true });
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
     window.addEventListener('resize', handleScrollOrResize, { passive: true });
     window.addEventListener('scroll', handleScrollOrResize, { passive: true, capture: true });
     return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('touchstart', handlePointerDown);
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('resize', handleScrollOrResize);
       window.removeEventListener('scroll', handleScrollOrResize, { capture: true });
     };
@@ -164,8 +174,9 @@ export const QuickVisitPresetsBar: React.FC<QuickVisitPresetsBarProps> = ({
 
   const normalizePresetRouteOption = (r: string): string => {
     const clean = r.trim();
+    if (/otic|ear/i.test(clean)) return 'Otic (Ear Drops)';
     if (/ophthalmic|eye/i.test(clean)) return 'Ophthalmic (Eye Drops)';
-    if (/inhal|steam/i.test(clean)) return 'Inhalation';
+    if (/inhal|steam/i.test(clean)) return 'Inhalation / Steam';
     if (/topical|cutaneous/i.test(clean)) return 'Topical / Cutaneous';
     return 'Oral';
   };
@@ -254,6 +265,7 @@ export const QuickVisitPresetsBar: React.FC<QuickVisitPresetsBarProps> = ({
     setPresetError('');
     try {
       await onSaveCustomPresets(nextCustom);
+      setPendingDeleteId(null);
       if (activeTemplateId === presetId && onClearActivePreset) {
         onClearActivePreset();
       }
@@ -323,9 +335,9 @@ export const QuickVisitPresetsBar: React.FC<QuickVisitPresetsBarProps> = ({
                         <span className="text-xs font-semibold truncate">{tpl.label}</span>
                         {tpl.medicineStatus === 'given' && tpl.medicineName && (
                           <span
-                            className={`text-[10px] px-1.5 py-0.5 rounded font-medium truncate ${
+                            className={`text-[11px] px-1.5 py-0.5 rounded font-medium truncate ${
                               isSelected
-                                ? 'bg-white/15 text-zinc-100'
+                                ? 'bg-white/80 text-[#14593C] border border-[#B0DEC5]'
                                 : 'bg-zinc-100 text-zinc-600'
                             }`}
                           >
@@ -334,8 +346,8 @@ export const QuickVisitPresetsBar: React.FC<QuickVisitPresetsBarProps> = ({
                         )}
                       </div>
                       <p
-                        className={`text-[11px] truncate mt-0.5 ${
-                          isSelected ? 'text-zinc-300' : 'text-zinc-500'
+                        className={`text-xs truncate mt-0.5 ${
+                          isSelected ? 'text-[#14593C]/80' : 'text-zinc-500'
                         }`}
                       >
                         {tpl.reason} · {tpl.actionTaken}
@@ -343,26 +355,61 @@ export const QuickVisitPresetsBar: React.FC<QuickVisitPresetsBarProps> = ({
                     </button>
 
                     <div className="flex items-center gap-1 shrink-0">
-                      {isSelected && <Check className="w-3.5 h-3.5 shrink-0" />}
-                      {tpl.isCustom && (
-                        <button
-                          type="button"
-                          disabled={isSavingPreset}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void handleDeleteCustomPreset(tpl.id);
-                          }}
-                          aria-label={`Remove ${tpl.label} preset`}
-                          title="Remove custom preset"
-                          className={`p-1 rounded-md transition-colors cursor-pointer disabled:opacity-50 ${
-                            isSelected
-                              ? 'text-zinc-300 hover:text-white hover:bg-white/10'
-                              : 'text-zinc-400 hover:text-rose-600 hover:bg-rose-50'
-                          }`}
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
+                      {isSelected && pendingDeleteId !== tpl.id && (
+                        <Check className="w-3.5 h-3.5 shrink-0" />
                       )}
+                      {tpl.isCustom &&
+                        (pendingDeleteId === tpl.id ? (
+                          <div
+                            className="flex items-center gap-1"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <button
+                              type="button"
+                              disabled={isSavingPreset}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleDeleteCustomPreset(tpl.id);
+                              }}
+                              className="h-8 sm:h-7 px-2 rounded-md text-xs font-semibold bg-rose-600 text-white hover:bg-rose-700 transition-colors cursor-pointer disabled:opacity-50"
+                            >
+                              Remove
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isSavingPreset}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setPendingDeleteId(null);
+                              }}
+                              className={`h-8 sm:h-7 px-2 rounded-md text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                                isSelected
+                                  ? 'bg-white/80 text-[#14593C] hover:bg-white border border-[#B0DEC5]'
+                                  : 'bg-zinc-100 text-zinc-700 hover:bg-zinc-200'
+                              }`}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isSavingPreset}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setPendingDeleteId(tpl.id);
+                            }}
+                            aria-label={`Remove ${tpl.label} preset`}
+                            title="Remove custom preset"
+                            className={`w-9 h-9 sm:w-7 sm:h-7 rounded-md inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50 ${
+                              isSelected
+                                ? 'text-[#14593C]/75 hover:text-[#14593C] hover:bg-white/70'
+                                : 'text-zinc-500 hover:text-rose-600 hover:bg-rose-50'
+                            }`}
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        ))}
                     </div>
                   </div>
                 );
@@ -372,7 +419,7 @@ export const QuickVisitPresetsBar: React.FC<QuickVisitPresetsBarProps> = ({
                 <button
                   type="button"
                   onClick={() => handleOpenAddPreset(trimmedQuery)}
-                  className="w-full px-3 py-2 rounded-lg text-left text-xs font-medium text-zinc-900 bg-zinc-50 hover:bg-zinc-100 flex items-center justify-between gap-2 border-t border-zinc-100 mt-0.5 cursor-pointer"
+                  className="w-full px-3 py-2.5 sm:py-2 rounded-lg text-left text-xs font-medium text-zinc-900 bg-zinc-50 hover:bg-zinc-100 flex items-center justify-between gap-2 border-t border-zinc-100 mt-0.5 cursor-pointer"
                 >
                   <span className="flex items-center gap-1.5 min-w-0 truncate">
                     <Plus className="w-3.5 h-3.5 shrink-0" />
@@ -380,12 +427,12 @@ export const QuickVisitPresetsBar: React.FC<QuickVisitPresetsBarProps> = ({
                       Create new preset &ldquo;{trimmedQuery}&rdquo;
                     </span>
                   </span>
-                  <span className="text-[10px] text-zinc-400 shrink-0">Save preset</span>
+                  <span className="text-xs text-zinc-500 shrink-0">Save preset</span>
                 </button>
               )}
 
               {filteredTemplates.length === 0 && !trimmedQuery && (
-                <div className="px-3 py-2.5 text-xs text-zinc-400 text-center">
+                <div className="px-3 py-2.5 text-xs text-zinc-500 text-center">
                   No presets available
                 </div>
               )}
@@ -421,7 +468,7 @@ export const QuickVisitPresetsBar: React.FC<QuickVisitPresetsBarProps> = ({
 
       {/* Compact single-row searchable preset dropdown trigger */}
       <div ref={triggerWrapRef} className="relative">
-        <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+        <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
         <input
           ref={searchInputRef}
           type="text"
@@ -429,13 +476,11 @@ export const QuickVisitPresetsBar: React.FC<QuickVisitPresetsBarProps> = ({
           aria-label="Search or select a quick visit preset"
           value={isMenuOpen ? searchQuery : activeTemplate ? activeTemplate.label : searchQuery}
           onFocus={() => {
-            setSearchQuery('');
             setHighlightedIdx(0);
             setIsMenuOpen(true);
           }}
           onClick={() => {
             if (!isMenuOpen) {
-              setSearchQuery('');
               setHighlightedIdx(0);
               setIsMenuOpen(true);
             }
@@ -448,7 +493,6 @@ export const QuickVisitPresetsBar: React.FC<QuickVisitPresetsBarProps> = ({
           onKeyDown={(e) => {
             if (e.key === 'Escape') {
               setIsMenuOpen(false);
-              setSearchQuery('');
             } else if (e.key === 'ArrowDown') {
               e.preventDefault();
               if (!isMenuOpen) {
@@ -475,7 +519,7 @@ export const QuickVisitPresetsBar: React.FC<QuickVisitPresetsBarProps> = ({
             }
           }}
           placeholder={`Search or pick a preset (${allTemplates.length} templates, e.g. Fever, Scrape, Cold)...`}
-          className="w-full h-9 pl-8 pr-8 text-xs bg-white border border-zinc-200/90 rounded-xl text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 focus:ring-2 focus:ring-zinc-900/10"
+          className="w-full h-10 sm:h-9 pl-8 pr-10 text-xs bg-white border border-zinc-200/90 rounded-xl text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 focus:ring-2 focus:ring-zinc-900/10"
         />
         {activeTemplate && !isMenuOpen && onClearActivePreset ? (
           <button
@@ -485,7 +529,7 @@ export const QuickVisitPresetsBar: React.FC<QuickVisitPresetsBarProps> = ({
               onClearActivePreset();
               setSearchQuery('');
             }}
-            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-zinc-400 hover:text-zinc-700 cursor-pointer"
+            className="w-9 h-9 sm:w-7 sm:h-7 rounded-lg absolute right-1 top-1/2 -translate-y-1/2 inline-flex items-center justify-center text-zinc-500 hover:text-zinc-800 hover:bg-zinc-100 cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -499,13 +543,12 @@ export const QuickVisitPresetsBar: React.FC<QuickVisitPresetsBarProps> = ({
               if (isMenuOpen) {
                 setIsMenuOpen(false);
               } else {
-                setSearchQuery('');
                 setHighlightedIdx(0);
                 setIsMenuOpen(true);
                 searchInputRef.current?.focus();
               }
             }}
-            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-zinc-400 hover:text-zinc-700 cursor-pointer"
+            className="w-9 h-9 sm:w-7 sm:h-7 rounded-lg absolute right-1 top-1/2 -translate-y-1/2 inline-flex items-center justify-center text-zinc-500 hover:text-zinc-800 hover:bg-zinc-100 cursor-pointer"
           >
             <ChevronDown
               className={`w-3.5 h-3.5 transition-transform duration-150 ${
@@ -528,7 +571,7 @@ export const QuickVisitPresetsBar: React.FC<QuickVisitPresetsBarProps> = ({
             <span className="text-xs font-semibold text-zinc-800">
               New Visit Preset
             </span>
-            <span className="text-[11px] text-zinc-500">
+            <span className="text-xs text-zinc-500">
               Saved for all visits
             </span>
           </div>
@@ -541,7 +584,7 @@ export const QuickVisitPresetsBar: React.FC<QuickVisitPresetsBarProps> = ({
             <div>
               <label
                 htmlFor={`${idPrefix}-label`}
-                className="block text-[11px] font-medium text-zinc-600 mb-1"
+                className="block text-xs font-medium text-zinc-600 mb-1"
               >
                 Preset Name *
               </label>
@@ -560,7 +603,7 @@ export const QuickVisitPresetsBar: React.FC<QuickVisitPresetsBarProps> = ({
             <div>
               <label
                 htmlFor={`${idPrefix}-reason`}
-                className="block text-[11px] font-medium text-zinc-600 mb-1"
+                className="block text-xs font-medium text-zinc-600 mb-1"
               >
                 Reason for Visit *
               </label>
@@ -580,7 +623,7 @@ export const QuickVisitPresetsBar: React.FC<QuickVisitPresetsBarProps> = ({
             <div>
               <label
                 htmlFor={`${idPrefix}-action`}
-                className="block text-[11px] font-medium text-zinc-600 mb-1"
+                className="block text-xs font-medium text-zinc-600 mb-1"
               >
                 Care Provided / Action Taken *
               </label>
@@ -600,7 +643,7 @@ export const QuickVisitPresetsBar: React.FC<QuickVisitPresetsBarProps> = ({
             <div>
               <label
                 htmlFor={`${idPrefix}-obs`}
-                className="block text-[11px] font-medium text-zinc-600 mb-1"
+                className="block text-xs font-medium text-zinc-600 mb-1"
               >
                 Observations (Optional)
               </label>
@@ -617,7 +660,7 @@ export const QuickVisitPresetsBar: React.FC<QuickVisitPresetsBarProps> = ({
 
           <div className="pt-1 border-t border-zinc-200/70 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] font-medium text-zinc-600">
+              <span className="text-xs font-medium text-zinc-600">
                 Include Medicine in Preset?
               </span>
               <div className="inline-flex items-center gap-1 p-0.5 bg-zinc-200/70 rounded-lg text-xs">
@@ -700,8 +743,9 @@ export const QuickVisitPresetsBar: React.FC<QuickVisitPresetsBarProps> = ({
                     options={[
                       { value: 'Oral', label: 'Oral' },
                       { value: 'Topical / Cutaneous', label: 'Topical' },
-                      { value: 'Inhalation', label: 'Inhalation' },
+                      { value: 'Inhalation / Steam', label: 'Inhalation' },
                       { value: 'Ophthalmic (Eye Drops)', label: 'Eye Drops' },
+                      { value: 'Otic (Ear Drops)', label: 'Ear Drops' },
                     ]}
                     className="w-full"
                   />
@@ -718,7 +762,7 @@ export const QuickVisitPresetsBar: React.FC<QuickVisitPresetsBarProps> = ({
                 setShowAddPreset(false);
                 setPresetError('');
               }}
-              className="h-8 px-3 text-xs font-medium text-zinc-600 hover:text-zinc-900 bg-white border border-zinc-200/90 rounded-lg cursor-pointer disabled:opacity-50"
+              className="h-9 sm:h-8 px-3.5 sm:px-3 text-xs font-medium text-zinc-600 hover:text-zinc-900 bg-white border border-zinc-200/90 rounded-lg cursor-pointer disabled:opacity-50"
             >
               Cancel
             </button>
@@ -726,7 +770,7 @@ export const QuickVisitPresetsBar: React.FC<QuickVisitPresetsBarProps> = ({
               type="button"
               disabled={isSavingPreset}
               onClick={() => void handleSaveCustomPreset()}
-              className="h-8 px-3.5 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              className="h-9 sm:h-8 px-4 sm:px-3.5 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               <Check className="w-3.5 h-3.5" />
               <span>{isSavingPreset ? 'Saving...' : 'Save Preset'}</span>

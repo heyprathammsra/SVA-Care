@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { matchesFuzzySearch } from '../utils/fuzzySearch';
 import {
   ClipboardCheck,
   Search,
@@ -8,6 +9,7 @@ import {
   AlertCircle,
   CheckCircle2,
   UserCheck,
+  X,
 } from 'lucide-react';
 import {
   calculateBmi,
@@ -21,6 +23,7 @@ import {
 } from '../utils/nurseLogic';
 import { getTodayLocalDateString } from '../utils/seedData';
 import { CustomSelect } from './CustomSelect';
+import { DateTimePicker } from './DateTimePicker';
 import { ModalDialog } from './ModalDialog';
 import type { ProgramsActionResult } from './ProgramsWorkspaceView';
 import { SmartAutocompleteInput, SmartAutocompleteTextarea } from './SmartAutocomplete';
@@ -166,14 +169,14 @@ export const AnnualCheckupTab: React.FC<AnnualCheckupTabProps> = ({
           return false;
         }
         if (!q) return true;
-        return (
-          student.full_name.toLowerCase().includes(q) ||
-          student.section.toLowerCase().includes(q) ||
-          student.roll_number.toLowerCase().includes(q) ||
-          (checkup?.doctor_remarks || '').toLowerCase().includes(q) ||
-          (checkup?.dental_status || '').toLowerCase().includes(q) ||
-          (checkup?.blood_group || '').toLowerCase().includes(q)
-        );
+        return matchesFuzzySearch(q, [
+          student.full_name,
+          student.section,
+          student.roll_number,
+          checkup?.doctor_remarks,
+          checkup?.dental_status,
+          checkup?.blood_group,
+        ]);
       });
   }, [classScopedStudents, checkupByStudentId, statusFilter, searchQuery]);
 
@@ -228,6 +231,20 @@ export const AnnualCheckupTab: React.FC<AnnualCheckupTabProps> = ({
     if (!stuId) {
       setFeedback({ type: 'error', text: 'Please select a student first.' });
       return;
+    }
+    if (heightCm.trim()) {
+      const h = Number(heightCm);
+      if (!Number.isFinite(h) || h < 30 || h > 250) {
+        setFeedback({ type: 'error', text: 'Height must be between 30 and 250 cm.' });
+        return;
+      }
+    }
+    if (weightKg.trim()) {
+      const w = Number(weightKg);
+      if (!Number.isFinite(w) || w < 5 || w > 200) {
+        setFeedback({ type: 'error', text: 'Weight must be between 5 and 200 kg.' });
+        return;
+      }
     }
     setBusy(true);
     setFeedback(null);
@@ -301,11 +318,7 @@ export const AnnualCheckupTab: React.FC<AnnualCheckupTabProps> = ({
     return activeStudents
       .filter((s) => {
         if (!q) return true;
-        return (
-          s.full_name.toLowerCase().includes(q) ||
-          s.section.toLowerCase().includes(q) ||
-          s.roll_number.toLowerCase().includes(q)
-        );
+        return matchesFuzzySearch(q, [s.full_name, s.section, s.roll_number]);
       })
       .slice(0, 25);
   }, [activeStudents, pickerQuery]);
@@ -314,24 +327,25 @@ export const AnnualCheckupTab: React.FC<AnnualCheckupTabProps> = ({
     <div className="space-y-4">
       {feedback && (
         <div
+          role={feedback.type === 'error' ? 'alert' : 'status'}
           className={`px-4 py-3 rounded-xl border text-xs font-medium flex items-center justify-between gap-3 ${
             feedback.type === 'success'
               ? 'bg-emerald-50/80 border-emerald-200 text-emerald-900'
               : 'bg-rose-50/90 border-rose-200 text-rose-900'
           }`}
         >
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-start gap-2 min-w-0">
             {feedback.type === 'success' ? (
-              <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+              <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
             ) : (
-              <AlertCircle className="w-4 h-4 text-rose-700 shrink-0" />
+              <AlertCircle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
             )}
-            <span className="truncate">{feedback.text}</span>
+            <span className="leading-snug">{feedback.text}</span>
           </div>
           <button
             type="button"
             onClick={() => setFeedback(null)}
-            className="text-xs font-medium opacity-70 hover:opacity-100 cursor-pointer shrink-0"
+            className="h-8 px-2 text-xs font-medium text-current opacity-80 hover:opacity-100 rounded-lg cursor-pointer shrink-0"
           >
             Dismiss
           </button>
@@ -346,10 +360,10 @@ export const AnnualCheckupTab: React.FC<AnnualCheckupTabProps> = ({
               Screened ({selectedYear})
             </div>
             <div className="mt-1 flex items-baseline gap-1.5">
-              <span className="text-xl sm:text-2xl font-semibold tracking-tight text-teal-800 font-display tabular-nums leading-none">
+              <span className="text-xl sm:text-2xl font-semibold tracking-tight text-zinc-950 font-display tabular-nums leading-none">
                 {metrics.screened}
               </span>
-              <span className="text-xs text-zinc-400 tabular-nums">
+              <span className="text-xs text-zinc-500 tabular-nums">
                 / {metrics.total}
               </span>
             </div>
@@ -366,7 +380,7 @@ export const AnnualCheckupTab: React.FC<AnnualCheckupTabProps> = ({
             <div className="text-xs font-medium text-zinc-500 whitespace-nowrap truncate">
               Parent Referrals
             </div>
-            <div className="mt-1 text-xl sm:text-2xl font-semibold tracking-tight text-amber-700 font-display tabular-nums leading-none">
+            <div className="mt-1 text-xl sm:text-2xl font-semibold tracking-tight text-slate-900 font-display tabular-nums leading-none">
               {metrics.referrals}
             </div>
           </div>
@@ -374,7 +388,7 @@ export const AnnualCheckupTab: React.FC<AnnualCheckupTabProps> = ({
         <div className="px-4 sm:px-5 py-2.5 bg-zinc-50/70 border-t border-zinc-100 flex items-center gap-3">
           <div className="flex-1 h-1.5 rounded-full bg-zinc-200/80 overflow-hidden">
             <div
-              className="h-full bg-teal-700 rounded-full transition-all duration-300"
+              className="h-full bg-zinc-900 rounded-full transition-all duration-300"
               style={{ width: `${metrics.pct}%` }}
             />
           </div>
@@ -388,14 +402,25 @@ export const AnnualCheckupTab: React.FC<AnnualCheckupTabProps> = ({
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2 flex-1">
           <div className="relative flex-1 min-w-[200px]">
-            <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
+              aria-label="Search annual checkup students"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search student, roll no, blood group, remarks..."
-              className="w-full h-10 pl-9 pr-3 rounded-xl border border-zinc-200/90 bg-white text-sm text-zinc-950 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900"
+              className={`w-full h-10 pl-9 ${searchQuery ? 'pr-9' : 'pr-3'} rounded-xl border border-zinc-200/90 bg-white text-sm text-zinc-950 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900`}
             />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="Clear checkup search"
+                className="absolute right-1 top-1/2 -translate-y-1/2 w-8 h-8 flex items-center justify-center rounded-lg text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
           <div className="w-32 shrink-0">
             <CustomSelect
@@ -492,7 +517,7 @@ export const AnnualCheckupTab: React.FC<AnnualCheckupTabProps> = ({
                         <button
                           type="button"
                           onClick={() => onSelectStudent(student)}
-                          className="text-sm font-semibold text-zinc-950 hover:text-teal-800 hover:underline text-left cursor-pointer"
+                          className="text-sm font-semibold text-zinc-950 hover:text-zinc-700 hover:underline text-left cursor-pointer"
                         >
                           {displayName}
                         </button>
@@ -510,7 +535,7 @@ export const AnnualCheckupTab: React.FC<AnnualCheckupTabProps> = ({
                             checkup.general_fitness === 'Referred' || checkup.parent_referral
                               ? 'text-amber-700'
                               : checkup.general_fitness === 'Needs Follow-up'
-                                ? 'text-orange-700'
+                                ? 'text-amber-700'
                                 : 'text-emerald-700'
                           }`}
                         >
@@ -518,7 +543,7 @@ export const AnnualCheckupTab: React.FC<AnnualCheckupTabProps> = ({
                           {checkup.parent_referral ? ' (Parent Referral)' : ''}
                         </span>
                       ) : (
-                        <span className="text-xs text-zinc-400">· Not screened yet</span>
+                        <span className="text-xs text-zinc-500">· Not screened yet</span>
                       )}
                     </div>
 
@@ -565,7 +590,7 @@ export const AnnualCheckupTab: React.FC<AnnualCheckupTabProps> = ({
                         )}
                       </div>
                     ) : (
-                      <div className="mt-1 text-xs text-zinc-400">
+                      <div className="mt-1 text-xs text-zinc-500">
                         Pending {selectedYear} annual physical examination
                       </div>
                     )}
@@ -588,7 +613,7 @@ export const AnnualCheckupTab: React.FC<AnnualCheckupTabProps> = ({
                         <button
                           type="button"
                           onClick={() => openModalForStudent(student, checkup)}
-                          className="h-8 px-3 text-xs font-medium text-zinc-700 bg-white hover:bg-zinc-50 border border-zinc-200/90 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                          className="h-9 sm:h-8 px-3 text-xs font-medium text-zinc-700 bg-white hover:bg-zinc-50 border border-zinc-200/90 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                         >
                           <Pencil className="w-3.5 h-3.5" />
                           <span>Edit</span>
@@ -597,7 +622,7 @@ export const AnnualCheckupTab: React.FC<AnnualCheckupTabProps> = ({
                           type="button"
                           onClick={() => setDeleteTarget(checkup)}
                           aria-label={`Delete checkup for ${displayName}`}
-                          className="h-8 w-8 text-zinc-400 hover:text-rose-600 hover:bg-rose-50 border border-transparent hover:border-rose-200 rounded-lg inline-flex items-center justify-center cursor-pointer transition-colors"
+                          className="h-9 w-9 sm:h-8 sm:w-8 text-zinc-500 hover:text-rose-600 hover:bg-rose-50 border border-transparent hover:border-rose-200 rounded-lg inline-flex items-center justify-center cursor-pointer transition-colors"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -606,7 +631,7 @@ export const AnnualCheckupTab: React.FC<AnnualCheckupTabProps> = ({
                       <button
                         type="button"
                         onClick={() => openModalForStudent(student, null)}
-                        className="h-8 px-3 text-xs font-medium text-zinc-700 bg-white hover:bg-zinc-50 border border-zinc-200/90 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                        className="h-9 sm:h-8 px-3 text-xs font-medium text-zinc-700 bg-white hover:bg-zinc-50 border border-zinc-200/90 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                       >
                         <UserCheck className="w-3.5 h-3.5" />
                         <span>Screen Student</span>
@@ -662,7 +687,7 @@ export const AnnualCheckupTab: React.FC<AnnualCheckupTabProps> = ({
                 Select Student *
               </label>
               <div className="relative mb-2">
-                <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   value={pickerQuery}
@@ -690,7 +715,7 @@ export const AnnualCheckupTab: React.FC<AnnualCheckupTabProps> = ({
                           · {stu.section} Roll {stu.roll_number}
                         </span>
                       </span>
-                      <span className={alreadyScreened ? 'text-emerald-700 font-medium' : 'text-zinc-400'}>
+                      <span className={alreadyScreened ? 'text-emerald-700 font-medium' : 'text-zinc-500'}>
                         {alreadyScreened ? 'Screened' : 'Pending'}
                       </span>
                     </button>
@@ -703,7 +728,7 @@ export const AnnualCheckupTab: React.FC<AnnualCheckupTabProps> = ({
           {prefilledFromVitalsDate && (
             <div
               data-testid="checkup-vitals-prefilled-badge"
-              className="px-3 py-2 rounded-xl bg-teal-50/80 border border-teal-200/80 text-xs text-teal-900 flex items-center justify-between gap-2"
+              className="px-3 py-2 rounded-xl bg-zinc-100/80 border border-zinc-200 text-xs text-zinc-800 flex items-center justify-between gap-2"
             >
               <span>
                 <strong className="font-semibold">Pre-filled from Vitals:</strong> Latest Height, Weight, or HB from{' '}
@@ -717,12 +742,12 @@ export const AnnualCheckupTab: React.FC<AnnualCheckupTabProps> = ({
               <label className="block text-xs font-medium text-zinc-700 mb-1.5">
                 Checkup Date *
               </label>
-              <input
-                type="date"
-                required
+              <DateTimePicker
+                mode="date"
+                ariaLabel="Checkup Date"
                 value={checkupDate}
-                onChange={(e) => setCheckupDate(e.target.value)}
-                className="w-full h-10 px-3 rounded-xl border border-zinc-200/90 bg-zinc-50/70 text-sm text-zinc-950 focus:bg-white focus:outline-none focus:border-zinc-900"
+                onChange={setCheckupDate}
+                required
               />
             </div>
             <div>

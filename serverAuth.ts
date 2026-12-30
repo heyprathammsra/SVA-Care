@@ -29,6 +29,14 @@ interface RateLimitBucket {
   lockedUntil: number;
 }
 
+export interface TrustedDeviceRecord {
+  tokenHash: string;
+  username: string;
+  uaHash: string;
+  createdAt: number;
+  lastUsedAt: number;
+}
+
 export interface SecurityAuditEvent {
   id: string;
   timestamp: string;
@@ -37,6 +45,9 @@ export interface SecurityAuditEvent {
     | 'login_failed'
     | 'login_lockout'
     | 'logout'
+    | 'auto_login_enabled'
+    | 'auto_login_resumed'
+    | 'auto_login_revoked'
     | 'rbac_blocked'
     | 'session_hijack_blocked'
     | 'password_rehashed'
@@ -93,7 +104,12 @@ export const SERVER_DEFAULT_USERS: AppUserRecord[] = [
   },
 ];
 
+const MAX_TRUSTED_DEVICES_PER_USER = 50;
+export const AUTO_LOGIN_COOKIE_NAME = 'sva_auto_login';
+const AUTO_LOGIN_COOKIE_MAX_AGE_SECONDS = 10 * 365 * 24 * 60 * 60; // 10 years until explicit sign out
+
 const sessions = new Map<string, SessionRecord>();
+const trustedDevices = new Map<string, TrustedDeviceRecord>();
 const streamTickets = new Map<string, StreamTicketRecord>();
 const loginBuckets = new Map<string, RateLimitBucket>();
 const apiRateBuckets = new Map<string, number[]>();
@@ -285,6 +301,30 @@ export function getSessionByToken(
   return record;
 }
 
+export function extendSessionLifetime(
+  token: string | undefined | null,
+  userAgent?: string | null
+): number | null {
+  const rec = getSessionByToken(token, userAgent);
+  if (!rec) return null;
+  const now = Date.now();
+  rec.lastActiveAt = now;
+  rec.expiresAt = now + SESSION_ABSOLUTE_TTL_MS;
+  return rec.expiresAt;
+}
+
+export function extendSessionLifetime(
+  token: string | undefined | null,
+  userAgent?: string | null
+): number | null {
+  const rec = getSessionByToken(token, userAgent);
+  if (!rec) return null;
+  const now = Date.now();
+  rec.lastActiveAt = now;
+  rec.expiresAt = now + SESSION_ABSOLUTE_TTL_MS;
+  return rec.expiresAt;
+}
+
 export function revokeSession(token: string | undefined | null): void {
   if (!token || typeof token !== 'string') return;
   sessions.delete(sha256Hex(token));
@@ -295,6 +335,270 @@ export function revokeSessionsForUsername(username: string): void {
   for (const [hash, rec] of sessions.entries()) {
     if (rec.user.username.toLowerCase() === lower) {
       sessions.delete(hash);
+    }
+  }
+}
+
+export function parseCookieHeader(cookieHeader?: string | null): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (!cookieHeader || typeof cookieHeader !== 'string') return result;
+  for (const segment of cookieHeader.split(';')) {
+    const trimmed = segment.trim();
+    if (!trimmed) continue;
+    const eqIndex = trimmed.indexOf('=');
+    if (eqIndex <= 0) continue;
+    const key = trimmed.slice(0, eqIndex).trim();
+    const rawVal = trimmed.slice(eqIndex + 1).trim();
+    if (!key) continue;
+    try {
+      result[key] = decodeURIComponent(rawVal);
+    } catch {
+      result[key] = rawVal;
+    }
+  }
+  return result;
+}
+
+export function buildAutoLoginCookieHeader(
+  tokenValue: string,
+  isHttps: boolean,
+  clear: boolean = false
+): string {
+  const baseAttrs = isHttps
+    ? 'HttpOnly; Path=/api/auth; SameSite=None; Secure; Partitioned'
+    : 'HttpOnly; Path=/api/auth; SameSite=Lax';
+  if (clear || !tokenValue) {
+    return `${AUTO_LOGIN_COOKIE_NAME}=; ${baseAttrs}; Max-Age=0`;
+  }
+  return `${AUTO_LOGIN_COOKIE_NAME}=${encodeURIComponent(tokenValue)}; ${baseAttrs}; Max-Age=${AUTO_LOGIN_COOKIE_MAX_AGE_SECONDS}`;
+}
+
+export function issueTrustedDeviceToken(
+  username: string,
+  userAgent?: string | null,
+  now: number = Date.now()
+): { token: string; tokenHash: string } {
+  const cleanUser = String(username || '').trim().toLowerCase();
+  const userRecords: TrustedDeviceRecord[] = [];
+  for (const rec of trustedDevices.values()) {
+    if (rec.username.toLowerCase() === cleanUser) {
+      userRecords.push(rec);
+    }
+  }
+  if (userRecords.length >= MAX_TRUSTED_DEVICES_PER_USER) {
+    userRecords.sort((a, b) => a.lastUsedAt - b.lastUsedAt);
+    const toEvict = userRecords.length - MAX_TRUSTED_DEVICES_PER_USER + 1;
+    for (let i = 0; i < toEvict; i++) {
+      trustedDevices.delete(userRecords[i].tokenHash);
+    }
+  }
+
+  const token = crypto.randomBytes(32).toString('hex');
+  const tokenHash = sha256Hex(token);
+  trustedDevices.set(tokenHash, {
+    tokenHash,
+    username: cleanUser,
+    uaHash: hashUserAgent(userAgent),
+    createdAt: now,
+    lastUsedAt: now,
+  });
+  return { token, tokenHash };
+}
+
+export function verifyTrustedDeviceToken(
+  token: string | undefined | null,
+  userAgent?: string | null,
+  now: number = Date.now()
+): { record: TrustedDeviceRecord; previousLastUsedAt: number } | null {
+  if (!token || typeof token !== 'string' || token.length < 32 || token.length > 128) {
+    return null;
+  }
+  const tokenHash = sha256Hex(token);
+  const record = trustedDevices.get(tokenHash);
+  if (!record) return null;
+  if (record.uaHash && typeof userAgent === 'string' && userAgent.trim().length > 0) {
+    const incomingUaHash = hashUserAgent(userAgent);
+    if (incomingUaHash && !timingSafeStringEqual(record.uaHash, incomingUaHash)) {
+      return null;
+    }
+  }
+  const previousLastUsedAt = record.lastUsedAt;
+  record.lastUsedAt = now;
+  return { record, previousLastUsedAt };
+}
+
+export function revokeTrustedDeviceToken(token: string | undefined | null): boolean {
+  if (!token || typeof token !== 'string') return false;
+  return trustedDevices.delete(sha256Hex(token));
+}
+
+export function revokeTrustedDevicesForUsername(username: string): number {
+  const lower = String(username || '').trim().toLowerCase();
+  if (!lower) return 0;
+  let removed = 0;
+  for (const [hash, rec] of trustedDevices.entries()) {
+    if (rec.username.toLowerCase() === lower) {
+      trustedDevices.delete(hash);
+      removed += 1;
+    }
+  }
+  return removed;
+}
+
+export function exportTrustedDevices(): TrustedDeviceRecord[] {
+  return Array.from(trustedDevices.values()).map((rec) => ({ ...rec }));
+}
+
+export function importTrustedDevices(records?: TrustedDeviceRecord[] | null): void {
+  trustedDevices.clear();
+  if (!Array.isArray(records)) return;
+  for (const rec of records) {
+    if (
+      rec &&
+      typeof rec.tokenHash === 'string' &&
+      /^[a-f0-9]{64}$/i.test(rec.tokenHash) &&
+      typeof rec.username === 'string' &&
+      rec.username.trim().length > 0
+    ) {
+      trustedDevices.set(rec.tokenHash, {
+        tokenHash: rec.tokenHash,
+        username: rec.username.trim().toLowerCase(),
+        uaHash: typeof rec.uaHash === 'string' ? rec.uaHash : '',
+        createdAt: typeof rec.createdAt === 'number' ? rec.createdAt : Date.now(),
+        lastUsedAt: typeof rec.lastUsedAt === 'number' ? rec.lastUsedAt : Date.now(),
+      });
+    }
+  }
+}
+
+export function parseCookieHeader(cookieHeader?: string | null): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (!cookieHeader || typeof cookieHeader !== 'string') return result;
+  for (const segment of cookieHeader.split(';')) {
+    const trimmed = segment.trim();
+    if (!trimmed) continue;
+    const eqIndex = trimmed.indexOf('=');
+    if (eqIndex <= 0) continue;
+    const key = trimmed.slice(0, eqIndex).trim();
+    const rawVal = trimmed.slice(eqIndex + 1).trim();
+    if (!key) continue;
+    try {
+      result[key] = decodeURIComponent(rawVal);
+    } catch {
+      result[key] = rawVal;
+    }
+  }
+  return result;
+}
+
+export function buildAutoLoginCookieHeader(
+  tokenValue: string,
+  isHttps: boolean,
+  clear: boolean = false
+): string {
+  const baseAttrs = isHttps
+    ? 'HttpOnly; Path=/api/auth; SameSite=None; Secure; Partitioned'
+    : 'HttpOnly; Path=/api/auth; SameSite=Lax';
+  if (clear || !tokenValue) {
+    return `${AUTO_LOGIN_COOKIE_NAME}=; ${baseAttrs}; Max-Age=0`;
+  }
+  return `${AUTO_LOGIN_COOKIE_NAME}=${encodeURIComponent(tokenValue)}; ${baseAttrs}; Max-Age=${AUTO_LOGIN_COOKIE_MAX_AGE_SECONDS}`;
+}
+
+export function issueTrustedDeviceToken(
+  username: string,
+  userAgent?: string | null,
+  now: number = Date.now()
+): { token: string; tokenHash: string } {
+  const cleanUser = String(username || '').trim().toLowerCase();
+  const userRecords: TrustedDeviceRecord[] = [];
+  for (const rec of trustedDevices.values()) {
+    if (rec.username.toLowerCase() === cleanUser) {
+      userRecords.push(rec);
+    }
+  }
+  if (userRecords.length >= MAX_TRUSTED_DEVICES_PER_USER) {
+    userRecords.sort((a, b) => a.lastUsedAt - b.lastUsedAt);
+    const toEvict = userRecords.length - MAX_TRUSTED_DEVICES_PER_USER + 1;
+    for (let i = 0; i < toEvict; i++) {
+      trustedDevices.delete(userRecords[i].tokenHash);
+    }
+  }
+
+  const token = crypto.randomBytes(32).toString('hex');
+  const tokenHash = sha256Hex(token);
+  trustedDevices.set(tokenHash, {
+    tokenHash,
+    username: cleanUser,
+    uaHash: hashUserAgent(userAgent),
+    createdAt: now,
+    lastUsedAt: now,
+  });
+  return { token, tokenHash };
+}
+
+export function verifyTrustedDeviceToken(
+  token: string | undefined | null,
+  userAgent?: string | null,
+  now: number = Date.now()
+): { record: TrustedDeviceRecord; previousLastUsedAt: number } | null {
+  if (!token || typeof token !== 'string' || token.length < 32 || token.length > 128) {
+    return null;
+  }
+  const tokenHash = sha256Hex(token);
+  const record = trustedDevices.get(tokenHash);
+  if (!record) return null;
+  if (record.uaHash && typeof userAgent === 'string' && userAgent.trim().length > 0) {
+    const incomingUaHash = hashUserAgent(userAgent);
+    if (incomingUaHash && !timingSafeStringEqual(record.uaHash, incomingUaHash)) {
+      return null;
+    }
+  }
+  const previousLastUsedAt = record.lastUsedAt;
+  record.lastUsedAt = now;
+  return { record, previousLastUsedAt };
+}
+
+export function revokeTrustedDeviceToken(token: string | undefined | null): boolean {
+  if (!token || typeof token !== 'string') return false;
+  return trustedDevices.delete(sha256Hex(token));
+}
+
+export function revokeTrustedDevicesForUsername(username: string): number {
+  const lower = String(username || '').trim().toLowerCase();
+  if (!lower) return 0;
+  let removed = 0;
+  for (const [hash, rec] of trustedDevices.entries()) {
+    if (rec.username.toLowerCase() === lower) {
+      trustedDevices.delete(hash);
+      removed += 1;
+    }
+  }
+  return removed;
+}
+
+export function exportTrustedDevices(): TrustedDeviceRecord[] {
+  return Array.from(trustedDevices.values()).map((rec) => ({ ...rec }));
+}
+
+export function importTrustedDevices(records?: TrustedDeviceRecord[] | null): void {
+  trustedDevices.clear();
+  if (!Array.isArray(records)) return;
+  for (const rec of records) {
+    if (
+      rec &&
+      typeof rec.tokenHash === 'string' &&
+      /^[a-f0-9]{64}$/i.test(rec.tokenHash) &&
+      typeof rec.username === 'string' &&
+      rec.username.trim().length > 0
+    ) {
+      trustedDevices.set(rec.tokenHash, {
+        tokenHash: rec.tokenHash,
+        username: rec.username.trim().toLowerCase(),
+        uaHash: typeof rec.uaHash === 'string' ? rec.uaHash : '',
+        createdAt: typeof rec.createdAt === 'number' ? rec.createdAt : Date.now(),
+        lastUsedAt: typeof rec.lastUsedAt === 'number' ? rec.lastUsedAt : Date.now(),
+      });
     }
   }
 }

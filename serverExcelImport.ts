@@ -369,8 +369,11 @@ async function extractSpreadsheetRows(
 
   const workbook = new ExcelJS.Workbook();
   try {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    await workbook.xlsx.load(buffer as any);
+    const arrayBuffer = buffer.buffer.slice(
+      buffer.byteOffset,
+      buffer.byteOffset + buffer.byteLength
+    ) as ArrayBuffer;
+    await workbook.xlsx.load(arrayBuffer);
   } catch {
     throw new Error(
       'Unable to read this .xlsx workbook. Make sure the file is a valid, unprotected Excel (.xlsx) spreadsheet.'

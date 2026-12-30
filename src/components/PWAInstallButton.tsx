@@ -19,8 +19,8 @@ export function PWAInstallButton({ variant = 'desktop' }: { variant?: 'desktop' 
         <button
           type="button"
           onClick={install}
-          aria-label="Install App"
-          className="h-8 px-2.5 rounded-lg bg-white border border-zinc-200/90 text-zinc-700 hover:text-zinc-950 hover:bg-zinc-50 text-xs font-medium flex items-center gap-1 transition-colors"
+          aria-label="Install Staff App"
+          className="h-10 px-3 rounded-lg bg-white border border-zinc-200/90 text-zinc-700 hover:text-zinc-950 hover:bg-zinc-50 text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
         >
           <Download className="w-3.5 h-3.5 text-zinc-500" />
           <span>Install</span>
@@ -32,7 +32,7 @@ export function PWAInstallButton({ variant = 'desktop' }: { variant?: 'desktop' 
       <button
         type="button"
         onClick={install}
-        aria-label="Install Infirmary App"
+        aria-label="Install Staff App"
         className="h-9 px-3 rounded-xl bg-white hover:bg-zinc-50 border border-zinc-200/90 text-zinc-700 hover:text-zinc-950 text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
       >
         <Smartphone className="w-3.5 h-3.5 text-zinc-500" />
@@ -51,7 +51,7 @@ export function PWAInstallButton({ variant = 'desktop' }: { variant?: 'desktop' 
           aria-label="Add to Home Screen"
           className={
             variant === 'mobile'
-              ? 'h-8 px-2 rounded-lg bg-white border border-zinc-200/90 text-zinc-700 text-xs font-medium flex items-center gap-1'
+              ? 'h-10 px-3 rounded-lg bg-white border border-zinc-200/90 text-zinc-700 text-xs font-medium flex items-center gap-1.5 cursor-pointer'
               : 'h-9 px-3 rounded-xl bg-white hover:bg-zinc-50 border border-zinc-200/90 text-zinc-700 text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer'
           }
         >
@@ -63,8 +63,8 @@ export function PWAInstallButton({ variant = 'desktop' }: { variant?: 'desktop' 
           open={showIOSGuide}
           onClose={() => setShowIOSGuide(false)}
           title="Add to iPhone / iPad"
-          subtitle="Install as standalone clinic app"
-          icon={<Smartphone className="w-4 h-4 text-teal-700" />}
+          subtitle="Install as a standalone staff app"
+          icon={<Smartphone className="w-4 h-4 text-zinc-700" />}
           maxWidthClass="max-w-sm"
           footer={
             <button
@@ -78,16 +78,16 @@ export function PWAInstallButton({ variant = 'desktop' }: { variant?: 'desktop' 
         >
           <div className="space-y-3 text-xs text-zinc-700 bg-zinc-50/70 p-4 rounded-xl border border-zinc-200/80">
             <div className="flex items-start gap-2.5">
-              <span className="font-semibold text-teal-700 tabular-nums">1.</span>
+              <span className="font-semibold text-zinc-700 tabular-nums">1.</span>
               <span className="leading-relaxed">
-                Tap the <Share className="w-3.5 h-3.5 inline mx-1 text-teal-700" />{' '}
+                Tap the <Share className="w-3.5 h-3.5 inline mx-1 text-zinc-700" />{' '}
                 <strong>Share</strong> button in the Safari bottom bar.
               </span>
             </div>
             <div className="flex items-start gap-2.5">
-              <span className="font-semibold text-teal-700 tabular-nums">2.</span>
+              <span className="font-semibold text-zinc-700 tabular-nums">2.</span>
               <span className="leading-relaxed">
-                Scroll down and tap <PlusSquare className="w-3.5 h-3.5 inline mx-1 text-teal-700" />{' '}
+                Scroll down and tap <PlusSquare className="w-3.5 h-3.5 inline mx-1 text-zinc-700" />{' '}
                 <strong>Add to Home Screen</strong>.
               </span>
             </div>

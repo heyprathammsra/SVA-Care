@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useDeferredValue, useEffect } from 'react';
+import React, { useState, useMemo, useDeferredValue, useEffect, useRef } from 'react';
 import {
   Search,
   Check,
@@ -45,6 +45,7 @@ import {
 } from '../utils/nurseLogic';
 import { getNowLocalDatetimeString, DEFAULT_STAFF_NAME } from '../utils/seedData';
 import { CustomSelect } from './CustomSelect';
+import { DateTimePicker } from './DateTimePicker';
 import { QuickVisitPresetsBar } from './QuickVisitPresetsBar';
 import { SmartAutocompleteInput } from './SmartAutocomplete';
 import { FormattedClinicalText } from './FormattedClinicalText';
@@ -168,8 +169,8 @@ const BULK_QUICK_ACTIONS = [
 
 function inferRouteFromInventory(med: Pick<MedicineInventoryRecord, 'name' | 'form_strength' | 'unit' | 'category'>): string {
   const text = `${med.name || ''} ${med.form_strength || ''} ${med.unit || ''} ${med.category || ''}`.toLowerCase();
-  if (/ear\s*drop|otic/.test(text)) return 'Otic (Ear)';
-  if (/eye\s*drop|ophthalmic/.test(text)) return 'Ophthalmic (Eye)';
+  if (/ear\s*drop|otic/.test(text)) return 'Otic (Ear Drops)';
+  if (/eye\s*drop|ophthalmic/.test(text)) return 'Ophthalmic (Eye Drops)';
   if (/inhal|steam|nebul|respule|rotacap/.test(text)) return 'Inhalation / Steam';
   if (
     (/oint|cream|lotion|topical|antiseptic|povidone|betadine|soframycin|calamine|burnol|bandage|gauze/.test(text) ||
@@ -520,8 +521,8 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
 
   const mapPresetRouteToBulkOption = (r: string): string => {
     const clean = String(r || '').trim();
-    if (/otic|ear/i.test(clean)) return 'Otic (Ear)';
-    if (/ophthalmic|eye/i.test(clean)) return 'Ophthalmic (Eye)';
+    if (/otic|ear/i.test(clean)) return 'Otic (Ear Drops)';
+    if (/ophthalmic|eye/i.test(clean)) return 'Ophthalmic (Eye Drops)';
     if (/inhal|steam/i.test(clean)) return 'Inhalation / Steam';
     if (/topical|cutaneous/i.test(clean)) return 'Topical / Cutaneous';
     return 'Oral';
@@ -585,6 +586,15 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
     setErrorMessage(null);
   };
 
+  const errorBannerRef = useRef<HTMLDivElement | null>(null);
+
+  const showValidationError = (msg: string) => {
+    setErrorMessage(msg);
+    requestAnimationFrame(() => {
+      errorBannerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+  };
+
   const submitBulkVisit = async () => {
     if (isSubmitting) return;
     setErrorMessage(null);
@@ -597,12 +607,12 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
       : stripRichFormatting(doctorName).trim();
 
     if (bulkMode === 'doctor' && !effectiveDoctorName) {
-      setErrorMessage('Please enter the visiting doctor name (or select an existing doctor session).');
+      showValidationError('Please enter the visiting doctor name (or select an existing doctor session).');
       return;
     }
 
     if (!stripRichFormatting(reason).trim()) {
-      setErrorMessage(
+      showValidationError(
         bulkMode === 'doctor'
           ? 'Please enter the chief complaint or reason for seeing the doctor.'
           : 'Please select or type the problem / reason for visit.'
@@ -610,7 +620,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
       return;
     }
     if (!stripRichFormatting(actionTaken).trim()) {
-      setErrorMessage(
+      showValidationError(
         bulkMode === 'doctor'
           ? 'Please enter the doctor prescription, advice, or care provided.'
           : 'Please select or type the care provided (or tap NA).'
@@ -618,7 +628,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
       return;
     }
     if (selectedIds.size === 0) {
-      setErrorMessage('Please select at least one student.');
+      showValidationError('Please select at least one student.');
       return;
     }
 
@@ -652,13 +662,13 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
     const remainingExtras = promotedPrimary ? validExtraLines.slice(1) : validExtraLines;
 
     if (medicineStatus === 'given' && !primaryHasName && !promotedPrimary) {
-      setErrorMessage('Please choose or enter a medicine name when Medicine Given is selected.');
+      showValidationError('Please choose or enter a medicine name when Medicine Given is selected.');
       return;
     }
     if (medicineStatus === 'given' && selectedMedicineRecord && !promotedPrimary) {
       const parsed = parseFractionalQuantity(medicineQty);
       if (parsed === null || parsed < 0) {
-        setErrorMessage('Enter a valid medicine quantity per student (e.g. 0, 0.05, 0.5, or 1).');
+        showValidationError('Enter a valid medicine quantity per student (e.g. 0, 0.05, 0.5, or 1).');
         return;
       }
     }
@@ -872,7 +882,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
               : `${savedSummary.count} ${savedSummary.count === 1 ? 'visit' : 'visits'} recorded!`}
           </h3>
           {savedSummary.isDoctorVisit && savedSummary.doctorName && (
-            <p className="text-xs font-medium text-teal-800">
+            <p className="text-xs font-medium text-zinc-700">
               Visiting Doctor: {savedSummary.doctorName}
             </p>
           )}
@@ -976,7 +986,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
         }
       }}
       data-testid="bulk-visit-panel"
-      className="space-y-4"
+      className="space-y-4 pb-20 sm:pb-2"
     >
       {/* Header Banner + Visit Type Switcher (Infirmary Group Visit vs Doctor Visit) */}
       <div className="bg-white border border-zinc-200/80 rounded-2xl p-4 sm:px-5 flex flex-wrap items-center justify-between gap-3">
@@ -1058,20 +1068,21 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
 
       {errorMessage && (
         <div
+          ref={errorBannerRef}
           role="alert"
           className="px-4 py-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs font-medium flex items-center justify-between gap-2"
         >
-          <span className="flex items-center gap-2">
+          <span className="flex items-center gap-2 min-w-0">
             <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
             <span>{errorMessage}</span>
           </span>
           <button
             type="button"
             onClick={() => setErrorMessage(null)}
-            className="text-rose-700 hover:text-rose-900 p-0.5 cursor-pointer"
+            className="w-9 h-9 sm:w-7 sm:h-7 rounded-lg inline-flex items-center justify-center text-rose-700 hover:text-rose-900 hover:bg-rose-100/70 shrink-0 cursor-pointer"
             aria-label="Dismiss error"
           >
-            <X className="w-3.5 h-3.5" />
+            <X className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
           </button>
         </div>
       )}
@@ -1098,7 +1109,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-900">
-                    <Stethoscope className="w-3.5 h-3.5 text-teal-700" />
+                    <Stethoscope className="w-3.5 h-3.5 text-zinc-700" />
                     <span>Visiting Doctor Session</span>
                   </div>
                   {sortedDoctorSessions.length > 0 && (
@@ -1259,7 +1270,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                   <button
                     type="button"
                     onClick={() => setReason('')}
-                    className="text-[11px] font-medium text-zinc-400 hover:text-zinc-800 transition-colors cursor-pointer"
+                    className="text-xs font-medium text-zinc-500 hover:text-zinc-900 py-0.5 px-1 -mr-1 rounded transition-colors cursor-pointer"
                   >
                     Clear
                   </button>
@@ -1296,7 +1307,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                   <button
                     type="button"
                     onClick={() => setActionTaken('')}
-                    className="text-[11px] font-medium text-zinc-400 hover:text-zinc-800 transition-colors cursor-pointer"
+                    className="text-xs font-medium text-zinc-500 hover:text-zinc-900 py-0.5 px-1 -mr-1 rounded transition-colors cursor-pointer"
                   >
                     Clear
                   </button>
@@ -1326,10 +1337,10 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
               <button
                 type="button"
                 onClick={() => setShowOptionalDetails((v) => !v)}
-                className="w-full flex items-center justify-between py-1 text-xs font-medium text-zinc-600 hover:text-zinc-950 cursor-pointer"
+                className="w-full flex items-center justify-between py-1.5 text-xs font-medium text-zinc-600 hover:text-zinc-950 cursor-pointer"
               >
                 <span className="flex items-center gap-1.5">
-                  <Clock className="w-3.5 h-3.5 text-zinc-400" />
+                  <Clock className="w-3.5 h-3.5 text-zinc-500" />
                   <span className="tabular-nums">
                     Time &amp; Notes ({formatShiftPeriodLabel(effectiveShiftPeriod, true)} ·{' '}
                     {visitDatetime.replace('T', ' ')}
@@ -1337,9 +1348,9 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                   </span>
                 </span>
                 {showOptionalDetails ? (
-                  <ChevronUp className="w-4 h-4 text-zinc-400" />
+                  <ChevronUp className="w-4 h-4 text-zinc-500" />
                 ) : (
-                  <ChevronDown className="w-4 h-4 text-zinc-400" />
+                  <ChevronDown className="w-4 h-4 text-zinc-500" />
                 )}
               </button>
 
@@ -1350,12 +1361,13 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                       <label htmlFor="bulk-dt" className="block text-xs font-medium text-zinc-700 mb-1">
                         Visit Date &amp; Time
                       </label>
-                      <input
+                      <DateTimePicker
                         id="bulk-dt"
-                        type="datetime-local"
+                        mode="datetime"
+                        ariaLabel="Visit Date & Time"
                         value={visitDatetime}
-                        onChange={(e) => setVisitDatetime(e.target.value)}
-                        className="w-full h-10 px-3 text-xs tabular-nums bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900"
+                        onChange={setVisitDatetime}
+                        required
                       />
                     </div>
                     <div>
@@ -1441,13 +1453,17 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
         <section className="order-3 lg:order-none lg:col-span-7 lg:col-start-1 bg-white border border-zinc-200/80 rounded-2xl p-4 sm:p-5 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-zinc-950 font-display flex items-center gap-1.5">
-                <Pill className="w-4 h-4 text-teal-700" />
+                <Pill className="w-4 h-4 text-zinc-700" />
                 <span>3. Medicine &amp; Stock Used (Optional)</span>
               </h3>
             </div>
 
             {/* 3-Way Medicine Status */}
-            <div className="grid grid-cols-3 gap-1.5 p-1 bg-zinc-200/60 rounded-xl text-xs font-medium">
+            <div
+              role="radiogroup"
+              aria-label="Bulk medication status"
+              className="grid grid-cols-3 gap-1.5 p-1 bg-zinc-200/60 rounded-xl text-xs font-medium"
+            >
               {(
                 [
                   { id: 'none', label: 'No Medicine' },
@@ -1458,6 +1474,8 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                 <button
                   key={opt.id}
                   type="button"
+                  role="radio"
+                  aria-checked={medicineStatus === opt.id}
                   onClick={() => {
                     setMedicineStatus(opt.id);
                     setErrorMessage(null);
@@ -1478,11 +1496,11 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                 {selectedStudentsWithHealthAlerts.length > 0 && (
                   <div
                     role="status"
-                    className="px-3 py-2 bg-amber-50/90 border border-amber-200/90 rounded-xl text-xs text-amber-950 flex items-start gap-2"
+                    className="px-3.5 py-2.5 bg-rose-50/60 border border-rose-200/75 rounded-2xl text-xs text-rose-950 flex items-start gap-2"
                   >
-                    <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                    <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
                     <div className="min-w-0 flex-1">
-                      <span className="font-semibold text-amber-900">
+                      <span className="font-semibold text-rose-900">
                         Allergy / Medical Alert on Selected Student{selectedStudentsWithHealthAlerts.length > 1 ? 's' : ''}:
                       </span>{' '}
                       <span>
@@ -1503,8 +1521,8 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                     data-mode={selectedMedicineId ? 'stock' : 'manual'}
                     className={`p-3 rounded-xl border transition-colors duration-200 ${
                       selectedMedicineId
-                        ? 'bg-teal-50/50 border-teal-200/90'
-                        : 'bg-amber-50/55 border-amber-300/90'
+                        ? 'bg-zinc-50 border-zinc-200'
+                        : 'bg-white border-zinc-200/90'
                     }`}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
@@ -1517,13 +1535,13 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                         </label>
                         <span aria-hidden="true" className="text-zinc-400">·</span>
                         {selectedMedicineId ? (
-                          <span className="inline-flex items-center gap-1 font-medium text-teal-800 truncate">
-                            <Package className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                          <span className="inline-flex items-center gap-1 font-medium text-zinc-800 truncate">
+                            <Package className="w-3.5 h-3.5 text-zinc-600 shrink-0" />
                             <span className="truncate">Auto-deducts for all selected students</span>
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1 font-medium text-amber-900 truncate">
-                            <Info className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                          <span className="inline-flex items-center gap-1 font-medium text-zinc-500 truncate">
+                            <Info className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
                             <span className="truncate">No stock deducted</span>
                           </span>
                         )}
@@ -1533,7 +1551,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                           type="button"
                           data-testid="bulk-reset-stock-manual-btn"
                           onClick={() => setSelectedMedicineId('')}
-                          className="text-xs font-medium text-teal-800 hover:text-zinc-950 underline underline-offset-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                          className="text-xs font-medium text-zinc-800 hover:text-zinc-950 underline underline-offset-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                         >
                           Switch to manual
                         </button>
@@ -1548,8 +1566,8 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                       value={selectedMedicineId}
                       triggerClassName={
                         selectedMedicineId
-                          ? 'bg-white hover:bg-teal-50/40 border-teal-300/90'
-                          : 'bg-white hover:bg-amber-50/40 border-amber-300'
+                          ? 'bg-white hover:bg-zinc-50 border-zinc-300'
+                          : 'bg-zinc-50/70 hover:bg-zinc-100/70 border-zinc-200/90'
                       }
                       onChange={(val) => {
                         setSelectedMedicineId(val);
@@ -1629,7 +1647,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                     />
 
                     {!selectedMedicineId && (
-                      <p className="mt-2 text-xs text-amber-900/90 leading-snug">
+                      <p className="mt-2 text-xs text-zinc-500 leading-snug">
                         Stock will not be deducted automatically. Select an inventory item above only if you want to deduct stock for this batch.
                       </p>
                     )}
@@ -1724,7 +1742,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                                   setMedicineQty(def.amount);
                                 }
                               }}
-                              className={`px-2 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                              className={`px-2.5 py-1.5 sm:py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                                 containerMode === 'open'
                                   ? 'bg-zinc-900 text-white'
                                   : 'text-zinc-600 hover:text-zinc-900'
@@ -1739,7 +1757,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                                 setMarkContainerFinished(false);
                                 setMedicineQty('1');
                               }}
-                              className={`px-2 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                              className={`px-2.5 py-1.5 sm:py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                                 containerMode === 'whole'
                                   ? 'bg-zinc-900 text-white'
                                   : 'text-zinc-600 hover:text-zinc-900'
@@ -1753,7 +1771,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                             <button
                               type="button"
                               onClick={() => setMarkContainerFinished((prev) => !prev)}
-                              className={`px-2 py-1 text-[11px] font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                              className={`px-2.5 py-1.5 sm:py-1 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                                 markContainerFinished
                                   ? 'bg-rose-600 border-rose-600 text-white'
                                   : 'bg-white border-zinc-200/90 text-zinc-700 hover:bg-zinc-100'
@@ -1785,7 +1803,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                                     setInlinePackSizeInput(String(preset.size));
                                     setInlinePackUnit(preset.unit);
                                   }}
-                                  className={`px-2 py-1 text-[11px] font-medium tabular-nums rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                                  className={`px-2.5 py-1.5 sm:py-1 text-xs font-medium tabular-nums rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                                     active
                                       ? 'bg-zinc-900 border-zinc-900 text-white'
                                       : 'bg-zinc-50 border-zinc-200/90 text-zinc-700 hover:bg-zinc-100'
@@ -1899,7 +1917,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                                         : ''}
                                     </span>
                                   ) : (
-                                    <span className="font-medium text-teal-800">
+                                    <span className="font-medium text-zinc-900">
                                       Open {cWord}: {bulkOpenContainerPreview.nextOpenRemaining}/
                                       {effectivePackSize}{' '}
                                       {formatPackUnitLabel(
@@ -1951,7 +1969,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                       {!isOpenFlow && smartStockMeta.explanation && (
                         <p
                           data-testid="bulk-smart-stock-explanation"
-                          className="text-xs text-teal-900/90 leading-snug"
+                          className="text-xs text-zinc-700 leading-snug"
                         >
                           {smartStockMeta.explanation}
                         </p>
@@ -2078,8 +2096,8 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                         { value: 'Oral', label: 'Oral' },
                         { value: 'Topical / Cutaneous', label: 'Topical' },
                         { value: 'Inhalation / Steam', label: 'Inhalation' },
-                        { value: 'Ophthalmic (Eye)', label: 'Eye Drops' },
-                        { value: 'Otic (Ear)', label: 'Ear Drops' },
+                        { value: 'Ophthalmic (Eye Drops)', label: 'Eye Drops' },
+                        { value: 'Otic (Ear Drops)', label: 'Ear Drops' },
                       ]}
                     />
                   </div>
@@ -2118,7 +2136,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                                   prev.filter((item) => item.id !== extraMed.id)
                                 )
                               }
-                              className="inline-flex items-center gap-1 text-xs font-medium text-zinc-500 hover:text-rose-700 transition-colors cursor-pointer"
+                              className="inline-flex items-center gap-1 py-1 px-1.5 -mr-1.5 rounded-md text-xs font-medium text-zinc-500 hover:text-rose-700 hover:bg-rose-50 transition-colors cursor-pointer"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                               <span>Remove</span>
@@ -2206,7 +2224,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                                   className="w-full h-9 px-2.5 text-xs tabular-nums bg-white border border-zinc-200/90 rounded-xl focus:outline-none focus:border-zinc-900 disabled:bg-zinc-100 disabled:text-zinc-400"
                                 />
                                 {extraMedRecord && selectedIds.size > 0 && (
-                                  <p className="mt-1 text-[11px] tabular-nums font-medium text-teal-800 truncate">
+                                  <p className="mt-1 text-xs tabular-nums font-medium text-zinc-700 truncate">
                                     Total: -{totalExtraDeduct} {extraMedRecord.unit}
                                   </p>
                                 )}
@@ -2300,7 +2318,10 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                               />
                             </div>
                             <div className="col-span-1 sm:col-span-1">
-                              <label className="block text-xs font-medium text-zinc-700 mb-1">
+                              <label
+                                htmlFor={`bulk-extra-med-unit-${extraIdx}`}
+                                className="block text-xs font-medium text-zinc-700 mb-1"
+                              >
                                 Unit
                               </label>
                               <CustomSelect
@@ -2341,7 +2362,10 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                               />
                             </div>
                             <div className="col-span-2 sm:col-span-1">
-                              <label className="block text-xs font-medium text-zinc-700 mb-1">
+                              <label
+                                htmlFor={`bulk-extra-med-route-${extraIdx}`}
+                                className="block text-xs font-medium text-zinc-700 mb-1"
+                              >
                                 Route
                               </label>
                               <CustomSelect
@@ -2362,8 +2386,8 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                                   { value: 'Oral', label: 'Oral' },
                                   { value: 'Topical / Cutaneous', label: 'Topical' },
                                   { value: 'Inhalation / Steam', label: 'Inhalation' },
-                                  { value: 'Ophthalmic (Eye)', label: 'Eye Drops' },
-                                  { value: 'Otic (Ear)', label: 'Ear Drops' },
+                                  { value: 'Ophthalmic (Eye Drops)', label: 'Eye Drops' },
+                                  { value: 'Otic (Ear Drops)', label: 'Ear Drops' },
                                 ]}
                                 className="w-full"
                               />
@@ -2383,13 +2407,13 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                     onClick={() =>
                       setExtraMedicines((prev) => [...prev, createEmptyBulkExtraMedicineDraft()])
                     }
-                    className="h-8 px-3 rounded-lg text-xs font-semibold text-zinc-700 hover:text-zinc-950 bg-zinc-50 border border-zinc-200/90 hover:bg-zinc-100 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                    className="h-9 sm:h-8 px-3 rounded-lg text-xs font-semibold text-zinc-700 hover:text-zinc-950 bg-zinc-50 border border-zinc-200/90 hover:bg-zinc-100 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>Add Another Medicine</span>
                   </button>
                   {extraMedicines.length > 0 && (
-                    <span className="text-[11px] font-medium text-teal-800 tabular-nums">
+                    <span className="text-xs font-medium text-zinc-700 tabular-nums">
                       {1 + extraMedicines.length} medicines per student
                     </span>
                   )}
@@ -2401,7 +2425,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
             {items.length > 0 && (
               <div className="pt-3 border-t border-zinc-100 space-y-2">
                 <label htmlFor="bulk-item-stock" className="text-xs font-medium text-zinc-700 flex items-center gap-1.5">
-                  <Package className="w-3.5 h-3.5 text-zinc-400" />
+                  <Package className="w-3.5 h-3.5 text-zinc-500" />
                   <span>Infirmary Item Used per Student (Optional)</span>
                 </label>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -2452,7 +2476,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
         <section className="order-2 lg:order-none lg:col-span-5 lg:col-start-8 lg:row-start-1 lg:row-span-2 bg-white border border-zinc-200/80 rounded-2xl overflow-hidden flex flex-col lg:h-[640px]">
           <div className="px-4 py-3.5 border-b border-zinc-100 flex items-center justify-between gap-2 shrink-0">
             <div className="flex items-center gap-2 min-w-0">
-              <Users className="w-4 h-4 text-teal-700 shrink-0" />
+              <Users className="w-4 h-4 text-zinc-700 shrink-0" />
               <h3 className="text-sm font-semibold text-zinc-950 font-display truncate">
                 2. Select Students
               </h3>
@@ -2462,7 +2486,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowSelectedPreview((v) => !v)}
-                  className="text-xs font-semibold text-zinc-800 bg-zinc-100 border border-zinc-200/80 px-2 py-0.5 rounded-lg cursor-pointer tabular-nums"
+                  className="h-8 sm:h-7 text-xs font-semibold text-zinc-800 bg-zinc-100 border border-zinc-200/80 px-2.5 rounded-lg cursor-pointer tabular-nums"
                 >
                   {selectedIds.size} selected
                 </button>
@@ -2471,7 +2495,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                 <button
                   type="button"
                   onClick={clearAllSelected}
-                  className="text-xs font-medium text-zinc-500 hover:text-rose-700 cursor-pointer"
+                  className="h-8 sm:h-7 px-2 rounded-lg text-xs font-medium text-zinc-500 hover:text-rose-700 hover:bg-rose-50 cursor-pointer"
                 >
                   Clear
                 </button>
@@ -2488,16 +2512,16 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                   return (
                     <span
                       key={stu.student_id}
-                      className="inline-flex items-center gap-1 pl-2 pr-1 py-0.5 text-xs font-medium bg-white border border-zinc-200/90 text-zinc-800 rounded-md"
+                      className="inline-flex items-center gap-1 pl-2.5 pr-1 py-0.5 text-xs font-medium bg-white border border-zinc-200/90 text-zinc-800 rounded-md"
                     >
                       <span className="truncate max-w-[140px]">{formattedName}</span>
                       <button
                         type="button"
                         onClick={() => toggleStudent(stu.student_id)}
                         aria-label={`Remove ${formattedName}`}
-                        className="text-zinc-500 hover:text-rose-700 p-0.5 cursor-pointer"
+                        className="w-6 h-6 rounded inline-flex items-center justify-center text-zinc-500 hover:text-rose-700 hover:bg-rose-50 cursor-pointer"
                       >
-                        <X className="w-3 h-3" />
+                        <X className="w-3.5 h-3.5" />
                       </button>
                     </span>
                   );
@@ -2508,21 +2532,21 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
 
           {/* Search bar */}
           <div className="relative border-b border-zinc-100 shrink-0">
-            <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-3.5 pointer-events-none" />
+            <Search className="w-4 h-4 text-zinc-500 absolute left-3.5 top-3.5 pointer-events-none" />
             <input
               type="text"
               aria-label="Search students for bulk visit"
               value={studentSearch}
               onChange={(e) => setStudentSearch(e.target.value)}
               placeholder="Search name, roll number, or class..."
-              className="w-full h-11 pl-10 pr-9 text-sm text-zinc-950 bg-transparent placeholder:text-zinc-400 focus:outline-none"
+              className="w-full h-11 pl-10 pr-10 text-sm text-zinc-950 bg-transparent placeholder:text-zinc-400 focus:outline-none"
             />
             {studentSearch && (
               <button
                 type="button"
                 onClick={() => setStudentSearch('')}
                 aria-label="Clear search"
-                className="absolute right-3 top-3 p-0.5 text-zinc-400 hover:text-zinc-700 cursor-pointer"
+                className="w-8 h-8 rounded-lg absolute right-1.5 top-1.5 inline-flex items-center justify-center text-zinc-500 hover:text-zinc-800 hover:bg-zinc-100 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2614,7 +2638,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                         <p className="text-xs text-zinc-500 truncate">
                           {stu.section}
                           {seenToday && (
-                            <span className="text-teal-700 font-medium"> · Seen today</span>
+                            <span className="text-zinc-700 font-medium"> · Seen today</span>
                           )}
                           {hasHealthAlert && (
                             <span className="text-amber-700 font-medium"> · Health Note</span>
@@ -2634,7 +2658,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
               {filteredStudents.length}
             </span>
             <span>
-              Total selected: <strong className="text-teal-800">{selectedIds.size}</strong>
+              Total selected: <strong className="text-zinc-950">{selectedIds.size}</strong>
             </span>
           </div>
         </section>
@@ -2661,7 +2685,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
               {totalMedToDeduct > 0 && selectedMedicineRecord && (
                 <>
                   <span className="text-zinc-300">·</span>
-                  <span className="text-teal-800 font-medium tabular-nums">
+                  <span className="text-zinc-900 font-medium tabular-nums">
                     -{totalMedToDeduct} {selectedMedicineRecord.unit} stock
                   </span>
                 </>
@@ -2674,7 +2698,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
           type="submit"
           data-testid="bulk-visit-submit-btn"
           disabled={isSubmitting || selectedIds.size === 0}
-          className="h-11 sm:h-10 px-5 text-xs sm:text-sm font-semibold text-white bg-zinc-900 hover:bg-zinc-800 active:bg-zinc-950 rounded-xl inline-flex items-center justify-center gap-2 disabled:opacity-50 transition-colors cursor-pointer shrink-0"
+          className="h-11 sm:h-10 px-5 text-xs sm:text-sm font-semibold text-white bg-zinc-900 hover:bg-zinc-800 active:bg-zinc-800 rounded-xl inline-flex items-center justify-center gap-2 disabled:opacity-50 transition-colors cursor-pointer shrink-0"
         >
           <Check className="w-4 h-4" />
           <span>
@@ -2691,7 +2715,7 @@ export const BulkVisitPanel: React.FC<BulkVisitPanelProps> = ({
                   : 'Save Bulk Visits'}
           </span>
           {!isSubmitting && (
-            <kbd className="hidden sm:inline-block px-1.5 py-0.5 text-[10px] font-mono font-medium text-zinc-300 bg-zinc-800 border border-zinc-700 rounded-md">
+            <kbd className="hidden sm:inline-block px-1.5 py-0.5 text-[11px] font-mono font-medium text-[#14593C] bg-white/80 border border-[#B0DEC5] rounded-md">
               Ctrl ↵
             </kbd>
           )}

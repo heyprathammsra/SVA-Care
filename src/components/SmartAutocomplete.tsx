@@ -774,11 +774,11 @@ export const SmartAutocompleteInput = React.forwardRef<
               width: `${coords.width}px`,
               maxHeight: `${coords.maxHeight}px`,
             }}
-            className={`z-[130] flex flex-col bg-white border border-zinc-200/95 rounded-xl shadow-[0_14px_34px_-10px_rgba(15,23,42,0.18)] overflow-hidden ${
+            className={`z-[130] flex flex-col bg-white border border-slate-200/80 rounded-[18px] shadow-[0_18px_42px_-12px_rgba(15,23,42,0.16)] overflow-hidden ${
               coords.top !== undefined ? 'dropdown-enter-down' : 'dropdown-enter-up'
             }`}
           >
-            <div className="overflow-y-auto overscroll-contain no-scrollbar p-1 space-y-0.5">
+            <div className="overflow-y-auto overscroll-contain no-scrollbar p-1.5 space-y-0.5">
               {suggestions.map((item, idx) => {
                 const isActive =
                   idx === highlightedIndex ||
@@ -794,26 +794,26 @@ export const SmartAutocompleteInput = React.forwardRef<
                       e.preventDefault();
                       acceptSuggestion(item.text);
                     }}
-                    className={`relative w-full pl-3 pr-2.5 py-2 rounded-lg text-left text-xs flex items-center justify-between gap-2.5 transition-colors duration-100 cursor-pointer ${
+                    className={`relative w-full pl-3.5 pr-2.5 py-2 rounded-xl text-left text-xs flex items-center justify-between gap-2.5 transition-colors duration-100 cursor-pointer ${
                       idx === highlightedIndex
-                        ? 'bg-zinc-100 text-zinc-950'
+                        ? 'bg-[#ECF8F1] text-[#14593C]'
                         : isActive
-                          ? 'bg-zinc-50/90 text-zinc-900 hover:bg-zinc-100'
-                          : 'text-zinc-700 hover:bg-zinc-50'
+                          ? 'bg-[#F4F7F9] text-slate-900 hover:bg-[#ECF8F1]'
+                          : 'text-slate-700 hover:bg-[#F4F7F9]'
                     }`}
                   >
                     {isActive && (
                       <span
                         aria-hidden="true"
-                        className={`absolute left-1 top-1.5 bottom-1.5 w-0.5 rounded-full ${
-                          idx === highlightedIndex ? 'bg-zinc-900' : 'bg-teal-600/80'
+                        className={`absolute left-1.5 top-2 bottom-2 w-0.5 rounded-full ${
+                          idx === highlightedIndex ? 'bg-[#2E8B63]' : 'bg-slate-400'
                         }`}
                       />
                     )}
                     <span className="min-w-0 flex-1 truncate leading-snug">
                       {renderHighlightedText(item)}
                     </span>
-                    <span className="text-[10px] font-medium text-zinc-400 shrink-0 whitespace-nowrap">
+                    <span className="text-xs font-medium text-slate-400 shrink-0 whitespace-nowrap">
                       {item.source}
                     </span>
                   </button>
@@ -830,10 +830,10 @@ export const SmartAutocompleteInput = React.forwardRef<
                     e.preventDefault();
                     handleSaveCustomTypedSegment();
                   }}
-                  className={`w-full pl-3 pr-2.5 py-2 rounded-lg text-left text-xs flex items-center justify-between gap-2 transition-colors duration-100 cursor-pointer border-t border-zinc-100 mt-0.5 ${
+                  className={`w-full pl-3 pr-2.5 py-2 rounded-xl text-left text-xs flex items-center justify-between gap-2 transition-colors duration-100 cursor-pointer border-t border-slate-100 mt-0.5 ${
                     highlightedIndex === suggestions.length
-                      ? 'bg-zinc-900 text-white font-semibold'
-                      : 'text-zinc-800 bg-zinc-50/70 hover:bg-zinc-100 font-medium'
+                      ? 'bg-[#E4F5EC] text-[#14593C] font-semibold'
+                      : 'text-slate-800 bg-[#F8FAFB] hover:bg-[#ECF8F1] font-medium'
                   }`}
                 >
                   <span className="flex items-center gap-1.5 min-w-0 truncate">
@@ -843,10 +843,10 @@ export const SmartAutocompleteInput = React.forwardRef<
                     </span>
                   </span>
                   <span
-                    className={`text-[10px] shrink-0 ${
+                    className={`text-xs shrink-0 ${
                       highlightedIndex === suggestions.length
-                        ? 'text-zinc-300'
-                        : 'text-zinc-400'
+                        ? 'text-[#2E8B63]'
+                        : 'text-slate-400'
                     }`}
                   >
                     Save option
@@ -854,7 +854,7 @@ export const SmartAutocompleteInput = React.forwardRef<
                 </button>
               )}
             </div>
-            <div className="hidden sm:flex items-center justify-between px-2.5 py-1 bg-zinc-50/85 border-t border-zinc-100 text-[10px] text-zinc-400 select-none">
+            <div className="hidden sm:flex items-center justify-between px-2.5 py-1 bg-zinc-50/85 border-t border-zinc-100 text-xs text-zinc-500 select-none">
               <span>
                 {multiValueSeparator
                   ? 'Click or Enter to append with comma'
@@ -1050,7 +1050,7 @@ export const SmartAutocompleteInput = React.forwardRef<
               e.stopPropagation();
               acceptSuggestion(activeGhost.completion);
             }}
-            className="absolute right-1.5 top-1/2 -translate-y-1/2 z-[3] h-6 px-1.5 rounded-md bg-zinc-900 hover:bg-zinc-800 active:scale-[0.97] text-white text-[10px] font-semibold tracking-tight inline-flex items-center gap-0.5 shadow-2xs transition-all duration-150 cursor-pointer select-none"
+            className="absolute right-1.5 top-1/2 -translate-y-1/2 z-[3] h-6 px-2 rounded-lg bg-[#E4F5EC] border border-[#B0DEC5] hover:bg-[#D2EEDF] active:scale-[0.97] text-[#14593C] text-[11px] font-semibold tracking-tight inline-flex items-center gap-0.5 transition-all duration-150 cursor-pointer select-none"
           >
             <CornerDownLeft className="w-2.5 h-2.5 stroke-[2.5] shrink-0" />
             <span>Fill</span>
@@ -1152,7 +1152,7 @@ export const SmartAutocompleteInput = React.forwardRef<
             e.stopPropagation();
             acceptSuggestion(activeGhost.completion);
           }}
-          className="absolute right-1.5 top-1/2 -translate-y-1/2 z-[3] h-6 px-1.5 rounded-md bg-zinc-900 hover:bg-zinc-800 active:scale-[0.97] text-white text-[10px] font-semibold tracking-tight inline-flex items-center gap-0.5 shadow-2xs transition-all duration-150 cursor-pointer select-none"
+          className="absolute right-1.5 top-1/2 -translate-y-1/2 z-[3] h-6 px-2 rounded-lg bg-[#E4F5EC] border border-[#B0DEC5] hover:bg-[#D2EEDF] active:scale-[0.97] text-[#14593C] text-[11px] font-semibold tracking-tight inline-flex items-center gap-0.5 transition-all duration-150 cursor-pointer select-none"
         >
           <CornerDownLeft className="w-2.5 h-2.5 stroke-[2.5] shrink-0" />
           <span>Fill</span>
@@ -1423,11 +1423,11 @@ export const SmartAutocompleteTextarea = React.forwardRef<
               width: `${coords.width}px`,
               maxHeight: `${coords.maxHeight}px`,
             }}
-            className={`z-[130] flex flex-col bg-white border border-zinc-200/95 rounded-xl shadow-[0_14px_34px_-10px_rgba(15,23,42,0.18)] overflow-hidden ${
+            className={`z-[130] flex flex-col bg-white border border-slate-200/80 rounded-[18px] shadow-[0_18px_42px_-12px_rgba(15,23,42,0.16)] overflow-hidden ${
               coords.top !== undefined ? 'dropdown-enter-down' : 'dropdown-enter-up'
             }`}
           >
-            <div className="overflow-y-auto overscroll-contain no-scrollbar p-1 space-y-0.5">
+            <div className="overflow-y-auto overscroll-contain no-scrollbar p-1.5 space-y-0.5">
               {suggestions.map((item, idx) => {
                 const isActive =
                   idx === highlightedIndex ||
@@ -1443,26 +1443,26 @@ export const SmartAutocompleteTextarea = React.forwardRef<
                       e.preventDefault();
                       acceptSuggestion(item.text);
                     }}
-                    className={`relative w-full pl-3 pr-2.5 py-2 rounded-lg text-left text-xs flex items-center justify-between gap-2.5 transition-colors duration-100 cursor-pointer ${
+                    className={`relative w-full pl-3.5 pr-2.5 py-2 rounded-xl text-left text-xs flex items-center justify-between gap-2.5 transition-colors duration-100 cursor-pointer ${
                       idx === highlightedIndex
-                        ? 'bg-zinc-100 text-zinc-950'
+                        ? 'bg-[#ECF8F1] text-[#14593C]'
                         : isActive
-                          ? 'bg-zinc-50/90 text-zinc-900 hover:bg-zinc-100'
-                          : 'text-zinc-700 hover:bg-zinc-50'
+                          ? 'bg-[#F4F7F9] text-slate-900 hover:bg-[#ECF8F1]'
+                          : 'text-slate-700 hover:bg-[#F4F7F9]'
                     }`}
                   >
                     {isActive && (
                       <span
                         aria-hidden="true"
-                        className={`absolute left-1 top-1.5 bottom-1.5 w-0.5 rounded-full ${
-                          idx === highlightedIndex ? 'bg-zinc-900' : 'bg-teal-600/80'
+                        className={`absolute left-1.5 top-2 bottom-2 w-0.5 rounded-full ${
+                          idx === highlightedIndex ? 'bg-[#2E8B63]' : 'bg-slate-400'
                         }`}
                       />
                     )}
                     <span className="min-w-0 flex-1 truncate leading-snug">
                       {renderHighlightedText(item)}
                     </span>
-                    <span className="text-[10px] font-medium text-zinc-400 shrink-0 whitespace-nowrap">
+                    <span className="text-xs font-medium text-slate-400 shrink-0 whitespace-nowrap">
                       {item.source}
                     </span>
                   </button>
@@ -1517,7 +1517,7 @@ export const SmartAutocompleteTextarea = React.forwardRef<
             e.stopPropagation();
             acceptSuggestion(topPrefix);
           }}
-          className="absolute right-2 top-2 z-[3] h-6 px-1.5 rounded-md bg-zinc-900 hover:bg-zinc-800 active:scale-[0.97] text-white text-[10px] font-semibold tracking-tight inline-flex items-center gap-0.5 shadow-2xs transition-all duration-150 cursor-pointer select-none"
+          className="absolute right-2 top-2 z-[3] h-6 px-2 rounded-lg bg-[#E4F5EC] border border-[#B0DEC5] hover:bg-[#D2EEDF] active:scale-[0.97] text-[#14593C] text-[11px] font-semibold tracking-tight inline-flex items-center gap-0.5 transition-all duration-150 cursor-pointer select-none"
         >
           <CornerDownLeft className="w-2.5 h-2.5 stroke-[2.5] shrink-0" />
           <span>Fill</span>

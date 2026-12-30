@@ -60,7 +60,7 @@ export const ExportPeriodPicker: React.FC<ExportPeriodPickerProps> = ({
           type="button"
           disabled={disabled}
           onClick={() => onModeChange('all')}
-          className="h-8 px-3 text-xs font-medium rounded-[10px] transition-all duration-150 whitespace-nowrap cursor-pointer disabled:opacity-60 text-zinc-500 hover:text-zinc-900 data-[active=true]:bg-white data-[active=true]:text-zinc-950 data-[active=true]:shadow-[0_1px_2px_rgba(0,0,0,0.06)] no-press"
+          className="h-[30px] px-3 text-xs font-medium rounded-[9px] transition-all duration-150 whitespace-nowrap cursor-pointer disabled:opacity-60 text-zinc-500 hover:text-zinc-900 data-[active=true]:bg-white data-[active=true]:text-zinc-950 data-[active=true]:shadow-[0_1px_2px_rgba(0,0,0,0.06)] no-press"
           data-active={mode === 'all'}
         >
           All Time
@@ -69,7 +69,7 @@ export const ExportPeriodPicker: React.FC<ExportPeriodPickerProps> = ({
           type="button"
           disabled={disabled}
           onClick={() => onModeChange('month')}
-          className="h-8 px-3 text-xs font-medium rounded-[10px] transition-all duration-150 whitespace-nowrap cursor-pointer disabled:opacity-60 text-zinc-500 hover:text-zinc-900 data-[active=true]:bg-white data-[active=true]:text-zinc-950 data-[active=true]:shadow-[0_1px_2px_rgba(0,0,0,0.06)] no-press"
+          className="h-[30px] px-3 text-xs font-medium rounded-[9px] transition-all duration-150 whitespace-nowrap cursor-pointer disabled:opacity-60 text-zinc-500 hover:text-zinc-900 data-[active=true]:bg-white data-[active=true]:text-zinc-950 data-[active=true]:shadow-[0_1px_2px_rgba(0,0,0,0.06)] no-press"
           data-active={mode === 'month'}
         >
           Monthly
@@ -98,7 +98,7 @@ export const ExportPeriodPicker: React.FC<ExportPeriodPickerProps> = ({
               onChange={onMonthChange}
               options={options}
               size="sm"
-              leadingIcon={<Calendar className="w-3.5 h-3.5 text-zinc-400" />}
+              leadingIcon={<Calendar className="w-3.5 h-3.5 text-zinc-500" />}
               menuMinWidth={176}
             />
           </div>

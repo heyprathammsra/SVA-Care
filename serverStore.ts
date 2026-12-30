@@ -1,4 +1,3 @@
-import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import {
@@ -9,6 +8,7 @@ import {
 import {
   appendUniqueStoreOption,
   createEmptyStoreDatabase,
+  generateNextStoreId,
   getStoreNowDatetimeLocal,
   getStoreTodayDate,
   normalizeStoreDatabase,
@@ -24,6 +24,7 @@ import {
   type StoreItemRecord,
   type StoreReceiveLineInput,
   type StoreSettings,
+  type StoreStaffRecord,
   type StoreTransactionRecord,
 } from './src/utils/storeLogic.ts';
 
@@ -36,12 +37,6 @@ const ALLOWED_BILL_IMAGE_PREFIXES = [
   'data:image/webp;base64,',
 ];
 const MAX_BILL_IMAGE_DATA_URL_LEN = 3_500_000;
-
-function generateStoreId(prefix: string): string {
-  const stamp = Date.now().toString(36).toUpperCase();
-  const rand = crypto.randomBytes(3).toString('hex').toUpperCase();
-  return `${prefix}-${stamp}-${rand}`;
-}
 
 function cleanText(val: unknown, maxLen: number): string {
   return String(val ?? '').trim().slice(0, maxLen);
@@ -58,6 +53,17 @@ function cleanBillImage(raw: unknown): string | undefined {
   return trimmed;
 }
 
+function nextSlipId(prefix: string, transactions: StoreTransactionRecord[], bills: StoreBillRecord[] = []): string {
+  return generateNextStoreId(
+    prefix,
+    [
+      ...transactions.map((t) => t.slip_id),
+      ...bills.map((b) => b.slip_id || ''),
+    ],
+    4
+  );
+}
+
 export interface StoreMutationResult {
   ok: boolean;
   statusCode: number;
@@ -65,8 +71,11 @@ export interface StoreMutationResult {
   db?: StoreDatabase;
   slipId?: string;
   item?: StoreItemRecord;
+  items?: StoreItemRecord[];
+  staff?: StoreStaffRecord;
   bill?: StoreBillRecord;
   transactions?: StoreTransactionRecord[];
+  deletedTxnIds?: string[];
 }
 
 export function loadStoreDatabase(): StoreDatabase {
@@ -156,23 +165,42 @@ export function applyStoreMutation(
       : undefined;
 
     // Duplicate name check (case-insensitive among active items)
-    const duplicate = currentDb.items.find(
+    const duplicateName = currentDb.items.find(
       (it) =>
         it.item_id !== existing?.item_id &&
         it.active_status !== 'Archived' &&
         it.name.trim().toLowerCase() === name.toLowerCase()
     );
-    if (duplicate && activeStatus !== 'Archived') {
+    if (duplicateName && activeStatus !== 'Archived') {
       return {
         ok: false,
         statusCode: 409,
-        message: `An item named "${duplicate.name}" already exists in the store inventory.`,
+        message: `An item named "${duplicateName.name}" already exists in the store inventory.`,
       };
+    }
+
+    // Duplicate Code / SKU check (case-insensitive among active items)
+    if (sku && activeStatus !== 'Archived') {
+      const duplicateSku = currentDb.items.find(
+        (it) =>
+          it.item_id !== existing?.item_id &&
+          it.active_status !== 'Archived' &&
+          Boolean(it.sku) &&
+          it.sku!.trim().toLowerCase() === sku.toLowerCase()
+      );
+      if (duplicateSku) {
+        return {
+          ok: false,
+          statusCode: 409,
+          message: `Code / SKU "${sku}" is already assigned to "${duplicateSku.name}" (${duplicateSku.item_id}).`,
+        };
+      }
     }
 
     let nextItems: StoreItemRecord[];
     let nextTransactions = currentDb.transactions;
     let savedItem: StoreItemRecord;
+    let generatedTxn: StoreTransactionRecord | undefined;
 
     if (existing) {
       const requestedStock =
@@ -199,9 +227,9 @@ export function applyStoreMutation(
       };
       nextItems = currentDb.items.map((it) => (it.item_id === existing.item_id ? savedItem : it));
       if (stockDiff !== 0) {
-        const adjTxn: StoreTransactionRecord = {
-          txn_id: generateStoreId('STR-TXN'),
-          slip_id: generateStoreId('STR-ADJ'),
+        generatedTxn = {
+          txn_id: generateNextStoreId('STR-TXN', currentDb.transactions.map((t) => t.txn_id), 5),
+          slip_id: nextSlipId('STR-ADJ', currentDb.transactions, currentDb.bills),
           type: 'adjustment',
           item_id: savedItem.item_id,
           item_name: savedItem.name,
@@ -213,7 +241,7 @@ export function applyStoreMutation(
           recorded_by: actor,
           created_at: nowIso,
         };
-        nextTransactions = [adjTxn, ...nextTransactions];
+        nextTransactions = [generatedTxn, ...nextTransactions];
       }
     } else {
       const openingStock = Number(raw.current_stock ?? 0);
@@ -221,7 +249,7 @@ export function applyStoreMutation(
         return { ok: false, statusCode: 400, message: 'Opening stock must be 0 or greater.' };
       }
       savedItem = {
-        item_id: generateStoreId('STR-ITEM'),
+        item_id: generateNextStoreId('STR-ITM', currentDb.items.map((it) => it.item_id), 4),
         name,
         sku: sku || undefined,
         category,
@@ -236,9 +264,9 @@ export function applyStoreMutation(
       };
       nextItems = [...currentDb.items, savedItem];
       if (savedItem.current_stock > 0) {
-        const openingTxn: StoreTransactionRecord = {
-          txn_id: generateStoreId('STR-TXN'),
-          slip_id: generateStoreId('STR-OPN'),
+        generatedTxn = {
+          txn_id: generateNextStoreId('STR-TXN', currentDb.transactions.map((t) => t.txn_id), 5),
+          slip_id: nextSlipId('STR-OPN', currentDb.transactions, currentDb.bills),
           type: 'receive_goods',
           item_id: savedItem.item_id,
           item_name: savedItem.name,
@@ -255,7 +283,7 @@ export function applyStoreMutation(
           recorded_by: actor,
           created_at: nowIso,
         };
-        nextTransactions = [openingTxn, ...nextTransactions];
+        nextTransactions = [generatedTxn, ...nextTransactions];
       }
     }
 
@@ -277,39 +305,23 @@ export function applyStoreMutation(
     return {
       ok: true,
       statusCode: 200,
-      message: existing ? `Updated "${savedItem.name}".` : `Added "${savedItem.name}" to store inventory.`,
+      message: existing
+        ? `Updated "${savedItem.name}" (${savedItem.item_id}).`
+        : `Added "${savedItem.name}" (${savedItem.item_id}) to store inventory.`,
       db: nextDb,
       item: savedItem,
+      items: [savedItem],
+      transactions: generatedTxn ? [generatedTxn] : undefined,
     };
   }
 
   if (action === 'deleteItem') {
     const itemId = cleanText(body.item_id, 64);
-    const forceDelete = Boolean(body.forceDelete);
     const existing = currentDb.items.find((it) => it.item_id === itemId);
     if (!existing) {
       return { ok: false, statusCode: 404, message: 'Item not found.' };
     }
     const hasHistory = currentDb.transactions.some((t) => t.item_id === itemId);
-    if (hasHistory && !forceDelete) {
-      // Soft-archive so stock ledger history remains auditable
-      const archived: StoreItemRecord = {
-        ...existing,
-        active_status: 'Archived',
-        updated_at: nowIso,
-      };
-      const nextDb = touchStoreDb({
-        ...currentDb,
-        items: currentDb.items.map((it) => (it.item_id === itemId ? archived : it)),
-      });
-      return {
-        ok: true,
-        statusCode: 200,
-        message: `"${existing.name}" was archived so its stock history stays intact.`,
-        db: nextDb,
-        item: archived,
-      };
-    }
     const nextDb = touchStoreDb({
       ...currentDb,
       items: currentDb.items.filter((it) => it.item_id !== itemId),
@@ -317,28 +329,238 @@ export function applyStoreMutation(
     return {
       ok: true,
       statusCode: 200,
-      message: `Deleted "${existing.name}".`,
+      message: hasHistory
+        ? `Deleted "${existing.name}" from Inventory. Past history and reports remain intact.`
+        : `Deleted "${existing.name}".`,
+      db: nextDb,
+    };
+  }
+
+  if (action === 'upsertStaff') {
+    const raw = (body.staff || {}) as Record<string, unknown>;
+    const fullName = cleanText(raw.full_name, 100);
+    const department = cleanText(raw.department, 80);
+    const staffCode = cleanText(raw.staff_code, 40);
+    const designation = cleanText(raw.designation, 80);
+    const notes = cleanText(raw.notes, 300);
+    const activeStatus: 'Active' | 'Archived' =
+      raw.active_status === 'Archived' ? 'Archived' : 'Active';
+
+    if (!fullName) {
+      return { ok: false, statusCode: 400, message: 'Teacher / staff name is required.' };
+    }
+
+    const existingId = cleanText(raw.staff_id, 64);
+    const existing = existingId
+      ? currentDb.staff.find((st) => st.staff_id === existingId)
+      : undefined;
+
+    const duplicateName = currentDb.staff.find(
+      (st) =>
+        st.staff_id !== existing?.staff_id &&
+        st.active_status !== 'Archived' &&
+        st.full_name.trim().toLowerCase() === fullName.toLowerCase()
+    );
+    if (duplicateName && activeStatus !== 'Archived') {
+      return {
+        ok: false,
+        statusCode: 409,
+        message: `A staff member named "${duplicateName.full_name}" (${duplicateName.staff_id}) already exists.`,
+      };
+    }
+
+    if (staffCode && activeStatus !== 'Archived') {
+      const duplicateCode = currentDb.staff.find(
+        (st) =>
+          st.staff_id !== existing?.staff_id &&
+          st.active_status !== 'Archived' &&
+          Boolean(st.staff_code) &&
+          st.staff_code!.trim().toLowerCase() === staffCode.toLowerCase()
+      );
+      if (duplicateCode) {
+        return {
+          ok: false,
+          statusCode: 409,
+          message: `Staff Code "${staffCode}" is already assigned to "${duplicateCode.full_name}" (${duplicateCode.staff_id}).`,
+        };
+      }
+    }
+
+    const savedStaff: StoreStaffRecord = existing
+      ? {
+          ...existing,
+          staff_code: staffCode || undefined,
+          full_name: fullName,
+          department,
+          designation: designation || undefined,
+          notes: notes || undefined,
+          active_status: activeStatus,
+          updated_at: nowIso,
+        }
+      : {
+          staff_id: generateNextStoreId('STR-STF', currentDb.staff.map((st) => st.staff_id), 4),
+          staff_code: staffCode || undefined,
+          full_name: fullName,
+          department,
+          designation: designation || undefined,
+          notes: notes || undefined,
+          active_status: activeStatus,
+          created_at: nowIso,
+          updated_at: nowIso,
+        };
+
+    const nextStaff = existing
+      ? currentDb.staff.map((st) => (st.staff_id === existing.staff_id ? savedStaff : st))
+      : [...currentDb.staff, savedStaff];
+
+    const activeNames = nextStaff
+      .filter((s) => s.active_status !== 'Archived')
+      .map((s) => s.full_name)
+      .sort((a, b) => a.localeCompare(b));
+
+    const nextSettings: StoreSettings = {
+      ...currentDb.settings,
+      staff_names: activeNames,
+      departments: department
+        ? appendUniqueStoreOption(currentDb.settings.departments, department)
+        : currentDb.settings.departments,
+    };
+
+    const nextDb = touchStoreDb({
+      ...currentDb,
+      staff: nextStaff,
+      settings: nextSettings,
+    });
+
+    return {
+      ok: true,
+      statusCode: 200,
+      message: existing
+        ? `Updated ${savedStaff.full_name} (${savedStaff.staff_id}).`
+        : `Registered ${savedStaff.full_name} (${savedStaff.staff_id}).`,
+      db: nextDb,
+      staff: savedStaff,
+    };
+  }
+
+  if (action === 'deleteStaff') {
+    const staffId = cleanText(body.staff_id, 64);
+    const forceDelete = Boolean(body.forceDelete);
+    const existing = currentDb.staff.find((st) => st.staff_id === staffId);
+    if (!existing) {
+      return { ok: false, statusCode: 404, message: 'Teacher / staff record not found.' };
+    }
+    const hasHistory = currentDb.transactions.some(
+      (t) =>
+        t.staff_id === staffId ||
+        (t.staff_name && t.staff_name.trim().toLowerCase() === existing.full_name.trim().toLowerCase())
+    );
+    if (hasHistory && !forceDelete) {
+      const archived: StoreStaffRecord = {
+        ...existing,
+        active_status: 'Archived',
+        updated_at: nowIso,
+      };
+      const nextStaff = currentDb.staff.map((st) => (st.staff_id === staffId ? archived : st));
+      const nextDb = touchStoreDb({
+        ...currentDb,
+        staff: nextStaff,
+        settings: {
+          ...currentDb.settings,
+          staff_names: nextStaff
+            .filter((s) => s.active_status !== 'Archived')
+            .map((s) => s.full_name)
+            .sort((a, b) => a.localeCompare(b)),
+        },
+      });
+      return {
+        ok: true,
+        statusCode: 200,
+        message: `"${existing.full_name}" (${existing.staff_id}) was archived so issue history stays intact.`,
+        db: nextDb,
+        staff: archived,
+      };
+    }
+    const nextStaff = currentDb.staff.filter((st) => st.staff_id !== staffId);
+    const nextDb = touchStoreDb({
+      ...currentDb,
+      staff: nextStaff,
+      settings: {
+        ...currentDb.settings,
+        staff_names: nextStaff
+          .filter((s) => s.active_status !== 'Archived')
+          .map((s) => s.full_name)
+          .sort((a, b) => a.localeCompare(b)),
+      },
+    });
+    return {
+      ok: true,
+      statusCode: 200,
+      message: `Removed "${existing.full_name}" (${existing.staff_id}).`,
       db: nextDb,
     };
   }
 
   if (action === 'recordIssueSlip') {
-    const staffName = cleanText(body.staff_name, 100);
-    const department = cleanText(body.department, 80);
+    const requestedStaffId = cleanText(body.staff_id, 64);
+    const rawStaffName = cleanText(body.staff_name, 100);
+    const requestedDept = cleanText(body.department, 80);
     const referenceNote = cleanText(body.reference_note, 300);
     const txnDatetime = cleanText(body.txn_datetime, 32) || getStoreNowDatetimeLocal();
     const rawLines = Array.isArray(body.lines) ? (body.lines as StoreIssueLineInput[]) : [];
 
-    if (!staffName) {
-      return { ok: false, statusCode: 400, message: 'Staff name is required to issue goods.' };
+    // Resolve staff record by ID first, fallback exact case-insensitive full_name
+    let resolvedStaff = requestedStaffId
+      ? currentDb.staff.find((s) => s.staff_id === requestedStaffId)
+      : undefined;
+    if (!resolvedStaff && rawStaffName) {
+      resolvedStaff = currentDb.staff.find(
+        (s) => s.full_name.trim().toLowerCase() === rawStaffName.toLowerCase()
+      );
     }
+
+    const staffName = resolvedStaff?.full_name || rawStaffName;
+    if (!staffName) {
+      return { ok: false, statusCode: 400, message: 'Teacher / staff name is required to issue goods.' };
+    }
+    const department = requestedDept || resolvedStaff?.department || '';
+
     const validation = validateIssueSlipLines(currentDb.items, rawLines);
     if (!validation.ok) {
       return { ok: false, statusCode: 409, message: validation.message };
     }
 
-    const slipId = generateStoreId('STR-ISS');
+    let nextStaff = [...currentDb.staff];
+    let touchedStaff: StoreStaffRecord | undefined;
+    if (!resolvedStaff) {
+      resolvedStaff = {
+        staff_id: generateNextStoreId('STR-STF', currentDb.staff.map((s) => s.staff_id), 4),
+        full_name: staffName,
+        department,
+        active_status: 'Active',
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      nextStaff = [...nextStaff, resolvedStaff];
+      touchedStaff = resolvedStaff;
+    } else if (
+      resolvedStaff.active_status === 'Archived' ||
+      (department && resolvedStaff.department !== department)
+    ) {
+      resolvedStaff = {
+        ...resolvedStaff,
+        department: department || resolvedStaff.department,
+        active_status: 'Active',
+        updated_at: nowIso,
+      };
+      nextStaff = nextStaff.map((s) => (s.staff_id === resolvedStaff!.staff_id ? resolvedStaff! : s));
+      touchedStaff = resolvedStaff;
+    }
+
+    const slipId = nextSlipId('STR-ISS', currentDb.transactions, currentDb.bills);
     const itemsMap = new Map(currentDb.items.map((it) => [it.item_id, { ...it }]));
+    const touchedItemsMap = new Map<string, StoreItemRecord>();
+    const usedTxnIds = currentDb.transactions.map((t) => t.txn_id);
     const newTxns: StoreTransactionRecord[] = [];
 
     for (const line of rawLines) {
@@ -348,10 +570,14 @@ export function applyStoreMutation(
       item.current_stock = newStock;
       item.updated_at = nowIso;
       itemsMap.set(item.item_id, item);
+      touchedItemsMap.set(item.item_id, item);
+
+      const txnId = generateNextStoreId('STR-TXN', usedTxnIds, 5);
+      usedTxnIds.push(txnId);
 
       const lineNote = cleanText(line.note, 200) || referenceNote || undefined;
       newTxns.push({
-        txn_id: generateStoreId('STR-TXN'),
+        txn_id: txnId,
         slip_id: slipId,
         type: 'issue_staff',
         item_id: item.item_id,
@@ -359,7 +585,8 @@ export function applyStoreMutation(
         item_unit: item.unit,
         change_qty: -qty,
         balance_after: newStock,
-        staff_name: staffName,
+        staff_id: resolvedStaff.staff_id,
+        staff_name: resolvedStaff.full_name,
         department: department || undefined,
         reference_note: lineNote,
         txn_datetime: txnDatetime,
@@ -370,7 +597,10 @@ export function applyStoreMutation(
 
     const nextSettings: StoreSettings = {
       ...currentDb.settings,
-      staff_names: appendUniqueStoreOption(currentDb.settings.staff_names, staffName),
+      staff_names: nextStaff
+        .filter((s) => s.active_status !== 'Archived')
+        .map((s) => s.full_name)
+        .sort((a, b) => a.localeCompare(b)),
       departments: department
         ? appendUniqueStoreOption(currentDb.settings.departments, department)
         : currentDb.settings.departments,
@@ -379,6 +609,7 @@ export function applyStoreMutation(
     const nextDb = touchStoreDb({
       ...currentDb,
       items: Array.from(itemsMap.values()),
+      staff: nextStaff,
       transactions: [...newTxns.reverse(), ...currentDb.transactions],
       settings: nextSettings,
     });
@@ -386,9 +617,11 @@ export function applyStoreMutation(
     return {
       ok: true,
       statusCode: 200,
-      message: `Issued ${newTxns.length} item${newTxns.length === 1 ? '' : 's'} to ${staffName}.`,
+      message: `Issued ${newTxns.length} item${newTxns.length === 1 ? '' : 's'} to ${resolvedStaff.full_name} (${resolvedStaff.staff_id}).`,
       db: nextDb,
       slipId,
+      items: Array.from(touchedItemsMap.values()),
+      staff: touchedStaff,
       transactions: newTxns,
     };
   }
@@ -414,8 +647,11 @@ export function applyStoreMutation(
       return { ok: false, statusCode: 400, message: validation.message };
     }
 
-    const slipId = generateStoreId('STR-RCV');
+    const slipId = nextSlipId('STR-RCV', currentDb.transactions, currentDb.bills);
     const itemsMap = new Map(currentDb.items.map((it) => [it.item_id, { ...it }]));
+    const touchedItemsMap = new Map<string, StoreItemRecord>();
+    const usedItemIds = currentDb.items.map((it) => it.item_id);
+    const usedTxnIds = currentDb.transactions.map((t) => t.txn_id);
     const newTxns: StoreTransactionRecord[] = [];
     let nextCategories = currentDb.settings.categories;
     let nextUnits = currentDb.settings.units;
@@ -454,21 +690,25 @@ export function applyStoreMutation(
           ? Math.max(0, roundStoreQty(Number(ni.min_stock_alert)))
           : 5;
 
-        // Reuse if same active item name already exists
-        const existingByName = Array.from(itemsMap.values()).find(
-          (it) => it.name.trim().toLowerCase() === niName.toLowerCase()
+        // Reuse if same item name or SKU already exists
+        const existingMatch = Array.from(itemsMap.values()).find(
+          (it) =>
+            it.name.trim().toLowerCase() === niName.toLowerCase() ||
+            (Boolean(niSku) && Boolean(it.sku) && it.sku!.trim().toLowerCase() === niSku.toLowerCase())
         );
-        if (existingByName) {
+        if (existingMatch) {
           item = {
-            ...existingByName,
-            current_stock: roundStoreQty(existingByName.current_stock + qty),
-            default_unit_cost: unitCost !== undefined ? unitCost : existingByName.default_unit_cost,
+            ...existingMatch,
+            current_stock: roundStoreQty(existingMatch.current_stock + qty),
+            default_unit_cost: unitCost !== undefined ? unitCost : existingMatch.default_unit_cost,
             active_status: 'Active',
             updated_at: nowIso,
           };
         } else {
+          const newItemId = generateNextStoreId('STR-ITM', usedItemIds, 4);
+          usedItemIds.push(newItemId);
           item = {
-            item_id: generateStoreId('STR-ITEM'),
+            item_id: newItemId,
             name: niName,
             sku: niSku || undefined,
             category: niCat,
@@ -489,9 +729,14 @@ export function applyStoreMutation(
       }
 
       itemsMap.set(item.item_id, item);
+      touchedItemsMap.set(item.item_id, item);
+
+      const txnId = generateNextStoreId('STR-TXN', usedTxnIds, 5);
+      usedTxnIds.push(txnId);
+
       const lineNote = cleanText(line.note, 200) || referenceNote || undefined;
       newTxns.push({
-        txn_id: generateStoreId('STR-TXN'),
+        txn_id: txnId,
         slip_id: slipId,
         type: 'receive_goods',
         item_id: item.item_id,
@@ -520,7 +765,7 @@ export function applyStoreMutation(
     const hasBillInfo = Boolean(billNumber || imageDataUrl || explicitBillTotal > 0);
     if (hasBillInfo) {
       createdBill = {
-        bill_id: generateStoreId('STR-BILL'),
+        bill_id: generateNextStoreId('STR-BILL', currentDb.bills.map((b) => b.bill_id), 4),
         bill_number: billNumber || slipId,
         vendor_name: vendorName || 'Direct Supplier',
         bill_date: txnDatetime.slice(0, 10) || getStoreTodayDate(),
@@ -563,6 +808,7 @@ export function applyStoreMutation(
       message: `Received ${newTxns.length} item${newTxns.length === 1 ? '' : 's'} into store stock.`,
       db: nextDb,
       slipId,
+      items: Array.from(touchedItemsMap.values()),
       bill: createdBill,
       transactions: newTxns,
     };
@@ -597,8 +843,8 @@ export function applyStoreMutation(
       updated_at: nowIso,
     };
     const txn: StoreTransactionRecord = {
-      txn_id: generateStoreId('STR-TXN'),
-      slip_id: generateStoreId('STR-ADJ'),
+      txn_id: generateNextStoreId('STR-TXN', currentDb.transactions.map((t) => t.txn_id), 5),
+      slip_id: nextSlipId('STR-ADJ', currentDb.transactions, currentDb.bills),
       type: 'adjustment',
       item_id: existing.item_id,
       item_name: existing.name,
@@ -621,6 +867,7 @@ export function applyStoreMutation(
       message: `Adjusted "${existing.name}" stock to ${nextStock} ${existing.unit}.`,
       db: nextDb,
       item: updatedItem,
+      items: [updatedItem],
       transactions: [txn],
     };
   }
@@ -652,7 +899,7 @@ export function applyStoreMutation(
       };
     }
 
-    const revTxnId = generateStoreId('STR-TXN');
+    const revTxnId = generateNextStoreId('STR-TXN', currentDb.transactions.map((t) => t.txn_id), 5);
     const revTxn: StoreTransactionRecord = {
       txn_id: revTxnId,
       slip_id: original.slip_id,
@@ -662,10 +909,12 @@ export function applyStoreMutation(
       item_unit: item.unit,
       change_qty: reversalQty,
       balance_after: nextStock,
+      staff_id: original.staff_id,
       staff_name: original.staff_name,
       department: original.department,
       vendor_name: original.vendor_name,
       bill_number: original.bill_number,
+      bill_id: original.bill_id,
       reference_note: `Reversal of ${original.txn_id}: ${reason}`,
       txn_datetime: getStoreNowDatetimeLocal(),
       recorded_by: actor,
@@ -673,16 +922,23 @@ export function applyStoreMutation(
       reverses_txn_id: original.txn_id,
       created_at: nowIso,
     };
+    const updatedOriginalTxn: StoreTransactionRecord = {
+      ...original,
+      reversed_by_txn_id: revTxnId,
+    };
+    const updatedItem: StoreItemRecord = {
+      ...item,
+      current_stock: nextStock,
+      updated_at: nowIso,
+    };
 
     const nextDb = touchStoreDb({
       ...currentDb,
-      items: currentDb.items.map((it) =>
-        it.item_id === item.item_id ? { ...it, current_stock: nextStock, updated_at: nowIso } : it
-      ),
+      items: currentDb.items.map((it) => (it.item_id === item.item_id ? updatedItem : it)),
       transactions: [
         revTxn,
         ...currentDb.transactions.map((t) =>
-          t.txn_id === original.txn_id ? { ...t, reversed_by_txn_id: revTxnId } : t
+          t.txn_id === original.txn_id ? updatedOriginalTxn : t
         ),
       ],
     });
@@ -692,7 +948,120 @@ export function applyStoreMutation(
       statusCode: 200,
       message: `Reversed entry for "${item.name}". Updated balance: ${nextStock} ${item.unit}.`,
       db: nextDb,
-      transactions: [revTxn],
+      item: updatedItem,
+      items: [updatedItem],
+      transactions: [revTxn, updatedOriginalTxn],
+    };
+  }
+
+  if (action === 'deleteTransaction') {
+    const txnId = cleanText(body.txn_id, 64);
+    const target = currentDb.transactions.find((t) => t.txn_id === txnId);
+    if (!target) {
+      return { ok: false, statusCode: 404, message: 'Transaction not found.' };
+    }
+
+    const idsToDelete = new Set<string>([target.txn_id]);
+    let pairedOriginalIdToClear: string | null = null;
+    let netRemovedQty = target.change_qty;
+
+    if (target.is_reversal && target.reverses_txn_id) {
+      // Deleting a reversal entry re-activates its original entry and restores the reversal's stock delta
+      pairedOriginalIdToClear = target.reverses_txn_id;
+    } else if (!target.is_reversal && target.reversed_by_txn_id) {
+      // Deleting an already-reversed entry removes both original and paired reversal with net 0 stock change
+      const pairedReversal = currentDb.transactions.find(
+        (t) => t.txn_id === target.reversed_by_txn_id
+      );
+      if (pairedReversal) {
+        idsToDelete.add(pairedReversal.txn_id);
+        netRemovedQty = roundStoreQty(target.change_qty + pairedReversal.change_qty);
+      }
+    }
+
+    const item = currentDb.items.find((it) => it.item_id === target.item_id);
+    let updatedItem: StoreItemRecord | undefined;
+    let nextStock = item ? item.current_stock : 0;
+
+    if (item && netRemovedQty !== 0) {
+      nextStock = roundStoreQty(item.current_stock - netRemovedQty);
+      if (nextStock < 0) {
+        return {
+          ok: false,
+          statusCode: 409,
+          message: `Cannot delete "${target.item_name}" entry because current stock (${item.current_stock} ${item.unit}) would become negative.`,
+        };
+      }
+      updatedItem = {
+        ...item,
+        current_stock: nextStock,
+        updated_at: nowIso,
+      };
+    }
+
+    const remainingTxns: StoreTransactionRecord[] = [];
+    const modifiedTxnsById = new Map<string, StoreTransactionRecord>();
+    for (const t of currentDb.transactions) {
+      if (idsToDelete.has(t.txn_id)) continue;
+      if (pairedOriginalIdToClear && t.txn_id === pairedOriginalIdToClear && t.reversed_by_txn_id) {
+        const cleared: StoreTransactionRecord = { ...t, reversed_by_txn_id: undefined };
+        remainingTxns.push(cleared);
+        modifiedTxnsById.set(cleared.txn_id, cleared);
+      } else {
+        remainingTxns.push(t);
+      }
+    }
+
+    // Recalculate running balance_after for remaining entries of the affected item so history balances stay exact
+    if (item) {
+      const affectedIndices = remainingTxns
+        .map((t, idx) => ({ t, idx }))
+        .filter(({ t }) => t.item_id === item.item_id)
+        .sort((a, b) => {
+          const ta = Date.parse(a.t.created_at || '') || Date.parse(a.t.txn_datetime || '') || 0;
+          const tb = Date.parse(b.t.created_at || '') || Date.parse(b.t.txn_datetime || '') || 0;
+          if (tb !== ta) return tb - ta;
+          return String(b.t.txn_id).localeCompare(String(a.t.txn_id));
+        });
+
+      let running = updatedItem ? updatedItem.current_stock : item.current_stock;
+      for (const { idx } of affectedIndices) {
+        const cur = remainingTxns[idx];
+        if (cur.balance_after !== running) {
+          const recalc: StoreTransactionRecord = { ...cur, balance_after: running };
+          remainingTxns[idx] = recalc;
+          modifiedTxnsById.set(recalc.txn_id, recalc);
+        }
+        running = roundStoreQty(running - cur.change_qty);
+      }
+    }
+
+    const nextDb = touchStoreDb({
+      ...currentDb,
+      items: updatedItem
+        ? currentDb.items.map((it) => (it.item_id === updatedItem!.item_id ? updatedItem! : it))
+        : currentDb.items,
+      transactions: remainingTxns,
+    });
+
+    const deletedTxnIds = Array.from(idsToDelete);
+    const modifiedTxns = Array.from(modifiedTxnsById.values());
+    const balanceNote = updatedItem
+      ? ` Updated balance: ${updatedItem.current_stock} ${updatedItem.unit}.`
+      : '';
+
+    return {
+      ok: true,
+      statusCode: 200,
+      message:
+        deletedTxnIds.length > 1
+          ? `Deleted entry and its reversal for "${target.item_name}".${balanceNote}`
+          : `Deleted entry for "${target.item_name}".${balanceNote}`,
+      db: nextDb,
+      item: updatedItem,
+      items: updatedItem ? [updatedItem] : undefined,
+      transactions: modifiedTxns.length > 0 ? modifiedTxns : undefined,
+      deletedTxnIds,
     };
   }
 
@@ -725,6 +1094,9 @@ export function applyStoreMutation(
       ? currentDb.bills.find((b) => b.bill_id === existingId)
       : undefined;
 
+    const clearImage = raw.clear_image === true;
+    const nextImageDataUrl = clearImage ? undefined : imageDataUrl ?? existing?.image_data_url;
+    const hasNewImageUpload = Boolean(imageDataUrl);
     const savedBill: StoreBillRecord = existing
       ? {
           ...existing,
@@ -735,12 +1107,19 @@ export function applyStoreMutation(
           total_amount: roundStoreMoney(totalAmount),
           payment_status: paymentStatus,
           notes: notes || undefined,
-          image_data_url:
-            raw.clear_image === true ? undefined : imageDataUrl ?? existing.image_data_url,
+          image_data_url: nextImageDataUrl,
+          drive_file_id: clearImage || hasNewImageUpload ? undefined : existing.drive_file_id,
+          image_url: clearImage || hasNewImageUpload ? undefined : existing.image_url,
         }
       : {
-          bill_id: generateStoreId('STR-BILL'),
-          bill_number: billNumber || generateStoreId('CH'),
+          bill_id: generateNextStoreId('STR-BILL', currentDb.bills.map((b) => b.bill_id), 4),
+          bill_number:
+            billNumber ||
+            generateNextStoreId(
+              'CH',
+              currentDb.bills.map((b) => b.bill_number),
+              4
+            ),
           vendor_name: vendorName || 'Direct Supplier',
           bill_date: billDate,
           category,
@@ -802,10 +1181,12 @@ export function applyStoreMutation(
       ...currentDb.settings,
       ...incoming,
     });
-    const nextDb = touchStoreDb({
+    // Sync any newly added staff_names into db.staff via normalizeStoreDatabase
+    const syncedDb = normalizeStoreDatabase({
       ...currentDb,
       settings: merged,
     });
+    const nextDb = touchStoreDb(syncedDb);
     return {
       ok: true,
       statusCode: 200,

@@ -15,11 +15,11 @@ export default defineConfig(() => {
         includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'sva-logo.png'],
         manifest: {
           id: '/',
-          name: 'Saraswati Vidya Academy — Infirmary',
-          short_name: 'SVA Infirmary',
-          description: 'School Infirmary & Student Health Visit Management for Saraswati Vidya Academy',
-          theme_color: '#0E352F',
-          background_color: '#FBFAF8',
+          name: 'Saraswati Vidya Academy — Staff Portal',
+          short_name: 'SVA Portal',
+          description: 'Secure staff portal for Saraswati Vidya Academy.',
+          theme_color: '#F4F6F7',
+          background_color: '#F4F6F7',
           display: 'standalone',
           start_url: '/',
           scope: '/',
@@ -45,11 +45,41 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          skipWaiting: true,
+          clientsClaim: true,
+          cleanupOutdatedCaches: true,
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
+          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           navigateFallbackDenylist: [/^\/api\//, /^\/assets\/aistudio\//],
           runtimeCaching: [
             {
               urlPattern: ({ url }) => url.pathname.startsWith('/api/'),
               handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
+              handler: 'StaleWhileRevalidate',
+              options: {
+                cacheName: 'google-fonts-stylesheets',
+                expiration: {
+                  maxEntries: 12,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+              },
+            },
+            {
+              urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'google-fonts-webfonts',
+                expiration: {
+                  maxEntries: 30,
+                  maxAgeSeconds: 60 * 60 * 24 * 365,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
             },
           ],
         },

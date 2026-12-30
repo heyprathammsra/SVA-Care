@@ -56,6 +56,7 @@ import {
   DEFAULT_STAFF_NAME,
 } from '../utils/seedData';
 import { CustomSelect } from './CustomSelect';
+import { DateTimePicker } from './DateTimePicker';
 import { QuickVisitPresetsBar } from './QuickVisitPresetsBar';
 import { SmartAutocompleteInput } from './SmartAutocomplete';
 import { FormattedClinicalText } from './FormattedClinicalText';
@@ -158,10 +159,20 @@ function getRecommendedActionsForReason(reasonText: string): Set<string> {
   return matched;
 }
 
+function normalizeRouteOption(r: string): string {
+  const clean = String(r || '').trim();
+  if (/otic|ear/i.test(clean)) return 'Otic (Ear Drops)';
+  if (/ophthalmic|eye/i.test(clean)) return 'Ophthalmic (Eye Drops)';
+  if (/inhal|steam/i.test(clean)) return 'Inhalation / Steam';
+  if (/topical|cutaneous/i.test(clean)) return 'Topical / Cutaneous';
+  return 'Oral';
+}
+
 function inferRouteFromInventory(med: Pick<MedicineInventoryRecord, 'name' | 'form_strength' | 'unit' | 'category'>): string {
   const text = `${med.name || ''} ${med.form_strength || ''} ${med.unit || ''} ${med.category || ''}`.toLowerCase();
+  if (/ear\s*drop|otic/.test(text)) return 'Otic (Ear Drops)';
   if (/eye\s*drop|ophthalmic/.test(text)) return 'Ophthalmic (Eye Drops)';
-  if (/inhal|steam|nebul|respule|rotacap/.test(text)) return 'Inhalation';
+  if (/inhal|steam|nebul|respule|rotacap/.test(text)) return 'Inhalation / Steam';
   if (
     (/oint|cream|lotion|topical|antiseptic|povidone|betadine|soframycin|calamine|burnol|bandage|gauze/.test(text) ||
       /tube|apply/.test(String(med.unit || '').toLowerCase())) &&
@@ -234,6 +245,8 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
   const [newStudentName, setNewStudentName] = useState('');
   const [newStudentSection, setNewStudentSection] = useState('Sparkle');
   const [newStudentRoll, setNewStudentRoll] = useState('');
+  const [quickAddError, setQuickAddError] = useState('');
+  const [highlightedStudentIdx, setHighlightedStudentIdx] = useState(0);
 
   const [visitDatetime, setVisitDatetime] = useState(getNowLocalDatetimeString);
   const [shiftMode, setShiftMode] = useState<'auto' | VisitShiftPeriod>('auto');
@@ -382,6 +395,10 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
     [students, deferredStudentSearch, pickerSectionFilter]
   );
 
+  useEffect(() => {
+    setHighlightedStudentIdx(0);
+  }, [deferredStudentSearch, pickerSectionFilter]);
+
   // Genuine clinical priority list: students who actually have a recorded health note OR recent visit
   const clinicalPriorityStudents = useMemo(() => {
     const items: Array<{
@@ -449,7 +466,7 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
       setMedicineName(tpl.medicineName);
       setDosage(tpl.dosage);
       setDosageUnit(tpl.dosageUnit);
-      setRoute(tpl.route);
+      setRoute(normalizeRouteOption(tpl.route));
       if (!adminTime && visitDatetime.length >= 16) {
         setAdminTime(visitDatetime.slice(11, 16));
       }
@@ -476,7 +493,7 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
         setMedicineName(firstPart);
         setDosage((pastVisit.dosage || '').split(' + ')[0] || pastVisit.dosage || '');
         setDosageUnit(pastVisit.dosage_unit || 'ml');
-        setRoute((pastVisit.route || 'Oral').split(' + ')[0] || 'Oral');
+        setRoute(normalizeRouteOption((pastVisit.route || 'Oral').split(' + ')[0] || 'Oral'));
         setExtraMedicines(
           pastVisit.extra_medicines.map((em, idx) => ({
             id: `med-repeat-${idx}-${Date.now()}`,
@@ -485,14 +502,14 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
             medicineName: em.medicine_name || '',
             dosage: em.dosage || '',
             dosageUnit: em.dosage_unit || 'ml',
-            route: em.route || 'Oral',
+            route: normalizeRouteOption(em.route || 'Oral'),
           }))
         );
       } else {
         setMedicineName(pastVisit.medicine_name || '');
         setDosage(pastVisit.dosage || '');
         setDosageUnit(pastVisit.dosage_unit || 'ml');
-        setRoute(pastVisit.route || 'Oral');
+        setRoute(normalizeRouteOption(pastVisit.route || 'Oral'));
         setExtraMedicines([]);
       }
       if (visitDatetime.length >= 16) {
@@ -515,7 +532,18 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
 
   const handleQuickAddStudentSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newStudentName.trim() || !newStudentSection.trim() || !newStudentRoll.trim()) return;
+    if (!newStudentName.trim()) {
+      setQuickAddError('Enter the student\u2019s full name.');
+      return;
+    }
+    if (!newStudentSection.trim()) {
+      setQuickAddError('Select a class or section.');
+      return;
+    }
+    if (!newStudentRoll.trim()) {
+      setQuickAddError('Enter a roll number.');
+      return;
+    }
     const created = onQuickCreateStudent(
       newStudentName.trim(),
       newStudentSection.trim(),
@@ -525,6 +553,7 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
     setShowQuickAddStudent(false);
     setNewStudentName('');
     setNewStudentRoll('');
+    setQuickAddError('');
   };
 
   const resetFormForNextVisit = () => {
@@ -713,41 +742,35 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
 
         <dl className="space-y-3.5 py-5 border-y border-zinc-100 text-xs sm:text-sm">
           <div className="flex justify-between gap-4">
-            <dt className="text-zinc-400 shrink-0">Time &amp; Shift</dt>
+            <dt className="text-zinc-500 shrink-0">Time &amp; Shift</dt>
             <dd className="tabular-nums text-xs text-zinc-800 text-right">
               {savedVisit.visit_datetime.replace('T', ' ')} ·{' '}
-              <span
-                className={
-                  resolveVisitShiftPeriod(savedVisit, settings) === 'night'
-                    ? 'text-indigo-700 font-semibold'
-                    : 'text-zinc-900 font-semibold'
-                }
-              >
+              <span className="text-zinc-900 font-semibold">
                 {formatShiftPeriodLabel(resolveVisitShiftPeriod(savedVisit, settings))}
               </span>
             </dd>
           </div>
           <div className="flex justify-between gap-4">
-            <dt className="text-zinc-400 shrink-0">Reason</dt>
+            <dt className="text-zinc-500 shrink-0">Reason</dt>
             <dd className="text-zinc-950 font-medium text-right">
               <FormattedClinicalText text={savedVisit.reason} />
             </dd>
           </div>
           <div className="flex justify-between gap-4">
-            <dt className="text-zinc-400 shrink-0">Care Provided</dt>
+            <dt className="text-zinc-500 shrink-0">Care Provided</dt>
             <dd className="text-zinc-800 text-right">
               <FormattedClinicalText text={savedVisit.action_taken} />
             </dd>
           </div>
           <div className="flex justify-between gap-4">
-            <dt className="text-zinc-400 shrink-0">Medicine</dt>
+            <dt className="text-zinc-500 shrink-0">Medicine</dt>
             <dd className="text-zinc-800 text-right">
               <FormattedClinicalText text={formatMedicineDisplay(savedVisit)} />
             </dd>
           </div>
           {savedVisit.item_name && (
             <div className="flex justify-between gap-4">
-              <dt className="text-zinc-400 shrink-0">Item Used</dt>
+              <dt className="text-zinc-500 shrink-0">Item Used</dt>
               <dd className="text-zinc-800 text-right tabular-nums">
                 {savedVisit.item_name}
                 {savedVisit.item_qty ? ` × ${savedVisit.item_qty}` : ''}
@@ -815,19 +838,19 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
           data-testid="quick-saved-visit-banner"
           className="px-4 py-3 bg-emerald-50/85 border border-emerald-200/90 rounded-2xl flex flex-wrap items-center justify-between gap-3 text-xs text-emerald-950"
         >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-6 h-6 rounded-lg bg-emerald-100 text-emerald-800 flex items-center justify-center shrink-0">
+          <div className="flex items-start sm:items-center gap-2.5 min-w-0 flex-1">
+            <div className="w-6 h-6 rounded-lg bg-emerald-100 text-emerald-800 flex items-center justify-center shrink-0 mt-0.5 sm:mt-0">
               <Check className="w-3.5 h-3.5 stroke-[2.5]" />
             </div>
-            <div className="min-w-0 truncate">
+            <div className="min-w-0 leading-snug">
               <span className="font-semibold">
                 Visit saved for {formatStudentName(lastQuickSaved.student.full_name) || lastQuickSaved.student.full_name}
               </span>
-              <span aria-hidden="true" className="mx-1.5 text-emerald-400">·</span>
+              <span aria-hidden="true" className="mx-1.5 text-emerald-600/70">·</span>
               <span className="text-emerald-900/90">
                 <FormattedClinicalText text={lastQuickSaved.visit.reason} />
               </span>
-              <span aria-hidden="true" className="mx-1.5 text-emerald-400">·</span>
+              <span aria-hidden="true" className="mx-1.5 text-emerald-600/70">·</span>
               <span className="text-emerald-800 font-medium">Ready for next student</span>
             </div>
           </div>
@@ -837,18 +860,18 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
               type="button"
               data-testid="quick-saved-print-slip-btn"
               onClick={() => onPrintSingleVisit(lastQuickSaved.student, lastQuickSaved.visit)}
-              className="h-7 px-2.5 rounded-lg text-xs font-semibold text-emerald-950 bg-white border border-emerald-300 hover:bg-emerald-100/70 transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              className="h-9 sm:h-7 px-3 sm:px-2.5 rounded-lg text-xs font-semibold text-emerald-950 bg-white border border-emerald-300 hover:bg-emerald-100/70 transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
-              <Printer className="w-3 h-3" />
+              <Printer className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
               <span>Print Slip</span>
             </button>
             <button
               type="button"
               onClick={() => setLastQuickSaved(null)}
               aria-label="Dismiss saved visit notice"
-              className="p-1 text-emerald-700 hover:text-emerald-950 rounded-md cursor-pointer"
+              className="w-9 h-9 sm:w-7 sm:h-7 inline-flex items-center justify-center text-emerald-700 hover:text-emerald-950 hover:bg-emerald-100/70 rounded-lg cursor-pointer"
             >
-              <X className="w-3.5 h-3.5" />
+              <X className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
             </button>
           </div>
         </div>
@@ -857,9 +880,9 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
       {errors.submit && (
         <div
           role="alert"
-          className="p-3.5 bg-red-50/80 border border-red-200 rounded-xl flex items-start gap-2.5 text-xs text-red-800"
+          className="p-3.5 bg-rose-50/80 border border-rose-200 rounded-xl flex items-start gap-2.5 text-xs text-rose-800"
         >
-          <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+          <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
           <span>{errors.submit}</span>
         </div>
       )}
@@ -896,11 +919,13 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                         </span>
                         <span className="text-zinc-300" aria-hidden="true">·</span>
                         <span>{selectedStudent.section}</span>
-                        {selectedStudentLatestMeas && (
-                          <span className="text-zinc-500">
-                            · {selectedStudentLatestMeas.height_cm} cm / {selectedStudentLatestMeas.weight_kg} kg
-                          </span>
-                        )}
+                        {selectedStudentLatestMeas &&
+                          selectedStudentLatestMeas.height_cm > 0 &&
+                          selectedStudentLatestMeas.weight_kg > 0 && (
+                            <span className="text-zinc-500">
+                              · {selectedStudentLatestMeas.height_cm} cm / {selectedStudentLatestMeas.weight_kg} kg
+                            </span>
+                          )}
                       </div>
                     </div>
                   </div>
@@ -928,14 +953,14 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                   <div
                     role="status"
                     data-testid="visit-active-health-alert"
-                    className="px-3.5 py-2.5 bg-amber-50/90 border border-amber-200/90 rounded-xl text-xs text-amber-950 flex items-start gap-2.5"
+                    className="px-3.5 py-2.5 bg-rose-50/60 border border-rose-200/75 rounded-2xl text-xs text-rose-950 flex items-start gap-2.5"
                   >
-                    <HeartPulse className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                    <HeartPulse className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
                     <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="font-semibold text-amber-900">
+                      <div className="font-semibold text-rose-900">
                         Medical / Allergy Alert{selectedStudentActiveConditions.length > 1 ? `s (${selectedStudentActiveConditions.length})` : ''}
                       </div>
-                      <p className="text-amber-950 leading-relaxed">
+                      <p className="text-rose-950 leading-relaxed">
                         {selectedStudentActiveConditions
                           .map((c) =>
                             c.status === 'Monitoring'
@@ -955,7 +980,7 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                     <button
                       type="button"
                       onClick={() => onOpenStudentProfile(selectedStudent.student_id)}
-                      className="text-zinc-900 font-semibold whitespace-nowrap cursor-pointer"
+                      className="text-zinc-900 font-semibold whitespace-nowrap py-1 px-1.5 -mr-1.5 rounded-md hover:bg-zinc-200/60 cursor-pointer"
                     >
                       Profile →
                     </button>
@@ -976,8 +1001,11 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                   </label>
                   <button
                     type="button"
-                    onClick={() => setShowQuickAddStudent((v) => !v)}
-                    className="text-xs font-medium text-zinc-600 hover:text-zinc-950 flex items-center gap-1 shrink-0 cursor-pointer"
+                    onClick={() => {
+                      setShowQuickAddStudent((v) => !v);
+                      setQuickAddError('');
+                    }}
+                    className="text-xs font-medium text-zinc-600 hover:text-zinc-950 flex items-center gap-1 py-1 shrink-0 cursor-pointer"
                   >
                     <UserPlus className="w-3.5 h-3.5" />
                     {showQuickAddStudent ? 'Cancel' : 'New student'}
@@ -985,14 +1013,17 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                 </div>
 
                 {showQuickAddStudent && (
-                  <div className="p-3.5 bg-zinc-50 rounded-xl space-y-3 border border-zinc-200/80">
+                  <div className="p-3.5 bg-zinc-50 rounded-xl space-y-2.5 border border-zinc-200/80">
                     <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
                       <input
                         id="quick-student-name"
                         type="text"
                         aria-label="New student full name"
                         value={newStudentName}
-                        onChange={(e) => setNewStudentName(e.target.value)}
+                        onChange={(e) => {
+                          setNewStudentName(e.target.value);
+                          if (quickAddError) setQuickAddError('');
+                        }}
                         placeholder="Full name"
                         className="sm:col-span-2 h-9 px-3 text-xs bg-white border border-zinc-200/90 rounded-lg focus:outline-none focus:border-zinc-900"
                       />
@@ -1001,7 +1032,10 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                         ariaLabel="New student section"
                         size="sm"
                         value={newStudentSection}
-                        onChange={setNewStudentSection}
+                        onChange={(sec) => {
+                          setNewStudentSection(sec);
+                          if (quickAddError) setQuickAddError('');
+                        }}
                         options={availableSections.map((sec) => ({
                           value: sec,
                           label: sec,
@@ -1014,7 +1048,10 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                           type="text"
                           aria-label="New student roll number"
                           value={newStudentRoll}
-                          onChange={(e) => setNewStudentRoll(e.target.value)}
+                          onChange={(e) => {
+                            setNewStudentRoll(e.target.value);
+                            if (quickAddError) setQuickAddError('');
+                          }}
                           placeholder="Roll #"
                           className="w-20 h-9 px-2.5 text-xs tabular-nums bg-white border border-zinc-200/90 rounded-lg focus:outline-none focus:border-zinc-900"
                         />
@@ -1027,32 +1064,46 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                         </button>
                       </div>
                     </div>
+                    {quickAddError && (
+                      <p role="alert" className="text-xs font-medium text-rose-600">
+                        {quickAddError}
+                      </p>
+                    )}
                   </div>
                 )}
 
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                   <div className="relative flex-1">
-                    <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-3 pointer-events-none" />
+                    <Search className="w-4 h-4 text-zinc-500 absolute left-3.5 top-3 pointer-events-none" />
                     <input
                       id="visit-student-search"
                       type="text"
                       value={studentSearch}
                       onChange={(e) => setStudentSearch(e.target.value)}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter' && filteredStudents.length > 0) {
+                        if (e.key === 'ArrowDown' && filteredStudents.length > 0) {
                           e.preventDefault();
-                          handleSelectStudent(filteredStudents[0]);
+                          setHighlightedStudentIdx((prev) => (prev + 1) % filteredStudents.length);
+                        } else if (e.key === 'ArrowUp' && filteredStudents.length > 0) {
+                          e.preventDefault();
+                          setHighlightedStudentIdx(
+                            (prev) => (prev - 1 + filteredStudents.length) % filteredStudents.length
+                          );
+                        } else if (e.key === 'Enter' && filteredStudents.length > 0) {
+                          e.preventDefault();
+                          const target = filteredStudents[highlightedStudentIdx] || filteredStudents[0];
+                          handleSelectStudent(target);
                         }
                       }}
                       placeholder="Search name, roll number, or class..."
-                      className="w-full h-10 pl-10 pr-8 text-sm bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900 transition-colors"
+                      className="w-full h-10 pl-10 pr-10 text-sm bg-zinc-50/70 border border-zinc-200/90 rounded-xl focus:bg-white focus:outline-none focus:border-zinc-900 transition-colors"
                     />
                     {studentSearch && (
                       <button
                         type="button"
                         onClick={() => setStudentSearch('')}
                         aria-label="Clear student search"
-                        className="absolute right-3 top-3 text-zinc-400 hover:text-zinc-700 cursor-pointer"
+                        className="w-8 h-8 rounded-lg absolute right-1 top-1 inline-flex items-center justify-center text-zinc-500 hover:text-zinc-800 hover:bg-zinc-200/60 cursor-pointer"
                       >
                         <X className="w-4 h-4" />
                       </button>
@@ -1076,7 +1127,7 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                   />
                 </div>
                 {errors.student_id && (
-                  <p className="text-xs text-red-600">{errors.student_id}</p>
+                  <p className="text-xs text-rose-600">{errors.student_id}</p>
                 )}
 
                 <div className="max-h-60 overflow-y-auto smooth-scroll-list divide-y divide-zinc-100 border border-zinc-200/80 rounded-xl bg-white">
@@ -1085,14 +1136,20 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                       No matching student found.
                     </div>
                   ) : (
-                    filteredStudents.map((stu) => {
+                    filteredStudents.map((stu, idx) => {
                       const hasAllergy = allergyStudentIds.has(stu.student_id);
+                      const isHighlighted = idx === highlightedStudentIdx && studentSearch.trim().length > 0;
                       return (
                         <button
                           key={stu.student_id}
                           type="button"
+                          onMouseEnter={() => setHighlightedStudentIdx(idx)}
                           onClick={() => handleSelectStudent(stu)}
-                          className="list-row-opt w-full px-3.5 py-2.5 text-left hover:bg-zinc-50 active:bg-zinc-100 transition-colors flex items-center justify-between gap-3 text-xs cursor-pointer"
+                          className={`list-row-opt w-full px-3.5 py-2.5 text-left transition-colors flex items-center justify-between gap-3 text-xs cursor-pointer ${
+                            isHighlighted
+                              ? 'bg-zinc-100'
+                              : 'hover:bg-zinc-50 active:bg-zinc-100'
+                          }`}
                         >
                           <div className="flex items-center gap-2.5 min-w-0">
                             <span className="w-6 h-6 rounded-md bg-zinc-100 text-zinc-700 tabular-nums text-xs font-medium flex items-center justify-center shrink-0">
@@ -1149,7 +1206,7 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                   <button
                     type="button"
                     onClick={() => setReason('')}
-                    className="text-[11px] font-medium text-zinc-400 hover:text-zinc-800 transition-colors cursor-pointer"
+                    className="text-xs font-medium text-zinc-500 hover:text-zinc-900 py-0.5 px-1 -mr-1 rounded transition-colors cursor-pointer"
                   >
                     Clear
                   </button>
@@ -1172,7 +1229,7 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                 placeholder="Type or select reason (e.g. Headache, Fever, Playground Scrape)..."
                 className="w-full h-10 px-3.5 text-sm bg-white border border-zinc-200/90 rounded-xl focus:outline-none focus:border-zinc-900 transition-colors"
               />
-              {errors.reason && <p className="text-xs text-red-600 mt-1">{errors.reason}</p>}
+              {errors.reason && <p className="text-xs text-rose-600 mt-1">{errors.reason}</p>}
             </div>
 
             <div>
@@ -1184,7 +1241,7 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                   <button
                     type="button"
                     onClick={() => setActionTaken('')}
-                    className="text-[11px] font-medium text-zinc-400 hover:text-zinc-800 transition-colors cursor-pointer"
+                    className="text-xs font-medium text-zinc-500 hover:text-zinc-900 py-0.5 px-1 -mr-1 rounded transition-colors cursor-pointer"
                   >
                     Clear
                   </button>
@@ -1218,7 +1275,7 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                 );
               })()}
               {errors.action_taken && (
-                <p className="text-xs text-red-600 mt-1">{errors.action_taken}</p>
+                <p className="text-xs text-rose-600 mt-1">{errors.action_taken}</p>
               )}
 
               {/* Compact Outcome / Disposition Dropdown */}
@@ -1285,6 +1342,8 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
               >
                 <button
                   type="button"
+                  role="radio"
+                  aria-checked={medicineStatus === 'none'}
                   onClick={() => setMedicineStatus('none')}
                   className={`px-2 sm:px-3 py-2 text-xs font-medium rounded-lg transition-colors text-center cursor-pointer ${
                     medicineStatus === 'none'
@@ -1296,6 +1355,8 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                 </button>
                 <button
                   type="button"
+                  role="radio"
+                  aria-checked={medicineStatus === 'given'}
                   onClick={() => {
                     setMedicineStatus('given');
                     if (!adminTime && visitDatetime.length >= 16) {
@@ -1312,6 +1373,8 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                 </button>
                 <button
                   type="button"
+                  role="radio"
+                  aria-checked={medicineStatus === 'not_recorded'}
                   onClick={() => setMedicineStatus('not_recorded')}
                   className={`px-2 sm:px-3 py-2 text-xs font-medium rounded-lg transition-colors text-center cursor-pointer ${
                     medicineStatus === 'not_recorded'
@@ -1327,10 +1390,10 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                 <div className="mt-3 p-3.5 sm:p-4 bg-zinc-50/70 border border-zinc-200/80 rounded-xl space-y-3">
                   {/* Inline Allergy Reminder right where medicine is selected */}
                   {selectedStudent && selectedStudentActiveConditions.length > 0 && (
-                    <div className="px-3 py-2 bg-amber-50/90 border border-amber-200/90 rounded-lg text-xs text-amber-950 flex items-center gap-2">
-                      <AlertCircle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                    <div className="px-3 py-2 bg-rose-50/60 border border-rose-200/75 rounded-xl text-xs text-rose-950 flex items-center gap-2">
+                      <AlertCircle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
                       <span className="min-w-0 flex-1">
-                        <strong className="font-semibold text-amber-900">
+                        <strong className="font-semibold text-rose-900">
                           Check Allergy / Health Note:
                         </strong>{' '}
                         {selectedStudentActiveConditions.map((c) => c.condition_or_note).join(' · ')}
@@ -1345,7 +1408,7 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                       data-mode={selectedMedicineId ? 'stock' : 'manual'}
                       className={`p-3 rounded-xl border transition-colors duration-200 ${
                         selectedMedicineId
-                          ? 'bg-teal-50/50 border-teal-200/90'
+                          ? 'bg-zinc-50 border-zinc-200'
                           : 'bg-white border-zinc-200/90'
                       }`}
                     >
@@ -1359,8 +1422,8 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                           </label>
                           <span aria-hidden="true" className="text-zinc-400">·</span>
                           {selectedMedicineId ? (
-                            <span className="inline-flex items-center gap-1 font-medium text-teal-800 truncate">
-                              <Package className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                            <span className="inline-flex items-center gap-1 font-medium text-zinc-800 truncate">
+                              <Package className="w-3.5 h-3.5 text-zinc-600 shrink-0" />
                               <span className="truncate">Auto-deducts from stock</span>
                             </span>
                           ) : (
@@ -1375,7 +1438,7 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                             type="button"
                             data-testid="reset-stock-manual-btn"
                             onClick={() => setSelectedMedicineId('')}
-                            className="text-xs font-medium text-teal-800 hover:text-zinc-950 underline underline-offset-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                            className="text-xs font-medium text-zinc-800 hover:text-zinc-950 underline underline-offset-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                           >
                             Switch to manual
                           </button>
@@ -1391,7 +1454,7 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                             value={selectedMedicineId}
                             triggerClassName={
                               selectedMedicineId
-                                ? 'bg-white hover:bg-teal-50/40 border-teal-300/90'
+                                ? 'bg-white hover:bg-zinc-50 border-zinc-300'
                                 : 'bg-zinc-50/70 hover:bg-zinc-100/70 border-zinc-200/90'
                             }
                             onChange={(medId) => {
@@ -1483,7 +1546,7 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                           {smartStockMeta?.explanation && (
                             <p
                               data-testid="smart-stock-explanation"
-                              className="mt-1.5 text-xs text-teal-900/90 leading-snug"
+                              className="mt-1.5 text-xs text-zinc-700 leading-snug"
                             >
                               {smartStockMeta.explanation}
                             </p>
@@ -1504,54 +1567,55 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                             aria-label="Quantity to deduct from stock"
                             className="w-full h-9 px-2.5 text-xs tabular-nums bg-white border border-zinc-200/90 rounded-xl focus:outline-none focus:border-zinc-900 disabled:bg-zinc-50 disabled:border-zinc-200/70 disabled:text-zinc-400 disabled:cursor-not-allowed"
                           />
-                          {selectedMedicineRecord && smartStockMeta && (() => {
-                            const parsedDeduct = parseFractionalQuantity(medicineQty) ?? 0;
-                            const stockAfter = Math.max(
-                              0,
-                              roundStockQty(selectedMedicineRecord.current_stock - parsedDeduct)
-                            );
-                            return (
-                              <div className="mt-1.5 space-y-1">
-                                <div className="flex flex-wrap items-center gap-1">
-                                  {smartStockMeta.quickChips.map((q) => {
-                                    const isActive = parsedDeduct === Number(q.qty);
-                                    return (
-                                      <button
-                                        key={q.label}
-                                        type="button"
-                                        onClick={() => {
-                                          setMedicineQty(q.qty);
-                                          if (q.dose !== undefined) {
-                                            setDosage(q.dose);
-                                          }
-                                          if (q.unit !== undefined) {
-                                            setDosageUnit(q.unit);
-                                          }
-                                        }}
-                                        className={`px-1.5 py-0.5 text-[11px] tabular-nums rounded-md border transition-colors cursor-pointer whitespace-nowrap ${
-                                          isActive
-                                            ? 'bg-zinc-900 border-zinc-900 text-white font-semibold'
-                                            : 'bg-white border-zinc-200/90 text-zinc-600 hover:bg-zinc-100'
-                                        }`}
-                                        title={q.title}
-                                      >
-                                        {q.label}
-                                      </button>
-                                    );
-                                  })}
-                                </div>
-                                <p
-                                  data-testid="stock-after-preview"
-                                  className="text-xs tabular-nums font-medium text-teal-800 truncate"
-                                >
-                                  {parsedDeduct > 0
-                                    ? `Stock: ${selectedMedicineRecord.current_stock} → ${stockAfter} ${selectedMedicineRecord.unit}`
-                                    : `No deduction · ${selectedMedicineRecord.current_stock} ${selectedMedicineRecord.unit}`}
-                                </p>
-                              </div>
-                            );
-                          })()}
                         </div>
+
+                        {selectedMedicineRecord && smartStockMeta && (() => {
+                          const parsedDeduct = parseFractionalQuantity(medicineQty) ?? 0;
+                          const stockAfter = Math.max(
+                            0,
+                            roundStockQty(selectedMedicineRecord.current_stock - parsedDeduct)
+                          );
+                          return (
+                            <div className="col-span-12 sm:col-span-6 flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-zinc-200/70">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {smartStockMeta.quickChips.map((q) => {
+                                  const isActive = parsedDeduct === Number(q.qty);
+                                  return (
+                                    <button
+                                      key={q.label}
+                                      type="button"
+                                      onClick={() => {
+                                        setMedicineQty(q.qty);
+                                        if (q.dose !== undefined) {
+                                          setDosage(q.dose);
+                                        }
+                                        if (q.unit !== undefined) {
+                                          setDosageUnit(q.unit);
+                                        }
+                                      }}
+                                      className={`h-8 sm:h-7 px-2.5 sm:px-2 text-xs tabular-nums rounded-md border transition-colors cursor-pointer whitespace-nowrap ${
+                                        isActive
+                                          ? 'bg-zinc-900 border-zinc-900 text-white font-semibold'
+                                          : 'bg-white border-zinc-200/90 text-zinc-700 hover:bg-zinc-100'
+                                      }`}
+                                      title={q.title}
+                                    >
+                                      {q.label}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                              <p
+                                data-testid="stock-after-preview"
+                                className="text-xs tabular-nums font-medium text-zinc-700"
+                              >
+                                {parsedDeduct > 0
+                                  ? `Stock: ${selectedMedicineRecord.current_stock} → ${stockAfter} ${selectedMedicineRecord.unit}`
+                                  : `No deduction · ${selectedMedicineRecord.current_stock} ${selectedMedicineRecord.unit}`}
+                              </p>
+                            </div>
+                          );
+                        })()}
                       </div>
 
                       {!selectedMedicineId && (
@@ -1596,7 +1660,7 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                         className="w-full h-9 px-3 text-xs bg-white border border-zinc-200/90 rounded-lg focus:outline-none focus:border-zinc-900"
                       />
                       {errors.medicine_name && (
-                        <p className="text-xs text-red-600 mt-1">{errors.medicine_name}</p>
+                        <p className="text-xs text-rose-600 mt-1">{errors.medicine_name}</p>
                       )}
                     </div>
                     <div className="col-span-1 sm:col-span-1">
@@ -1668,8 +1732,9 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                         options={[
                           { value: 'Oral', label: 'Oral' },
                           { value: 'Topical / Cutaneous', label: 'Topical / Cutaneous' },
-                          { value: 'Inhalation', label: 'Inhalation' },
+                          { value: 'Inhalation / Steam', label: 'Inhalation' },
                           { value: 'Ophthalmic (Eye Drops)', label: 'Eye Drops' },
+                          { value: 'Otic (Ear Drops)', label: 'Ear Drops' },
                         ]}
                         className="w-full"
                       />
@@ -1723,7 +1788,7 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                                     prev.filter((item) => item.id !== extraMed.id)
                                   )
                                 }
-                                className="inline-flex items-center gap-1 text-xs font-medium text-zinc-500 hover:text-rose-700 transition-colors cursor-pointer"
+                                className="inline-flex items-center gap-1 py-1 px-1.5 -mr-1.5 rounded-md text-xs font-medium text-zinc-500 hover:text-rose-700 hover:bg-rose-50 transition-colors cursor-pointer"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                                 <span>Remove</span>
@@ -1818,7 +1883,7 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                                       roundStockQty(extraMedRecord.current_stock - parsedDeduct)
                                     );
                                     return (
-                                      <p className="mt-1 text-[11px] tabular-nums font-medium text-teal-800 truncate">
+                                      <p className="mt-1 text-xs tabular-nums font-medium text-zinc-700 truncate">
                                         Stock: {extraMedRecord.current_stock} → {stockAfter}{' '}
                                         {extraMedRecord.unit}
                                       </p>
@@ -1914,7 +1979,12 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                                 />
                               </div>
                               <div className="col-span-1 sm:col-span-1">
-                                <label className="block text-xs text-zinc-600 mb-1">Unit</label>
+                                <label
+                                  htmlFor={`extra-medicine-unit-${extraIdx}`}
+                                  className="block text-xs text-zinc-600 mb-1"
+                                >
+                                  Unit
+                                </label>
                                 <CustomSelect
                                   id={`extra-medicine-unit-${extraIdx}`}
                                   ariaLabel={`Medicine #${extraIdx + 2} dosage unit`}
@@ -1953,7 +2023,12 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                                 />
                               </div>
                               <div className="col-span-2 sm:col-span-1">
-                                <label className="block text-xs text-zinc-600 mb-1">Route</label>
+                                <label
+                                  htmlFor={`extra-medicine-route-${extraIdx}`}
+                                  className="block text-xs text-zinc-600 mb-1"
+                                >
+                                  Route
+                                </label>
                                 <CustomSelect
                                   id={`extra-medicine-route-${extraIdx}`}
                                   ariaLabel={`Medicine #${extraIdx + 2} route`}
@@ -1971,8 +2046,9 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                                   options={[
                                     { value: 'Oral', label: 'Oral' },
                                     { value: 'Topical / Cutaneous', label: 'Topical' },
-                                    { value: 'Inhalation', label: 'Inhalation' },
+                                    { value: 'Inhalation / Steam', label: 'Inhalation' },
                                     { value: 'Ophthalmic (Eye Drops)', label: 'Eye Drops' },
+                                    { value: 'Otic (Ear Drops)', label: 'Ear Drops' },
                                   ]}
                                   className="w-full"
                                 />
@@ -1992,13 +2068,13 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                       onClick={() =>
                         setExtraMedicines((prev) => [...prev, createEmptyExtraMedicineDraft()])
                       }
-                      className="h-8 px-3 rounded-lg text-xs font-semibold text-zinc-700 hover:text-zinc-950 bg-white border border-zinc-200/90 hover:bg-zinc-100 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                      className="h-9 sm:h-8 px-3 rounded-lg text-xs font-semibold text-zinc-700 hover:text-zinc-950 bg-white border border-zinc-200/90 hover:bg-zinc-100 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                     >
                       <Plus className="w-3.5 h-3.5" />
                       <span>Add Another Medicine</span>
                     </button>
                     {extraMedicines.length > 0 && (
-                      <span className="text-[11px] font-medium text-teal-800 tabular-nums">
+                      <span className="text-xs font-medium text-zinc-700 tabular-nums">
                         {1 + extraMedicines.length} medicines in this visit
                       </span>
                     )}
@@ -2045,7 +2121,7 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                     className="w-full h-9 px-2.5 text-xs tabular-nums bg-zinc-50/70 border border-zinc-200/90 rounded-lg focus:bg-white focus:outline-none focus:border-zinc-900 disabled:opacity-50"
                   />
                   {selectedItemRecord && (
-                    <p className="text-xs tabular-nums text-teal-700 mt-1 truncate">
+                    <p className="text-xs tabular-nums text-zinc-700 mt-1 truncate">
                       In stock: {selectedItemRecord.current_stock} {selectedItemRecord.unit}
                     </p>
                   )}
@@ -2064,7 +2140,7 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                   <span aria-hidden="true" className="text-zinc-300">·</span>
                   <span
                     className={`font-semibold ${
-                      effectiveShiftPeriod === 'night' ? 'text-indigo-700' : 'text-teal-700'
+                      effectiveShiftPeriod === 'night' ? 'text-zinc-900' : 'text-zinc-700'
                     }`}
                   >
                     {formatShiftPeriodLabel(effectiveShiftPeriod, true)}
@@ -2076,7 +2152,7 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                   {(stripRichFormatting(observations).trim() || stripRichFormatting(notes).trim()) && !showMoreDetails && (
                     <>
                       <span aria-hidden="true" className="text-zinc-300">·</span>
-                      <span className="text-teal-700 font-medium truncate max-w-[200px]">
+                      <span className="text-zinc-700 font-medium truncate max-w-[200px]">
                         {[
                           stripRichFormatting(observations).trim()
                             ? `Obs: ${stripRichFormatting(observations).trim()}`
@@ -2129,12 +2205,15 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                     <label htmlFor="visit-datetime" className="block text-xs text-zinc-600 mb-1">
                       Visit Date &amp; Time *
                     </label>
-                    <input
+                    <DateTimePicker
                       id="visit-datetime"
-                      type="datetime-local"
+                      mode="datetime"
+                      size="sm"
+                      variant="subtle"
+                      ariaLabel="Visit Date & Time"
                       value={visitDatetime}
-                      onChange={(e) => setVisitDatetime(e.target.value)}
-                      className="w-full h-9 px-3 text-xs tabular-nums bg-white border border-zinc-200/90 rounded-lg focus:outline-none focus:border-zinc-900"
+                      onChange={setVisitDatetime}
+                      required
                     />
                   </div>
 
@@ -2143,12 +2222,12 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                       <span className="font-medium text-zinc-600">Shift:</span>
                       <span
                         className={`font-semibold ${
-                          effectiveShiftPeriod === 'night' ? 'text-indigo-700' : 'text-teal-700'
+                          effectiveShiftPeriod === 'night' ? 'text-zinc-900' : 'text-zinc-700'
                         }`}
                       >
                         {formatShiftPeriodLabel(effectiveShiftPeriod, true)}
                       </span>
-                      <span className="text-zinc-400 tabular-nums hidden sm:inline">
+                      <span className="text-zinc-500 tabular-nums hidden sm:inline">
                         ({formatHHMMTo12h(settings.school_hours_start)} – {formatHHMMTo12h(settings.school_hours_end)})
                       </span>
                     </div>
@@ -2240,7 +2319,7 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
             >
               <span>{isSubmitting ? 'Saving...' : 'Save Visit'}</span>
               {!isSubmitting && (
-                <kbd className="px-1.5 py-0.5 text-[10px] font-mono font-medium text-zinc-300 bg-zinc-800 border border-zinc-700 rounded-md">
+                <kbd className="px-1.5 py-0.5 text-[11px] font-mono font-medium text-[#14593C] bg-white/80 border border-[#B0DEC5] rounded-md">
                   Ctrl ↵
                 </kbd>
               )}
@@ -2329,7 +2408,9 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                 <div className="text-xs font-semibold text-zinc-950">
                   Height, Weight &amp; BMI
                 </div>
-                {selectedStudentLatestMeas ? (() => {
+                {selectedStudentLatestMeas &&
+                selectedStudentLatestMeas.height_cm > 0 &&
+                selectedStudentLatestMeas.weight_kg > 0 ? (() => {
                   const bmi = computeStudentBmiSummary(
                     selectedStudentLatestMeas.height_cm,
                     selectedStudentLatestMeas.weight_kg
@@ -2341,14 +2422,14 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                           {selectedStudentLatestMeas.height_cm} cm · {selectedStudentLatestMeas.weight_kg} kg
                           {bmi ? ` · BMI ${bmi.bmi}` : ''}
                         </span>
-                        <span className="text-xs text-zinc-400">
+                        <span className="text-xs text-zinc-500">
                           {selectedStudentLatestMeas.measurement_date}
                         </span>
                       </div>
                       {bmi && (
                         <div
                           className={`text-xs ${
-                            bmi.tone === 'teal' ? 'text-teal-700' : 'text-amber-700'
+                            bmi.tone === 'teal' ? 'text-zinc-700' : 'text-amber-700'
                           }`}
                         >
                           {bmi.note}
@@ -2378,7 +2459,7 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                     {selectedStudentVisits.slice(0, 4).map((v) => (
                       <div key={v.visit_id} className="p-3 bg-white space-y-1 text-xs">
                         <div className="flex items-center justify-between gap-2">
-                          <div className="tabular-nums text-xs text-zinc-400">
+                          <div className="tabular-nums text-xs text-zinc-500">
                             <span>{extractDatePart(v.visit_datetime)}</span>
                             <span aria-hidden="true" className="mx-1">·</span>
                             <span>{formatTimeFromDatetime(v.visit_datetime)}</span>
@@ -2445,7 +2526,7 @@ export const VisitEntryForm: React.FC<VisitEntryFormProps> = ({
                           </span>
                         </div>
                         <p className="text-xs text-zinc-500 truncate mt-0.5">
-                          {detail}
+                          {stu.section} · {detail}
                         </p>
                       </div>
                     </div>

@@ -464,10 +464,10 @@ export const DriveAttachmentImage: React.FC<DriveAttachmentImageProps> = ({
     const shortName = getAttachmentDisplayName(attachment);
     return (
       <div
-        className="w-full h-full flex flex-col items-center justify-center bg-blue-50/75 text-blue-800 px-1.5 py-1 text-center select-none"
+        className="w-full h-full flex flex-col items-center justify-center bg-zinc-100 text-zinc-700 px-1.5 py-1 text-center select-none"
         title={shortName}
       >
-        <FileSpreadsheet className="w-5 h-5 text-blue-700 shrink-0" />
+        <FileSpreadsheet className="w-5 h-5 text-zinc-600 shrink-0" />
         <span className="mt-0.5 text-[10px] font-bold tracking-wider uppercase">
           {ext === 'DOC' || ext === 'DOCX' ? ext : 'DOC'}
         </span>
@@ -659,7 +659,7 @@ export const ClinicalAttachmentViewer: React.FC<ClinicalAttachmentViewerProps> =
   if (loadingDoc) {
     return (
       <div className="w-full py-16 flex flex-col items-center justify-center gap-2 text-zinc-500 text-xs">
-        <Loader2 className="w-5 h-5 animate-spin text-teal-700" />
+        <Loader2 className="w-5 h-5 animate-spin text-zinc-600" />
         <span>Loading document...</span>
       </div>
     );
@@ -717,7 +717,7 @@ export const ClinicalAttachmentViewer: React.FC<ClinicalAttachmentViewerProps> =
   const extUpper = getAttachmentExtension(attachment).toUpperCase();
   return (
     <div className="w-full py-10 px-6 flex flex-col items-center justify-center text-center bg-white">
-      <div className="w-14 h-14 rounded-2xl bg-blue-50 border border-blue-200/80 flex items-center justify-center text-blue-700 mb-3">
+      <div className="w-14 h-14 rounded-2xl bg-zinc-100 border border-zinc-200 flex items-center justify-center text-zinc-700 mb-3">
         <FileSpreadsheet className="w-7 h-7" />
       </div>
       <h4 className="text-sm font-semibold text-zinc-950 break-all max-w-md">{resolvedFilename}</h4>
