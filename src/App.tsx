@@ -660,16 +660,6 @@ function AppContent() {
     return recovered.payload.token;
   }, []);
 
-  const handleRefreshTrustedSession = useCallback(async (): Promise<string | null> => {
-    if (!autoLoginEnabledRef.current) return null;
-    const recovered = await requestAutoLoginResume();
-    if (!recovered.ok) return null;
-    authTokenRef.current = recovered.payload.token;
-    setAuthToken(recovered.payload.token);
-    setCurrentUser(recovered.payload.user);
-    return recovered.payload.token;
-  }, []);
-
   const handleToggleAutoLogin = useCallback(async () => {
     if (autoLoginBusy || !currentUser || !authTokenRef.current) return;
     const nextEnabled = !autoLoginEnabledRef.current;

@@ -914,28 +914,3 @@ a:focus-visible,
     animation: none;
   }
 }
-
-
-/* Calm clinical skeleton placeholders (zero layout jump, reduced-motion safe) */
-@keyframes sva-skeleton-sweep {
-  0% {
-    background-position: 100% 50%;
-  }
-  100% {
-    background-position: 0% 50%;
-  }
-}
-
-.sva-skeleton-block {
-  background: linear-gradient(90deg, #eef2f5 25%, #e5ebf0 50%, #eef2f5 75%);
-  background-size: 200% 100%;
-  animation: sva-skeleton-sweep 1.6s ease-in-out infinite;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .sva-skeleton-block {
-    background: #eef2f5;
-    animation: none;
-  }
-}
-
